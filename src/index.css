@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Basement Grotesque";
+  src: url("/fonts/basement-grotesque-black.woff2") format("woff2");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Tanklager Variable";
+  src: url("/fonts/tanklager-variable.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #101010;
+    color: #F1F0EA;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+  body {
+    margin: 0;
+    background-color: #101010;
+    font-family: "Tanklager Variable", ui-sans-serif, system-ui, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: "Basement Grotesque", ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "blwf" on, "cv03" on, "cv04" on, "cv09" on, "cv11" on;
+}
+
+.font-body {
+  font-family: "Tanklager Variable", ui-sans-serif, system-ui, sans-serif;
+}

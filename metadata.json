@@ -1,0 +1,6 @@
+{
+  "name": "Bernos — Not made to fit in",
+  "description": "Independent spirit. Everyday uniform. Heavyweight streetwear essentials from Bernos Collection 001.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

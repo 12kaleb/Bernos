@@ -1,0 +1,1019 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Bernos member account profile and basic identity metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in the member account header."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified account email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL from Google Auth."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the member profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "SavedFit": {
+      "title": "SavedFit",
+      "description": "A saved Bernos outfit configuration persisted to a member's account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for the saved fit matching document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display label for the saved outfit."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["MEN", "WOMEN"],
+          "description": "Studio model profile selected for the outfit."
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Canonical outfit signature used for deduplication."
+        },
+        "selections": {
+          "type": "object",
+          "description": "Map of selected garment slots (OUTERWEAR, TOPS, BOTTOMS) with productId and size."
+        },
+        "savedAt": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp when the fit was last saved."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the saved fit was first persisted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the saved fit was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "gender",
+        "signature",
+        "selections",
+        "savedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Explicit admin allowlist record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authorized admin UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified admin email address."
+        }
+      },
+      "required": ["uid", "email"]
+    },
+    "ClothItem": {
+      "title": "ClothItem",
+      "description": "Catalog garment added by a Bernos admin and displayed across the storefront.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Slug document identifier matching the Firestore document ID."
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Catalog SKU code (e.g. 008)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Uppercase garment display title."
+        },
+        "price": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16,
+          "pattern": "^\\$[0-9]{1,5}$",
+          "description": "Formatted USD display price (e.g. $95)."
+        },
+        "specs": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Short colorway and fabric weight summary."
+        },
+        "image": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500000,
+          "description": "Garment image URL, imported base64 raster data URL, or verified local asset path."
+        },
+        "alt": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180,
+          "description": "Descriptive accessibility alt text for garment imagery."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["OUTERWEAR", "TOPS", "BOTTOMS"],
+          "description": "Storefront garment category."
+        },
+        "sizes": {
+          "type": "array",
+          "description": "Available sizes for this garment (1 to 6 items)."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 500,
+          "description": "Detailed editorial garment description."
+        },
+        "fabric": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Material composition and GSM weight."
+        },
+        "fit": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Cut and silhouette description."
+        },
+        "fitProfile": {
+          "type": "string",
+          "enum": ["REGULAR", "RELAXED", "BOXY", "OVERSIZED"],
+          "description": "Normalized silhouette gauge selection."
+        },
+        "modelNote": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 200,
+          "description": "Sizing advice and studio model reference note."
+        },
+        "craftDetails": {
+          "type": "array",
+          "description": "List of construction highlights (1 to 6 strings)."
+        },
+        "colorway": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Primary colorway label."
+        },
+        "care": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Garment care instructions."
+        },
+        "silhouette": {
+          "type": "string",
+          "enum": [
+            "pullover-hoodie",
+            "zip-hoodie",
+            "overshirt",
+            "tee",
+            "longsleeve",
+            "cargo",
+            "sweatpant"
+          ],
+          "description": "Studio silhouette mapping for layering diagrams."
+        },
+        "stock": {
+          "type": "integer",
+          "description": "Available inventory units in stock (0 to 100000)."
+        },
+        "sizeStock": {
+          "type": "object",
+          "description": "Optional per-size inventory units keyed by garment size."
+        },
+        "isExclusive": {
+          "type": "boolean",
+          "description": "Whether this garment is an exclusive limited production drop reserved for top customers."
+        },
+        "visualTone": {
+          "type": "object",
+          "description": "Palette swatches { base, shade, accent } for studio preview cards."
+        },
+        "galleryImages": {
+          "type": "array",
+          "description": "Optional list of up to 6 supplementary garment angle image URLs."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PUBLISHED"],
+          "description": "Catalog visibility status enforced in public list queries."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who created this catalog item."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the garment was published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the garment was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "sku",
+        "name",
+        "price",
+        "specs",
+        "image",
+        "alt",
+        "category",
+        "sizes",
+        "description",
+        "fabric",
+        "fit",
+        "fitProfile",
+        "modelNote",
+        "craftDetails",
+        "colorway",
+        "care",
+        "silhouette",
+        "visualTone",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Staff or delegated admin invited by email to manage inventory and records in Bernos Studio.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic sanitized lowercase email key matching document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Lowercase Google account email authorized for team access."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Team member display name or title."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "TEAM"],
+          "description": "Permission tier: ADMIN has full storefront, catalog, waitlist, revenue, and team access; TEAM has operational order QR verification, dispatch handoff, and stock count adjustment access."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "PAUSED"],
+          "description": "Whether the team member currently has active Studio access."
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who added this team member."
+        },
+        "addedByEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Email of the admin who added this team member."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the team member was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last team record modification."
+        }
+      },
+      "required": [
+        "id",
+        "email",
+        "name",
+        "role",
+        "status",
+        "addedBy",
+        "addedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductStats": {
+      "title": "ProductStats",
+      "description": "Aggregated likes, sales, revenue, and stock override counters per garment SKU.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Product identifier matching document ID."
+        },
+        "likesCount": {
+          "type": "integer",
+          "description": "Total verified likes across shoppers (0 to 10000000)."
+        },
+        "salesCount": {
+          "type": "integer",
+          "description": "Total units sold across confirmed orders (0 to 10000000)."
+        },
+        "revenueTotal": {
+          "type": "integer",
+          "description": "Total gross sales revenue in whole USD (0 to 100000000)."
+        },
+        "stockOverride": {
+          "type": "integer",
+          "description": "Optional live inventory override managed by admin/team and decremented on orders (0 to 100000)."
+        },
+        "sizeStock": {
+          "type": "object",
+          "description": "Optional per-size live inventory counters keyed by garment size."
+        },
+        "lastOrderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Most recent atomic order ID that updated sales counters."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest counter update."
+        }
+      },
+      "required": [
+        "productId",
+        "likesCount",
+        "salesCount",
+        "revenueTotal",
+        "updatedAt"
+      ]
+    },
+    "ProductLike": {
+      "title": "ProductLike",
+      "description": "Per-user garment like record keyed as <productId>__<userId>.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Composite identifier matching document ID."
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Liked garment product ID."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member who liked the garment."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the like was recorded."
+        }
+      },
+      "required": ["id", "productId", "userId", "createdAt"]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Confirmed customer checkout order persisted for fulfillment and sales reporting.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique order document ID matching the document path."
+        },
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "description": "Human-readable order code (e.g. BRN-84729)."
+        },
+        "buyerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Verified Firebase Auth UID of the customer."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Customer full name from checkout."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Customer email address."
+        },
+        "shippingAddress": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 240,
+          "description": "Delivery street/city/postal address or studio pickup counter location."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "description": "Optional customer contact phone number for driver dispatch coordination."
+        },
+        "deliveryNote": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional customer drop-off instructions such as gate code or landmark."
+        },
+        "fulfillmentType": {
+          "type": "string",
+          "enum": ["PICKUP", "DELIVERY"],
+          "description": "Customer fulfillment mode: studio pickup or local carrier delivery."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["PAY_AT_PICKUP", "PAY_CARRIER_AT_ARRIVAL", "PAYPAL_BRAINTREE"],
+          "description": "Payment method: paid at studio pickup, paid to carrier at arrival, or PayPal / Braintree online checkout."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["UNPAID_ON_ARRIVAL", "PENDING_BRAINTREE", "PAID", "CANCELLED"],
+          "description": "Merchandise payment settlement status."
+        },
+        "braintreeTransactionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional PayPal Braintree transaction ID when paymentMethod is PAYPAL_BRAINTREE."
+        },
+        "verificationCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Unique uppercase verification code presented by the customer for team cross-checking."
+        },
+        "itemCount": {
+          "type": "integer",
+          "description": "Total units in the order (1 to 100)."
+        },
+        "subtotal": {
+          "type": "integer",
+          "description": "Pre-discount merchandise subtotal in USD."
+        },
+        "bundleDiscount": {
+          "type": "integer",
+          "description": "Fit bundle discount amount in USD."
+        },
+        "shipping": {
+          "type": "integer",
+          "description": "Company-billed delivery fee in whole USD (0 because delivery fees are paid directly by the customer to the delivery driver on arrival)."
+        },
+        "deliveryDistanceKm": {
+          "type": "number",
+          "description": "Delivery distance in kilometers (0 to 500; 0 for studio pickup)."
+        },
+        "driverDeliveryFee": {
+          "type": "number",
+          "description": "Delivery fee in USD paid directly to the delivery driver ($5 starting fee + $0.50 per km; 0 for studio pickup)."
+        },
+        "deliveryCoordinates": {
+          "type": "object",
+          "description": "Optional map-pinned delivery destination coordinates { lng, lat }."
+        },
+        "total": {
+          "type": "integer",
+          "description": "Final merchandise order total owed to Bernos in USD (excludes any delivery fee paid directly to the driver)."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded array (1 to 30) of purchased garment line item objects."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["CONFIRMED", "PROCESSING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "SHIPPED", "COMPLETED", "CANCELLED"],
+          "description": "Fulfillment workflow status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was placed."
+        }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "buyerUid",
+        "customerName",
+        "email",
+        "shippingAddress",
+        "fulfillmentType",
+        "paymentMethod",
+        "verificationCode",
+        "itemCount",
+        "subtotal",
+        "bundleDiscount",
+        "shipping",
+        "total",
+        "items",
+        "status",
+        "createdAt"
+      ]
+    },
+    "OrderCode": {
+      "title": "OrderCode",
+      "description": "Verification code index document mapping a customer pickup/delivery code to its order document.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Normalized verification code matching document ID."
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Referenced /orders/{orderId} document ID."
+        },
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "description": "Human-readable order code."
+        },
+        "buyerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Verified Firebase Auth UID of the customer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the verification code was issued."
+        }
+      },
+      "required": ["code", "orderId", "orderNumber", "buyerUid", "createdAt"]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Verified member 5-star rating and short text review for a specific garment.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic review key formatted as <productId>__<userId> matching document ID."
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reviewed garment product ID."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member who authored the review."
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Public display name shown alongside the review (no email or PII)."
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Star rating from 1 to 5."
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 300,
+          "description": "Short text review comment from the member."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the review was first posted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the review was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "productId",
+        "userId",
+        "userName",
+        "rating",
+        "comment",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomerStats": {
+      "title": "CustomerStats",
+      "description": "Atomic lifetime order count, units purchased, and spend record per verified customer UID used for Top Customer exclusive waitlist verification.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Verified Firebase Auth UID matching the document ID."
+        },
+        "ordersCount": {
+          "type": "integer",
+          "description": "Total confirmed orders placed by this customer (1 to 1000000)."
+        },
+        "totalUnitsBought": {
+          "type": "integer",
+          "description": "Total garment units purchased across confirmed orders (1 to 10000000)."
+        },
+        "totalSpent": {
+          "type": "integer",
+          "description": "Cumulative USD order spend across confirmed orders (0 to 100000000)."
+        },
+        "lastOrderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Most recent atomic order ID that incremented these customer totals."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest customer purchase rollup."
+        }
+      },
+      "required": [
+        "userId",
+        "ordersCount",
+        "totalUnitsBought",
+        "totalSpent",
+        "lastOrderId",
+        "updatedAt"
+      ]
+    },
+    "ExclusiveWaitlist": {
+      "title": "ExclusiveWaitlist",
+      "description": "Waitlist entry restricted exclusively to verified Top Customers who meet prior purchase volume or spend thresholds.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Customer UID matching document ID."
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Verified Firebase Auth UID of the qualifying Top Customer."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Top Customer display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified lowercase member email address."
+        },
+        "preferredCategory": {
+          "type": "string",
+          "enum": ["ALL", "OUTERWEAR", "TOPS", "BOTTOMS"],
+          "description": "Requested exclusive drop garment category."
+        },
+        "preferredSize": {
+          "type": "string",
+          "enum": ["S", "M", "L", "XL", "28", "30", "32", "34"],
+          "description": "Preferred garment size for early allocation."
+        },
+        "ordersCount": {
+          "type": "integer",
+          "description": "Snapshot of verified lifetime order count at waitlist opt-in."
+        },
+        "totalSpent": {
+          "type": "integer",
+          "description": "Snapshot of verified lifetime USD spend at waitlist opt-in."
+        },
+        "totalUnitsBought": {
+          "type": "integer",
+          "description": "Snapshot of verified lifetime garment units bought at waitlist opt-in."
+        },
+        "proofOrderIds": {
+          "type": "array",
+          "description": "Up to 3 verified order document IDs proving Top Customer standing."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["WAITING", "INVITED"],
+          "description": "Waitlist allocation state managed by Bernos admins."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the Top Customer joined the waitlist."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the waitlist entry or invite status was updated."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "customerName",
+        "email",
+        "preferredCategory",
+        "preferredSize",
+        "ordersCount",
+        "totalSpent",
+        "totalUnitsBought",
+        "proofOrderIds",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StyledFit": {
+      "title": "StyledFit",
+      "description": "Curated multi-piece Bernos uniform published by Studio admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique styled fit identifier matching document ID."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Short display code (e.g. 04) shown in Suggested Fits switchers."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display title for the curated uniform."
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "Bundle tier summary (e.g. 3 PIECES · 15% OFF)."
+        },
+        "occasion": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "description": "Short occasion or styling context tag."
+        },
+        "stylistNote": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 260,
+          "description": "Editorial note explaining fit proportions and layering."
+        },
+        "image": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500000,
+          "description": "Optional full-outfit lookbook photo URL, imported base64 raster data URL, or verified local asset path."
+        },
+        "slots": {
+          "type": "object",
+          "description": "Map of selected garment product IDs by category slot (OUTERWEAR, TOPS, BOTTOMS)."
+        },
+        "recommendedSizes": {
+          "type": "object",
+          "description": "Map of recommended studio sizes matching each populated slot."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PUBLISHED"],
+          "description": "Visibility status enforced for public storefront queries."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Team/Admin UID who published this styled fit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the styled fit was published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last edit."
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "subtitle",
+        "occasion",
+        "stylistNote",
+        "slots",
+        "recommendedSizes",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private member profile documents containing verified email and display name."
+    },
+    "/users/{userId}/savedFits/{fitId}": {
+      "schema": {
+        "$ref": "#/entities/SavedFit"
+      },
+      "description": "Per-member collection of saved outfit configurations synced across sessions."
+    },
+    "/admins/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Read-only allowlist of delegated admin UIDs."
+    },
+    "/teamMembers/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/TeamMember"
+      },
+      "description": "Team roster allowlist keyed by sanitized lowercase email."
+    },
+    "/clothes/{clothId}": {
+      "schema": {
+        "$ref": "#/entities/ClothItem"
+      },
+      "description": "Published Bernos catalog garments created and managed by admins, with operational stock counts adjustable by active team staff."
+    },
+    "/productStats/{productId}": {
+      "schema": {
+        "$ref": "#/entities/ProductStats"
+      },
+      "description": "Per-product aggregate inventory stock, sales counts, revenue, and likes."
+    },
+    "/productLikes/{likeId}": {
+      "schema": {
+        "$ref": "#/entities/ProductLike"
+      },
+      "description": "Per-member like receipts enforcing one like per user per product."
+    },
+    "/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/OrderRecord"
+      },
+      "description": "Confirmed customer checkout orders for fulfillment and sales reporting."
+    },
+    "/orderCodes/{codeId}": {
+      "schema": {
+        "$ref": "#/entities/OrderCode"
+      },
+      "description": "Direct verification-code lookup records enabling team cross-checks without collection listing."
+    },
+    "/productReviews/{reviewId}": {
+      "schema": {
+        "$ref": "#/entities/ProductReview"
+      },
+      "description": "Per-garment 5-star ratings and short reviews keyed as <productId>__<userId>."
+    },
+    "/customerStats/{userId}": {
+      "schema": {
+        "$ref": "#/entities/CustomerStats"
+      },
+      "description": "Transaction-verified cumulative customer order counts, units bought, and total spend."
+    },
+    "/exclusiveWaitlist/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ExclusiveWaitlist"
+      },
+      "description": "VIP-gated waitlist entries restricted strictly to verified Top Customers."
+    },
+    "/styledFits/{fitId}": {
+      "schema": {
+        "$ref": "#/entities/StyledFit"
+      },
+      "description": "Published multi-piece Bernos styled fits managed by admins."
+    }
+  }
+}
