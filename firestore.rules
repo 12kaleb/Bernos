@@ -74,6 +74,28 @@ service cloud.firestore {
         );
     }
 
+    function isValidBranchId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function callerTeamData() {
+      return get(/databases/$(database)/documents/teamMembers/$(memberKeyFromAuth())).data;
+    }
+
+    function recordBranchId(data) {
+      return ('branchId' in data && isValidBranchId(data.branchId))
+        ? data.branchId
+        : 'addis-bole';
+    }
+
+    function callerBranchId() {
+      return hasActiveTeamRecord()
+        && 'branchId' in callerTeamData()
+        && isValidBranchId(callerTeamData().branchId)
+        ? callerTeamData().branchId
+        : 'addis-bole';
+    }
+
     function isTeamMember() {
       return isAdminManager() || hasActiveTeamRecord();
     }
@@ -293,7 +315,7 @@ service cloud.firestore {
           'addedBy', 'addedByEmail', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'email', 'name', 'role', 'status',
+          'id', 'email', 'name', 'role', 'branchId', 'branchName', 'status',
           'addedBy', 'addedByEmail', 'createdAt', 'updatedAt'
         ])
         && data.id is string
@@ -308,6 +330,8 @@ service cloud.firestore {
         && data.name.size() <= 80
         && data.role is string
         && data.role in ['ADMIN', 'TEAM']
+        && (!('branchId' in data) || isValidBranchId(data.branchId))
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 64))
         && data.status is string
         && data.status in ['ACTIVE', 'PAUSED']
         && data.addedBy is string
@@ -361,8 +385,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'orderNumber', 'buyerUid', 'customerName', 'email', 'customerPhone',
-          'shippingAddress', 'deliveryNote', 'fulfillmentType', 'paymentMethod',
-          'paymentStatus', 'braintreeTransactionId',
+          'shippingAddress', 'deliveryNote', 'fulfillmentType', 'branchId', 'branchName',
+          'paymentMethod', 'paymentStatus', 'braintreeTransactionId',
           'verificationCode', 'itemCount', 'subtotal', 'bundleDiscount',
           'shipping', 'deliveryDistanceKm', 'driverDeliveryFee',
           'deliveryCoordinates', 'total', 'items', 'status', 'createdAt'
@@ -387,6 +411,8 @@ service cloud.firestore {
         && data.shippingAddress.size() <= 240
         && (!('deliveryNote' in data) || (data.deliveryNote is string && data.deliveryNote.size() <= 240))
         && (!('fulfillmentType' in data) || (data.fulfillmentType is string && data.fulfillmentType in ['PICKUP', 'DELIVERY']))
+        && (!('branchId' in data) || isValidBranchId(data.branchId))
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() >= 2 && data.branchName.size() <= 64))
         && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['PAY_AT_PICKUP', 'PAY_CARRIER_AT_ARRIVAL', 'PAYPAL_BRAINTREE']))
         && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['UNPAID_ON_ARRIVAL', 'PENDING_BRAINTREE', 'PAID', 'CANCELLED']))
         && (!('braintreeTransactionId' in data) || (
@@ -715,18 +741,28 @@ service cloud.firestore {
 
     match /teamMembers/{memberId} {
       allow get: if isValidId(memberId) && (
-        isTeamMember()
+        isRootAdmin()
         || (isValidEmailToken() && memberId == memberKeyFromAuth())
+        || (isTeamMember() && (resource == null || recordBranchId(existing()) == callerBranchId()))
       );
       allow list: if isValidEmailToken() && (
         request.auth.token.email.lower() == 'kalebteshome94@gmail.com'
         || existing().email == request.auth.token.email.lower()
         || existing().addedBy == request.auth.uid
+        || (isAdminManager() && 'branchId' in existing() && existing().branchId == callerBranchId())
       );
       allow create: if isAdminManager()
         && isValidId(memberId)
         && isValidTeamMember(incoming(), memberId)
         && incoming().email != 'kalebteshome94@gmail.com'
+        && 'branchId' in incoming()
+        && (
+          isRootAdmin()
+          || (
+            incoming().role == 'TEAM'
+            && incoming().branchId == callerBranchId()
+          )
+        )
         && incoming().addedBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -739,10 +775,26 @@ service cloud.firestore {
         && incoming().addedByEmail == existing().addedByEmail
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'updatedAt']);
+        && (
+          (
+            isRootAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'status', 'branchId', 'branchName', 'updatedAt'])
+          )
+          || (
+            existing().role == 'TEAM'
+            && incoming().role == 'TEAM'
+            && recordBranchId(existing()) == callerBranchId()
+            && recordBranchId(incoming()) == recordBranchId(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'updatedAt'])
+          )
+        );
       allow delete: if isAdminManager()
         && isValidId(memberId)
-        && existing().email != 'kalebteshome94@gmail.com';
+        && existing().email != 'kalebteshome94@gmail.com'
+        && (
+          isRootAdmin()
+          || (existing().role == 'TEAM' && recordBranchId(existing()) == callerBranchId())
+        );
     }
 
     match /clothes/{clothId} {
@@ -922,12 +974,14 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (
-        isTeamMember()
+        isRootAdmin()
+        || (isTeamMember() && (resource == null || recordBranchId(existing()) == callerBranchId()))
         || (isVerifiedAccount() && existing().buyerUid == request.auth.uid)
       );
       allow list: if isVerifiedAccount() && (
-        (isValidEmailToken() && request.auth.token.email.lower() == 'kalebteshome94@gmail.com')
+        isRootAdmin()
         || existing().buyerUid == request.auth.uid
+        || (isAdminManager() && 'branchId' in existing() && existing().branchId == callerBranchId())
       );
       allow create: if isVerifiedAccount()
         && isValidId(orderId)
@@ -972,6 +1026,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && existsAfter(/databases/$(database)/documents/orderCodes/$(incoming().verificationCode));
       allow update: if isTeamMember()
+        && (isRootAdmin() || recordBranchId(existing()) == callerBranchId())
         && isValidId(orderId)
         && isValidOrderRecord(incoming(), orderId)
         && ((existing().status != 'COMPLETED' && existing().status != 'CANCELLED' && incoming().status != 'CANCELLED') || isAdminManager())
@@ -985,7 +1040,9 @@ service cloud.firestore {
             && existing().paymentMethod != 'PAYPAL_BRAINTREE'
           )
         );
-      allow delete: if isAdminManager() && isValidId(orderId);
+      allow delete: if isAdminManager()
+        && isValidId(orderId)
+        && (isRootAdmin() || recordBranchId(existing()) == callerBranchId());
     }
 
     match /orderCodes/{codeId} {

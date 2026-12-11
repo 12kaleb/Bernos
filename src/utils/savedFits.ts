@@ -42,7 +42,7 @@ export function sanitizeFitSelections(
     if (!product || product.category !== slot) continue;
     const resolvedSize = product.sizes.includes(choice.size)
       ? choice.size
-      : (product.sizes[1] ?? product.sizes[0]);
+      : (product.sizes[1] ?? product.sizes[0] ?? 'M');
     cleaned[slot] = {
       productId: product.id,
       size: resolvedSize,
@@ -194,19 +194,21 @@ export function upsertSavedFit(
 
   if (existingIndex !== -1) {
     const existing = savedFits[existingIndex];
-    const updated: SavedFitEntry = {
-      ...existing,
-      name:
-        params.customName && params.customName.trim()
-          ? resolvedName
-          : existing.name,
-      savedAt: now,
-    };
-    const nextList = [
-      updated,
-      ...savedFits.filter((_, idx) => idx !== existingIndex),
-    ].slice(0, MAX_SAVED_FITS);
-    return { savedFits: nextList, entry: updated, alreadyExisted: true };
+    if (existing) {
+      const updated: SavedFitEntry = {
+        ...existing,
+        name:
+          params.customName && params.customName.trim()
+            ? resolvedName
+            : existing.name,
+        savedAt: now,
+      };
+      const nextList = [
+        updated,
+        ...savedFits.filter((_, idx) => idx !== existingIndex),
+      ].slice(0, MAX_SAVED_FITS);
+      return { savedFits: nextList, entry: updated, alreadyExisted: true };
+    }
   }
 
   const newEntry: SavedFitEntry = {

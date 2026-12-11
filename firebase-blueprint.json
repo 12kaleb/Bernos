@@ -338,7 +338,19 @@
         "role": {
           "type": "string",
           "enum": ["ADMIN", "TEAM"],
-          "description": "Permission tier: ADMIN has full storefront, catalog, waitlist, revenue, and team access; TEAM has operational order QR verification, dispatch handoff, and stock count adjustment access."
+          "description": "Permission tier: ADMIN has branch-scoped storefront, catalog, revenue, and team access; TEAM has operational branch order QR verification, dispatch handoff, and stock count adjustment access."
+        },
+        "branchId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Assigned Bernos studio branch identifier (e.g. addis-bole, london-shoreditch)."
+        },
+        "branchName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Human-readable studio branch display name."
         },
         "status": {
           "type": "string",
@@ -520,6 +532,18 @@
           "type": "string",
           "enum": ["PICKUP", "DELIVERY"],
           "description": "Customer fulfillment mode: studio pickup or local carrier delivery."
+        },
+        "branchId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_\\-]+$",
+          "description": "Fulfilling studio branch identifier where the order was placed."
+        },
+        "branchName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Human-readable fulfilling studio branch name."
         },
         "paymentMethod": {
           "type": "string",

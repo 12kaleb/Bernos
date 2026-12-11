@@ -13,7 +13,12 @@ import {
   getEffectiveProductStock,
   type ProductStatsRecord,
 } from '../utils/adminOperations';
+import {
+  formatUsdPriceString,
+  type DisplayCurrency,
+} from '../utils/catalog';
 import { getSequentialScrollRange } from '../utils/navigation';
+import { ResponsiveImage } from './ResponsiveImage';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -23,6 +28,8 @@ interface DropSectionProps {
   likedProductIds?: Set<string>;
   unsyncedLikedIds?: Set<string>;
   onToggleLike?: (productId: string) => void;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }
 
 function DropCard({
@@ -37,6 +44,8 @@ function DropCard({
   likesCount,
   stockCount,
   onToggleLike,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: {
   product: ProductItem;
   index: number;
@@ -49,6 +58,8 @@ function DropCard({
   likesCount: number;
   stockCount: number;
   onToggleLike?: (productId: string) => void;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }) {
   const isSoldOut = stockCount <= 0;
   const [imageError, setImageError] = useState(false);
@@ -80,26 +91,31 @@ function DropCard({
           >
             {!imageError ? (
               isMobileReveal ? (
-                <motion.img
-                  src={product.image}
-                  alt={product.alt}
-                  referrerPolicy="no-referrer"
-                  onError={() => setImageError(true)}
+                <motion.div
                   initial={{ scale: 1.06 }}
                   whileInView={{ scale: 1 }}
                   viewport={{ once: false, amount: 0.18 }}
                   transition={{ duration: 0.8, ease: EASE }}
-                  className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
-                />
+                  className="w-full h-full"
+                >
+                  <ResponsiveImage
+                    src={product.image}
+                    alt={product.alt}
+                    sizes="(max-width: 767px) 92vw, 31vw"
+                    onError={() => setImageError(true)}
+                    className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                  />
+                </motion.div>
               ) : (
-                <motion.img
-                  src={product.image}
-                  alt={product.alt}
-                  referrerPolicy="no-referrer"
-                  onError={() => setImageError(true)}
-                  style={{ scale }}
-                  className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
-                />
+                <motion.div style={{ scale }} className="w-full h-full">
+                  <ResponsiveImage
+                    src={product.image}
+                    alt={product.alt}
+                    sizes="(max-width: 767px) 92vw, 31vw"
+                    onError={() => setImageError(true)}
+                    className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                  />
+                </motion.div>
               )
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-b from-[#DFDED8] to-[#CECDC6] p-6 text-center">
@@ -123,7 +139,7 @@ function DropCard({
               {product.name}
             </h3>
             <span className="font-body text-[16px] sm:text-[18px] leading-[1.2] tracking-[0.03em] text-[#101010] tabular-nums shrink-0">
-              {product.price}
+              {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
             </span>
           </div>
 
@@ -192,6 +208,8 @@ export function DropSection({
   likedProductIds,
   unsyncedLikedIds,
   onToggleLike,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: DropSectionProps) {
   const sectionRef = useRef<HTMLElement>(null);
   const prefersReducedMotion = Boolean(useReducedMotion());
@@ -261,6 +279,8 @@ export function DropSection({
                 )}
                 stockCount={getEffectiveProductStock(product, statsMap)}
                 onToggleLike={onToggleLike}
+                displayCurrency={displayCurrency}
+                usdToEtbRate={usdToEtbRate}
               />
             ))}
           </div>

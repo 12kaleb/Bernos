@@ -455,7 +455,7 @@ export const BEST_SELLERS_SECTION = {
     ALL_CLOTHES[5],
     ALL_CLOTHES[2],
     ALL_CLOTHES[6],
-  ],
+  ].filter((item): item is ProductItem => Boolean(item)),
 };
 
 export const LOOKBOOK_SECTION = {

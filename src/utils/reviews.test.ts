@@ -112,5 +112,5 @@ test('summarizeProductReviews and sortReviewsForDisplay compute average, breakdo
   assert.equal(summary.breakdown[4], 1);
 
   const sorted = sortReviewsForDisplay(reviews, 'u1');
-  assert.equal(sorted[0].userId, 'u1');
+  assert.equal(sorted[0]?.userId, 'u1');
 });

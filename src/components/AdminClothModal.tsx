@@ -74,6 +74,7 @@ import {
   buildClothUpdatePayload,
   CLOTH_SILHOUETTES_BY_CATEGORY,
   generateNextSku,
+  isAdminEmail,
   isValidImageSource,
   MAX_CLOTH_IMAGE_URL_LENGTH,
   productToClothFormInput,
@@ -88,12 +89,17 @@ import {
 import {
   buildTeamMemberPayload,
   computeStorefrontSummary,
+  DEFAULT_BRANCH_ID,
+  DEFAULT_BRANCH_NAME,
   findLocalGuestOrderByCode,
   findOrderByVerificationCode,
   formatOrderStatusLabel,
   getEffectiveSizeStockMap,
+  normalizeBranchId,
   normalizeVerificationCode,
   ORDER_STATUS_OPTIONS,
+  orderMatchesBranch,
+  resolveBranchShortLabel,
   updateLocalGuestOrderStatus,
   validateTeamMemberInput,
   type NewTeamMemberInput,
@@ -160,6 +166,7 @@ interface AdminClothModalProps {
   user: User | null;
   isTeamAuthorized: boolean;
   isAdminManager: boolean;
+  isRootAdmin?: boolean;
   teamMembership: TeamMemberRecord | null;
   allProducts: ProductItem[];
   remoteProducts: RemoteProductItem[];
@@ -195,7 +202,12 @@ interface AdminClothModalProps {
   onAddTeamMember: (payload: TeamMemberWritePayload) => Promise<void>;
   onUpdateTeamMember: (
     memberId: string,
-    patch: { role?: TeamMemberRole; status?: TeamMemberStatus }
+    patch: {
+      role?: TeamMemberRole;
+      status?: TeamMemberStatus;
+      branchId?: string;
+      branchName?: string;
+    }
   ) => Promise<void>;
   onRemoveTeamMember: (memberId: string) => Promise<void>;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
@@ -280,6 +292,7 @@ export function AdminClothModal({
   user,
   isTeamAuthorized,
   isAdminManager,
+  isRootAdmin,
   teamMembership,
   allProducts,
   remoteProducts,
@@ -320,7 +333,24 @@ export function AdminClothModal({
   onOpenArchive,
   disableEscape = false,
 }: AdminClothModalProps) {
-  const roleCaps = getStudioRoleCapabilities(isAdminManager, isTeamAuthorized);
+  const resolvedIsRootAdmin = isRootAdmin ?? isAdminEmail(user?.email);
+  const callerBranchId = resolvedIsRootAdmin
+    ? 'ALL'
+    : normalizeBranchId(teamMembership?.branchId);
+  const callerBranchName = resolvedIsRootAdmin
+    ? 'ALL BRANCHES'
+    : teamMembership?.branchName ||
+      resolveBranchShortLabel(callerBranchId, shops);
+  const roleCaps = getStudioRoleCapabilities(isAdminManager, isTeamAuthorized, {
+    isRootAdmin: resolvedIsRootAdmin,
+    branchId: callerBranchId,
+    branchName: callerBranchName,
+  });
+  const [selectedBranchFilter, setSelectedBranchFilter] =
+    useState<string>('ALL');
+  const activeBranchFilter = roleCaps.canViewAllBranches
+    ? selectedBranchFilter
+    : roleCaps.branchId;
   const [activeTab, setActiveTab] = useState<AdminStudioTab>(roleCaps.defaultTab);
   const [editingCloth, setEditingCloth] = useState<RemoteProductItem | null>(
     null
@@ -380,10 +410,18 @@ export function AdminClothModal({
     useState<OrderRecordSummary | null>(null);
 
   // Team member invite form state
+  const defaultInviteBranchId = resolvedIsRootAdmin
+    ? activeShop?.id || shops[0]?.id || DEFAULT_BRANCH_ID
+    : callerBranchId;
+  const defaultInviteBranchName = resolvedIsRootAdmin
+    ? resolveBranchShortLabel(defaultInviteBranchId, shops)
+    : callerBranchName;
   const [teamForm, setTeamForm] = useState<NewTeamMemberInput>({
     name: '',
     email: '',
     role: 'TEAM',
+    branchId: defaultInviteBranchId,
+    branchName: defaultInviteBranchName,
   });
   const [teamErrors, setTeamErrors] = useState<TeamMemberFormErrors>({});
   const [teamSubmitting, setTeamSubmitting] = useState(false);
@@ -392,7 +430,13 @@ export function AdminClothModal({
   const [teamActionError, setTeamActionError] = useState<string | null>(null);
   const [teamInvites, setTeamInvites] = useState<BackendTeamInviteSummary[]>([]);
   const [issuedInvite, setIssuedInvite] = useState<
-    (BackendCreateInviteResponse & { name: string; email: string; role: TeamMemberRole }) | null
+    (BackendCreateInviteResponse & {
+      name: string;
+      email: string;
+      role: TeamMemberRole;
+      branchId?: string;
+      branchName?: string;
+    }) | null
   >(null);
   const [inviteCopiedType, setInviteCopiedType] = useState<'LINK' | 'MESSAGE' | null>(null);
 
@@ -407,10 +451,11 @@ export function AdminClothModal({
   const [waitlistNotice, setWaitlistNotice] = useState<string | null>(null);
   const [waitlistError, setWaitlistError] = useState<string | null>(null);
 
-  const loadAuditLogs = async () => {
+  const loadAuditLogs = async (branchOverride?: string) => {
     setAuditLoading(true);
     try {
-      const logs = await fetchBackendAuditLogs();
+      const targetBranch = branchOverride ?? activeBranchFilter;
+      const logs = await fetchBackendAuditLogs(targetBranch);
       setAuditLogs(logs);
     } catch {
       // Optional backend audit log
@@ -432,18 +477,49 @@ export function AdminClothModal({
   useEffect(() => {
     if (!isOpen) return;
     setActiveTab((prev) =>
-      resolveStudioActiveTab(prev, isAdminManager, isTeamAuthorized)
+      resolveStudioActiveTab(prev, isAdminManager, isTeamAuthorized, {
+        isRootAdmin: resolvedIsRootAdmin,
+        branchId: callerBranchId,
+        branchName: callerBranchName,
+      })
     );
-  }, [isOpen, isAdminManager, isTeamAuthorized]);
+  }, [
+    isOpen,
+    isAdminManager,
+    isTeamAuthorized,
+    resolvedIsRootAdmin,
+    callerBranchId,
+    callerBranchName,
+  ]);
+
+  useEffect(() => {
+    if (roleCaps.canManageBranchAdmins) return;
+    setTeamForm((prev) => {
+      if (
+        prev.role === 'TEAM' &&
+        prev.branchId === callerBranchId &&
+        prev.branchName === callerBranchName
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        role: 'TEAM',
+        branchId: callerBranchId,
+        branchName: callerBranchName,
+      };
+    });
+  }, [roleCaps.canManageBranchAdmins, callerBranchId, callerBranchName]);
 
   useEffect(() => {
     if (isOpen && roleCaps.canViewAuditLogs && activeTab === 'RECORDS') {
-      void loadAuditLogs();
+      void loadAuditLogs(activeBranchFilter);
     }
     if (isOpen && isAdminManager && activeTab === 'TEAM') {
       void loadTeamInvites();
     }
-  }, [isOpen, roleCaps.canViewAuditLogs, isAdminManager, activeTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, roleCaps.canViewAuditLogs, isAdminManager, activeTab, activeBranchFilter]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -485,11 +561,24 @@ export function AdminClothModal({
 
   if (!isOpen) return null;
 
+  const branchScopedOrders =
+    activeBranchFilter === 'ALL'
+      ? orders
+      : orders.filter((order) =>
+          orderMatchesBranch(order.branchId, activeBranchFilter)
+        );
+  const branchScopedTeam =
+    activeBranchFilter === 'ALL'
+      ? teamMembers
+      : teamMembers.filter((member) =>
+          orderMatchesBranch(member.branchId, activeBranchFilter)
+        );
+
   const summary = computeStorefrontSummary({
     products: allProducts,
     statsMap,
-    orders,
-    teamMembers,
+    orders: branchScopedOrders,
+    teamMembers: branchScopedTeam,
     unsyncedLikedIds,
   });
 
@@ -916,8 +1005,20 @@ export function AdminClothModal({
     }
   };
 
+  const canManageMemberRow = (member: TeamMemberRecord): boolean => {
+    if (!isAdminManager) return false;
+    if (roleCaps.canManageBranchAdmins) return true;
+    return (
+      member.role === 'TEAM' &&
+      orderMatchesBranch(member.branchId, callerBranchId)
+    );
+  };
+
   const handleCopyIssuedInvite = async (mode: 'LINK' | 'MESSAGE') => {
     if (!issuedInvite) return;
+    const inviteBranchLabel =
+      issuedInvite.branchName ||
+      resolveBranchShortLabel(issuedInvite.branchId, shops);
     const textToCopy =
       mode === 'LINK'
         ? issuedInvite.inviteUrl
@@ -925,6 +1026,7 @@ export function AdminClothModal({
             name: issuedInvite.name,
             email: issuedInvite.email,
             role: issuedInvite.role,
+            branchName: inviteBranchLabel,
             inviteUrl: issuedInvite.inviteUrl,
           });
     try {
@@ -942,7 +1044,29 @@ export function AdminClothModal({
     event.preventDefault();
     if (!user || !isAdminManager) return;
 
-    const validation = validateTeamMemberInput(teamForm);
+    const effectiveRole: TeamMemberRole = roleCaps.canManageBranchAdmins
+      ? teamForm.role === 'ADMIN'
+        ? 'ADMIN'
+        : 'TEAM'
+      : 'TEAM';
+    const effectiveBranchId = roleCaps.canManageBranchAdmins
+      ? normalizeBranchId(teamForm.branchId || defaultInviteBranchId)
+      : callerBranchId;
+    const matchedShop = shops.find((s) => s.id === effectiveBranchId);
+    const effectiveBranchName =
+      matchedShop?.name ||
+      resolveBranchShortLabel(effectiveBranchId, shops) ||
+      DEFAULT_BRANCH_NAME;
+
+    const submissionInput: NewTeamMemberInput = {
+      name: teamForm.name,
+      email: teamForm.email,
+      role: effectiveRole,
+      branchId: effectiveBranchId,
+      branchName: effectiveBranchName,
+    };
+
+    const validation = validateTeamMemberInput(submissionInput);
     if (!validation.isValid) {
       setTeamErrors(validation.errors);
       return;
@@ -954,7 +1078,7 @@ export function AdminClothModal({
     setIssuedInvite(null);
     try {
       const payload = buildTeamMemberPayload(
-        teamForm,
+        submissionInput,
         user.uid,
         user.email || ADMIN_EMAIL
       );
@@ -963,17 +1087,29 @@ export function AdminClothModal({
         email: payload.email,
         name: payload.name,
         role: payload.role,
+        branchId: payload.branchId,
+        branchName: payload.branchName,
       });
       setIssuedInvite({
         ...inviteResponse,
         name: payload.name,
         email: payload.email,
         role: payload.role,
+        branchId: payload.branchId,
+        branchName: payload.branchName,
       });
+      const roleLabel =
+        payload.role === 'ADMIN' ? 'BRANCH ADMIN' : 'BRANCH TEAM';
       setTeamSuccessMsg(
-        `${payload.name.toUpperCase()} (${payload.email}) added as ${payload.role}. ${inviteResponse.emailStatusMessage}`
+        `${payload.name.toUpperCase()} (${payload.email}) assigned as ${roleLabel} at ${effectiveBranchName.toUpperCase()}. ${inviteResponse.emailStatusMessage}`
       );
-      setTeamForm({ name: '', email: '', role: 'TEAM' });
+      setTeamForm({
+        name: '',
+        email: '',
+        role: 'TEAM',
+        branchId: defaultInviteBranchId,
+        branchName: defaultInviteBranchName,
+      });
       setTeamErrors({});
       void loadTeamInvites();
     } catch (err) {
@@ -988,7 +1124,15 @@ export function AdminClothModal({
   };
 
   const handleResendTeamInvite = async (member: TeamMemberRecord) => {
-    if (!isAdminManager) return;
+    if (!canManageMemberRow(member)) {
+      setTeamActionError(
+        'Branch Admins can only manage TEAM staff in their assigned branch.'
+      );
+      return;
+    }
+    const memberBranchId = normalizeBranchId(member.branchId);
+    const memberBranchName =
+      member.branchName || resolveBranchShortLabel(memberBranchId, shops);
     setTeamActionId(member.id);
     setTeamActionError(null);
     setTeamSuccessMsg(null);
@@ -997,15 +1141,19 @@ export function AdminClothModal({
         email: member.email,
         name: member.name,
         role: member.role,
+        branchId: memberBranchId,
+        branchName: memberBranchName,
       });
       setIssuedInvite({
         ...inviteResponse,
         name: member.name,
         email: member.email,
         role: member.role,
+        branchId: memberBranchId,
+        branchName: memberBranchName,
       });
       setTeamSuccessMsg(
-        `Fresh invitation link issued for ${member.name.toUpperCase()} (${member.email}). ${inviteResponse.emailStatusMessage}`
+        `Fresh invitation link issued for ${member.name.toUpperCase()} (${member.email}) · ${memberBranchName.toUpperCase()}. ${inviteResponse.emailStatusMessage}`
       );
       void loadTeamInvites();
     } catch (err) {
@@ -1020,6 +1168,12 @@ export function AdminClothModal({
   };
 
   const handleToggleTeamStatus = async (member: TeamMemberRecord) => {
+    if (!canManageMemberRow(member)) {
+      setTeamActionError(
+        'Only the Root Admin can pause or activate Branch Admins or staff in other branches.'
+      );
+      return;
+    }
     setTeamActionId(member.id);
     setTeamActionError(null);
     try {
@@ -1037,6 +1191,10 @@ export function AdminClothModal({
     member: TeamMemberRecord,
     nextRole: TeamMemberRole
   ) => {
+    if (!roleCaps.canManageBranchAdmins) {
+      setTeamActionError('Only the Root Admin can assign or change Branch Admin roles.');
+      return;
+    }
     if (member.role === nextRole) return;
     setTeamActionId(member.id);
     setTeamActionError(null);
@@ -1049,7 +1207,40 @@ export function AdminClothModal({
     }
   };
 
+  const handleChangeTeamBranch = async (
+    member: TeamMemberRecord,
+    nextBranchIdRaw: string
+  ) => {
+    if (!roleCaps.canManageBranchAdmins) {
+      setTeamActionError('Only the Root Admin can reassign branch locations.');
+      return;
+    }
+    const nextBranchId = normalizeBranchId(nextBranchIdRaw);
+    if (normalizeBranchId(member.branchId) === nextBranchId) return;
+    const matchedShop = shops.find((s) => s.id === nextBranchId);
+    const nextBranchName =
+      matchedShop?.name || resolveBranchShortLabel(nextBranchId, shops);
+    setTeamActionId(member.id);
+    setTeamActionError(null);
+    try {
+      await onUpdateTeamMember(member.id, {
+        branchId: nextBranchId,
+        branchName: nextBranchName,
+      });
+    } catch {
+      setTeamActionError(`Could not change branch for ${member.name}.`);
+    } finally {
+      setTeamActionId(null);
+    }
+  };
+
   const handleRemoveMember = async (member: TeamMemberRecord) => {
+    if (!canManageMemberRow(member)) {
+      setTeamActionError(
+        'Only the Root Admin can remove Branch Admins or staff from other branches.'
+      );
+      return;
+    }
     setTeamActionId(member.id);
     setTeamActionError(null);
     try {
@@ -1131,7 +1322,7 @@ export function AdminClothModal({
     setExportingCsv(true);
     setRecordsError(null);
     try {
-      await downloadOrdersCsvFromBackend();
+      await downloadOrdersCsvFromBackend(activeBranchFilter);
       setRecordsNotice('EXPORTED ORDERS CSV FROM BACKEND.');
     } catch (err) {
       setRecordsError(
@@ -1157,7 +1348,7 @@ export function AdminClothModal({
     setLookupError(null);
     setLookupAttemptedCode(canonical);
 
-    const localMatch = findOrderByVerificationCode(orders, canonical);
+    const localMatch = findOrderByVerificationCode(branchScopedOrders, canonical);
     if (localMatch) {
       setMatchedLookupOrder(localMatch);
       return;
@@ -1168,12 +1359,26 @@ export function AdminClothModal({
       try {
         const remoteMatch = await onLookupOrderByCode(canonical);
         if (remoteMatch) {
+          if (
+            !roleCaps.canViewAllBranches &&
+            !orderMatchesBranch(remoteMatch.branchId, callerBranchId)
+          ) {
+            setMatchedLookupOrder(null);
+            setLookupError(
+              `Order #${remoteMatch.orderNumber} belongs to ${remoteMatch.branchName || resolveBranchShortLabel(remoteMatch.branchId, shops)}. Only that branch or Root Admin can process it.`
+            );
+            return;
+          }
           setMatchedLookupOrder(remoteMatch);
           return;
         }
       } catch {
         const fallbackGuest = findLocalGuestOrderByCode(canonical);
-        if (fallbackGuest) {
+        if (
+          fallbackGuest &&
+          (roleCaps.canViewAllBranches ||
+            orderMatchesBranch(fallbackGuest.branchId, callerBranchId))
+        ) {
           setMatchedLookupOrder(fallbackGuest);
           return;
         }
@@ -1188,6 +1393,17 @@ export function AdminClothModal({
     }
 
     const guestPreviewMatch = findLocalGuestOrderByCode(canonical);
+    if (
+      guestPreviewMatch &&
+      !roleCaps.canViewAllBranches &&
+      !orderMatchesBranch(guestPreviewMatch.branchId, callerBranchId)
+    ) {
+      setMatchedLookupOrder(null);
+      setLookupError(
+        `Order #${guestPreviewMatch.orderNumber} belongs to ${guestPreviewMatch.branchName || resolveBranchShortLabel(guestPreviewMatch.branchId, shops)}.`
+      );
+      return;
+    }
     setMatchedLookupOrder(guestPreviewMatch);
   };
 
@@ -1318,7 +1534,7 @@ export function AdminClothModal({
     (entry) => entry.status === 'WAITING'
   ).length;
   const topCustomerLeaderboard = buildTopCustomerLeaderboard(
-    orders,
+    branchScopedOrders,
     waitlistEntries
   );
 
@@ -1653,16 +1869,51 @@ export function AdminClothModal({
 
               <div
                 data-testid="studio-role-scope-banner"
-                className={`px-3.5 py-2.5 border font-body text-[11.5px] leading-[1.45] flex flex-wrap items-center gap-2 ${
+                className={`px-3.5 py-2.5 border font-body text-[11.5px] leading-[1.45] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${
                   isAdminManager
                     ? 'bg-[#101010]/5 border-[#101010]/20 text-[#101010]/85'
                     : 'bg-[#E8E7E0] border-[#101010]/30 text-[#101010]'
                 }`}
               >
-                <span className="bg-[#101010] text-[#C1FF00] px-2 py-0.5 text-[10px] font-semibold tracking-[0.04em] shrink-0">
-                  {roleCaps.headerBadgeLabel}
-                </span>
-                <span>{roleCaps.roleSummaryText}</span>
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="bg-[#101010] text-[#C1FF00] px-2 py-0.5 text-[10px] font-semibold tracking-[0.04em] shrink-0">
+                    {roleCaps.headerBadgeLabel}
+                  </span>
+                  <span>{roleCaps.roleSummaryText}</span>
+                </div>
+
+                {roleCaps.canViewAllBranches ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="root-admin-branch-filter"
+                      className="font-body text-[10px] font-semibold tracking-[0.04em] text-[#101010]/70 whitespace-nowrap"
+                    >
+                      BRANCH VIEW:
+                    </label>
+                    <select
+                      id="root-admin-branch-filter"
+                      aria-label="Filter studio workspace by branch"
+                      value={selectedBranchFilter}
+                      onChange={(e) => {
+                        setSelectedBranchFilter(e.target.value);
+                        setSelectedOrderIds([]);
+                      }}
+                      className="bg-white border border-[#101010] px-2.5 py-1.5 font-body text-[11px] font-semibold tracking-[0.03em] text-[#101010] cursor-pointer"
+                    >
+                      <option value="ALL">ALL BRANCHES (GLOBAL)</option>
+                      {shops.map((shop) => (
+                        <option key={shop.id} value={shop.id}>
+                          {shop.shortLabel} — {shop.city.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 bg-white border border-[#101010]/25 px-2.5 py-1 font-body text-[10px] font-semibold tracking-[0.04em] text-[#101010] shrink-0 self-start lg:self-auto">
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    <span>BRANCH LOCKED: {roleCaps.branchName}</span>
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1750,8 +2001,9 @@ export function AdminClothModal({
                     {summary.activeTeamCount}
                   </p>
                   <p className="font-body text-[11px] text-[#101010]/70">
-                    1 OWNER + {teamMembers.filter((m) => m.status === 'ACTIVE').length}{' '}
-                    ACTIVE TEAM
+                    {roleCaps.canViewAllBranches
+                      ? `1 ROOT OWNER + ${branchScopedTeam.filter((m) => m.status === 'ACTIVE').length} ACTIVE STAFF`
+                      : `${branchScopedTeam.filter((m) => m.status === 'ACTIVE').length} ACTIVE IN ${roleCaps.branchName}`}
                   </p>
                 </div>
               ) : (
@@ -2744,6 +2996,7 @@ export function AdminClothModal({
                 allProducts={allProducts}
                 lookbookFrames={lookbookFrames}
                 isAdminManager={isAdminManager}
+                branchFilter={activeBranchFilter}
                 onRefreshLookbook={onRefreshLookbook}
                 onUpdateOrderStatus={(orderId, status) =>
                   handleOrderStatusChange(orderId, status, false)
@@ -2860,6 +3113,14 @@ export function AdminClothModal({
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="bg-[#101010] text-[#C1FF00] px-2.5 py-1 font-body text-[11px] font-semibold tracking-[0.04em] tabular-nums">
                               CODE {matchedLookupOrder.verificationCode}
+                            </span>
+                            <span className="border border-[#101010] bg-white text-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
+                              BRANCH:{' '}
+                              {matchedLookupOrder.branchName ||
+                                resolveBranchShortLabel(
+                                  matchedLookupOrder.branchId,
+                                  shops
+                                )}
                             </span>
                             <span className="bg-[#C1FF00] text-[#101010] px-2.5 py-1 font-body text-[10px] font-semibold tracking-[0.04em]">
                               {matchedLookupOrder.fulfillmentType === 'PICKUP'
@@ -3275,7 +3536,7 @@ export function AdminClothModal({
                         id="records-orders-heading"
                         className="mt-0.5 font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]"
                       >
-                        CUSTOMER ORDERS ({orders.length})
+                        CUSTOMER ORDERS ({branchScopedOrders.length})
                       </h3>
                     </div>
 
@@ -3323,18 +3584,24 @@ export function AdminClothModal({
                     </p>
                   )}
 
-                  {orders.length === 0 ? (
+                  {branchScopedOrders.length === 0 ? (
                     <p className="font-body text-[13px] leading-[1.5] text-[#101010]/70 py-2">
-                      No signed-in customer orders recorded yet. Verified checkout orders will appear here automatically with live stage filters and QR verification.
+                      No signed-in customer orders recorded for this branch scope yet. Verified checkout orders will appear here automatically with live stage filters and QR verification.
                     </p>
                   ) : (
                     (() => {
-                      const pipelineCounts = summarizeOrderPipelineCounts(orders);
-                      const filteredOrders = filterAdminOrders(orders, {
-                        statusFilter: orderStatusFilter,
-                        fulfillmentFilter: orderFulfillmentFilter,
-                        searchQuery: orderSearchQuery,
-                      });
+                      const pipelineCounts = summarizeOrderPipelineCounts(
+                        branchScopedOrders
+                      );
+                      const filteredOrders = filterAdminOrders(
+                        branchScopedOrders,
+                        {
+                          statusFilter: orderStatusFilter,
+                          fulfillmentFilter: orderFulfillmentFilter,
+                          searchQuery: orderSearchQuery,
+                          branchFilter: activeBranchFilter,
+                        }
+                      );
                       const visibleIds = new Set(filteredOrders.map((o) => o.id));
                       const selectedVisibleOrders = filteredOrders.filter((o) =>
                         selectedOrderIds.includes(o.id)
@@ -3542,7 +3809,7 @@ export function AdminClothModal({
                                 </button>
                                 <span className="font-body text-[10.5px] text-[#101010]/65 tabular-nums">
                                   SHOWING {filteredOrders.length} OF{' '}
-                                  {orders.length}
+                                  {branchScopedOrders.length}
                                 </span>
                               </div>
 
@@ -3683,6 +3950,13 @@ export function AdminClothModal({
                                               #{order.orderNumber} ·{' '}
                                               {order.customerName.toUpperCase()}
                                             </p>
+                                            <span className="bg-[#E8E7E0] border border-[#101010]/25 text-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
+                                              {order.branchName ||
+                                                resolveBranchShortLabel(
+                                                  order.branchId,
+                                                  shops
+                                                )}
+                                            </span>
                                             {order.verificationCode && (
                                               <span className="bg-[#101010] text-[#C1FF00] px-2 py-0.5 font-body text-[10px] tracking-[0.04em] tabular-nums">
                                                 {order.verificationCode}
@@ -4328,14 +4602,18 @@ export function AdminClothModal({
 
             {activeTab === 'TEAM' && roleCaps.canManageTeam && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                {/* Left: Add Team Member Form (Admin Managers only) */}
+                {/* Left: Add Team Member Form (Root Admin assigns Branch Admins & Team; Branch Admin assigns Branch Team only) */}
                 <div className="lg:col-span-5 bg-[#F8F7F3] border border-[#101010]/20 p-5 sm:p-6 flex flex-col gap-5">
                   <div className="border-b border-[#101010]/15 pb-3">
                     <p className="font-body text-[11px] tracking-[0.04em] text-[#101010]/65">
-                      INVITATION &amp; PASSWORD ACCESS CONTROL
+                      {roleCaps.canManageBranchAdmins
+                        ? 'ROOT ADMIN · BRANCH ADMIN & TEAM INVITATIONS'
+                        : `BRANCH ADMIN (${roleCaps.branchName}) · TEAM INVITATIONS`}
                     </p>
                     <h3 className="mt-0.5 font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]">
-                      INVITE ADMIN OR TEAM
+                      {roleCaps.canManageBranchAdmins
+                        ? 'INVITE BRANCH ADMIN OR TEAM'
+                        : 'INVITE BRANCH TEAM'}
                     </h3>
                   </div>
 
@@ -4414,44 +4692,98 @@ export function AdminClothModal({
                       </div>
 
                       <div>
+                        <label
+                          htmlFor="team-member-branch"
+                          className="block font-body text-[11px] tracking-[0.04em] text-[#101010] mb-1.5"
+                        >
+                          ASSIGNED BRANCH *
+                        </label>
+                        {roleCaps.canManageBranchAdmins ? (
+                          <select
+                            id="team-member-branch"
+                            value={teamForm.branchId || defaultInviteBranchId}
+                            onChange={(e) => {
+                              const nextId = normalizeBranchId(e.target.value);
+                              const shopMatch = shops.find(
+                                (s) => s.id === nextId
+                              );
+                              setTeamForm((prev) => ({
+                                ...prev,
+                                branchId: nextId,
+                                branchName:
+                                  shopMatch?.name ||
+                                  resolveBranchShortLabel(nextId, shops),
+                              }));
+                            }}
+                            className="w-full bg-white border border-[#101010]/25 focus:border-[#101010] px-3.5 py-2.5 font-body text-[13px] text-[#101010] focus:outline-none cursor-pointer"
+                          >
+                            {shops.map((shop) => (
+                              <option key={shop.id} value={shop.id}>
+                                {shop.shortLabel} — {shop.city.toUpperCase()} ({shop.country.toUpperCase()})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div
+                            id="team-member-branch"
+                            className="w-full bg-[#E8E7E0] border border-[#101010]/25 px-3.5 py-2.5 font-body text-[12px] font-semibold tracking-[0.03em] text-[#101010] flex items-center justify-between"
+                          >
+                            <span>{roleCaps.branchName}</span>
+                            <Lock className="w-3.5 h-3.5 text-[#101010]/60" aria-hidden="true" />
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
                         <span className="block font-body text-[11px] tracking-[0.04em] text-[#101010] mb-1.5">
                           ACCESS ROLE
                         </span>
-                        <div className="grid grid-cols-2 gap-2">
-                          {(['TEAM', 'ADMIN'] as TeamMemberRole[]).map(
-                            (role) => {
-                              const active = teamForm.role === role;
-                              return (
-                                <button
-                                  key={role}
-                                  type="button"
-                                  aria-pressed={active}
-                                  onClick={() =>
-                                    setTeamForm((prev) => ({ ...prev, role }))
-                                  }
-                                  className={`border py-2.5 px-3 font-body text-[11px] tracking-[0.03em] transition-colors cursor-pointer text-left ${
-                                    active
-                                      ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
-                                      : 'border-[#101010]/25 bg-white text-[#101010] hover:border-[#101010]'
-                                  }`}
-                                >
-                                  <span className="block font-semibold">
-                                    {role}
-                                  </span>
-                                  <span className="block text-[10px] opacity-75 mt-0.5">
-                                    {role === 'ADMIN'
-                                      ? 'Full Access · Catalog, Revenue, Waitlist, Team'
-                                      : 'Operations Only · Orders, QR Verify, Dispatch, Stock'}
-                                  </span>
-                                </button>
-                              );
-                            }
-                          )}
-                        </div>
+                        {roleCaps.canManageBranchAdmins ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            {(['TEAM', 'ADMIN'] as TeamMemberRole[]).map(
+                              (role) => {
+                                const active = teamForm.role === role;
+                                return (
+                                  <button
+                                    key={role}
+                                    type="button"
+                                    aria-pressed={active}
+                                    onClick={() =>
+                                      setTeamForm((prev) => ({ ...prev, role }))
+                                    }
+                                    className={`border py-2.5 px-3 font-body text-[11px] tracking-[0.03em] transition-colors cursor-pointer text-left ${
+                                      active
+                                        ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
+                                        : 'border-[#101010]/25 bg-white text-[#101010] hover:border-[#101010]'
+                                    }`}
+                                  >
+                                    <span className="block font-semibold">
+                                      {role === 'ADMIN' ? 'BRANCH ADMIN' : 'BRANCH TEAM'}
+                                    </span>
+                                    <span className="block text-[10px] opacity-75 mt-0.5">
+                                      {role === 'ADMIN'
+                                        ? 'Runs assigned branch · Staff, Orders, Catalog, Dispatch'
+                                        : 'Operations Only · Branch Orders, QR Verify, Stock'}
+                                    </span>
+                                  </button>
+                                );
+                              }
+                            )}
+                          </div>
+                        ) : (
+                          <div className="border border-[#101010] bg-[#101010] text-[#C1FF00] py-2.5 px-3 font-body text-[11px] tracking-[0.03em]">
+                            <span className="block font-semibold">
+                              BRANCH TEAM ({roleCaps.branchName})
+                            </span>
+                            <span className="block text-[10px] text-[#F1F0EA]/75 mt-0.5">
+                              Branch Admins are appointed exclusively by Root Admin ({ADMIN_EMAIL}).
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="bg-[#E8E7E0] border border-[#101010]/15 px-3.5 py-2.5 font-body text-[11px] leading-[1.45] text-[#101010]/80">
-                        Colleagues receive a single-use setup link valid for 72h and must set a strong password (10+ chars, uppercase, lowercase, number, special character, no spaces).
+                        Colleagues receive a single-use setup link scoped to their assigned branch (valid 72h) and must set a strong password (10+ chars, uppercase, lowercase, number, special character, no spaces).
                       </div>
 
                       {teamSuccessMsg && (
@@ -4471,8 +4803,10 @@ export function AdminClothModal({
                                 ? 'INVITE EMAIL SENT + SETUP LINK READY'
                                 : 'SINGLE-USE SETUP LINK READY'}
                             </span>
-                            <span className="font-body text-[10px] text-white/65">
-                              {issuedInvite.role}
+                            <span className="font-body text-[10px] text-white/75">
+                              {issuedInvite.role === 'ADMIN' ? 'BRANCH ADMIN' : 'TEAM'} ·{' '}
+                              {issuedInvite.branchName ||
+                                resolveBranchShortLabel(issuedInvite.branchId, shops)}
                             </span>
                           </div>
                           <input
@@ -4543,7 +4877,7 @@ export function AdminClothModal({
                     </form>
                   ) : (
                     <div className="bg-[#E8E7E0] border border-[#101010]/20 p-4 font-body text-[13px] leading-[1.5] text-[#101010]/80">
-                      You have <strong>TEAM</strong> access to verify customer QR codes, advance active order fulfillment, settle courier handoffs, and update SKU inventory counts. Only the primary owner or delegated <strong>ADMIN</strong> accounts can access catalog management, financial metrics, or team permissions.
+                      You have <strong>TEAM</strong> access to verify customer QR codes, advance active order fulfillment, settle courier handoffs, and update SKU inventory counts. Only the Root Admin or Branch Admin can manage branch staff.
                     </div>
                   )}
                 </div>
@@ -4553,7 +4887,11 @@ export function AdminClothModal({
                   <div className="border-b border-[#101010]/15 pb-3 flex items-center justify-between gap-2">
                     <div>
                       <p className="font-body text-[11px] tracking-[0.04em] text-[#101010]/65">
-                        AUTHORIZED ACCOUNTS
+                        {roleCaps.canViewAllBranches
+                          ? activeBranchFilter === 'ALL'
+                            ? 'ALL BRANCHES · ROOT ADMIN HIERARCHY'
+                            : `FILTERED BRANCH: ${resolveBranchShortLabel(activeBranchFilter, shops)}`
+                          : `SCOPED BRANCH ROSTER: ${roleCaps.branchName}`}
                       </p>
                       <h3 className="mt-0.5 font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]">
                         TEAM DIRECTORY ({summary.activeTeamCount} ACTIVE)
@@ -4565,9 +4903,14 @@ export function AdminClothModal({
                     {/* Root Owner */}
                     <li className="py-3.5 flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="font-body text-[13px] font-semibold text-[#101010]">
-                          PRIMARY OWNER
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-body text-[13px] font-semibold text-[#101010]">
+                            PRIMARY ROOT OWNER
+                          </p>
+                          <span className="border border-[#101010] bg-white px-2 py-0.5 font-body text-[9.5px] font-semibold tracking-[0.04em] text-[#101010]">
+                            ALL BRANCHES
+                          </span>
+                        </div>
                         <p className="font-body text-[12px] text-[#101010]/70 truncate">
                           {ADMIN_EMAIL}
                         </p>
@@ -4577,12 +4920,17 @@ export function AdminClothModal({
                       </span>
                     </li>
 
-                    {teamMembers.length === 0 ? (
+                    {branchScopedTeam.length === 0 ? (
                       <li className="py-6 font-body text-[13px] text-[#101010]/70">
-                        No additional team members added yet. Invite a colleague on the left so they can set their own strong password and activate their Admin or Team access.
+                        No branch staff assigned in this view yet. Invite a colleague on the left so they can set their password and activate access for their branch.
                       </li>
                     ) : (
-                      teamMembers.map((member) => {
+                      branchScopedTeam.map((member) => {
+                        const memberBranchId = normalizeBranchId(member.branchId);
+                        const memberBranchLabel =
+                          member.branchName ||
+                          resolveBranchShortLabel(memberBranchId, shops);
+                        const memberManageable = canManageMemberRow(member);
                         const latestInvite = teamInvites.find(
                           (inv) => inv.email.toLowerCase() === member.email.toLowerCase()
                         );
@@ -4614,6 +4962,20 @@ export function AdminClothModal({
                                 <p className="font-body text-[13px] font-semibold text-[#101010]">
                                   {member.name.toUpperCase()}
                                 </p>
+                                <span className="border border-[#101010]/30 bg-white px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.03em] text-[#101010]">
+                                  {memberBranchLabel}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 font-body text-[10px] tracking-[0.03em] ${
+                                    member.role === 'ADMIN'
+                                      ? 'bg-[#101010] text-[#C1FF00]'
+                                      : 'bg-[#E8E7E0] text-[#101010]'
+                                  }`}
+                                >
+                                  {member.role === 'ADMIN'
+                                    ? 'BRANCH ADMIN'
+                                    : 'TEAM'}
+                                </span>
                                 <span
                                   className={`px-2 py-0.5 font-body text-[10px] tracking-[0.03em] ${
                                     member.status === 'ACTIVE'
@@ -4636,7 +4998,7 @@ export function AdminClothModal({
                               </p>
                             </div>
 
-                            {isAdminManager ? (
+                            {memberManageable ? (
                               <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                                 <button
                                   type="button"
@@ -4651,21 +5013,50 @@ export function AdminClothModal({
                                     {latestInvite ? 'RESEND' : 'SEND INVITE'}
                                   </span>
                                 </button>
-                                <select
-                                  aria-label={`Role for ${member.name}`}
-                                  disabled={teamActionId === member.id}
-                                  value={member.role}
-                                  onChange={(e) =>
-                                    handleChangeTeamRole(
-                                      member,
-                                      e.target.value as TeamMemberRole
-                                    )
-                                  }
-                                  className="bg-white border border-[#101010]/25 px-2.5 py-1.5 font-body text-[11px] tracking-[0.03em] text-[#101010] cursor-pointer"
-                                >
-                                  <option value="TEAM">TEAM</option>
-                                  <option value="ADMIN">ADMIN</option>
-                                </select>
+                                {roleCaps.canManageBranchAdmins && (
+                                  <>
+                                    <select
+                                      aria-label={`Branch for ${member.name}`}
+                                      disabled={teamActionId === member.id}
+                                      value={memberBranchId}
+                                      onChange={(e) =>
+                                        void handleChangeTeamBranch(
+                                          member,
+                                          e.target.value
+                                        )
+                                      }
+                                      className="bg-white border border-[#101010]/25 px-2 py-1.5 font-body text-[10.5px] tracking-[0.03em] text-[#101010] cursor-pointer max-w-[160px]"
+                                    >
+                                      {!shops.some(
+                                        (s) => s.id === memberBranchId
+                                      ) && (
+                                        <option value={memberBranchId}>
+                                          {memberBranchLabel}
+                                        </option>
+                                      )}
+                                      {shops.map((shop) => (
+                                        <option key={shop.id} value={shop.id}>
+                                          {shop.shortLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <select
+                                      aria-label={`Role for ${member.name}`}
+                                      disabled={teamActionId === member.id}
+                                      value={member.role}
+                                      onChange={(e) =>
+                                        handleChangeTeamRole(
+                                          member,
+                                          e.target.value as TeamMemberRole
+                                        )
+                                      }
+                                      className="bg-white border border-[#101010]/25 px-2.5 py-1.5 font-body text-[11px] tracking-[0.03em] text-[#101010] cursor-pointer"
+                                    >
+                                      <option value="TEAM">TEAM</option>
+                                      <option value="ADMIN">BRANCH ADMIN</option>
+                                    </select>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   disabled={teamActionId === member.id}
@@ -4699,8 +5090,10 @@ export function AdminClothModal({
                                 </button>
                               </div>
                             ) : (
-                              <span className="border border-[#101010]/25 px-2.5 py-1 font-body text-[10px] tracking-[0.03em] text-[#101010]">
-                                {member.role}
+                              <span className="border border-[#101010]/25 bg-white px-2.5 py-1 font-body text-[10px] tracking-[0.03em] text-[#101010]/75 shrink-0">
+                                {member.role === 'ADMIN'
+                                  ? 'BRANCH ADMIN · ROOT ONLY'
+                                  : member.role}
                               </span>
                             )}
                           </li>
@@ -4740,7 +5133,7 @@ export function AdminClothModal({
           setQrScannerOpen(false);
           setQrScannerTargetOrder(null);
         }}
-        orders={orders}
+        orders={branchScopedOrders}
         targetOrder={qrScannerTargetOrder}
         onLookupRemoteByCode={onLookupOrderByCode}
         onOrderMatched={(matchedOrder) => {

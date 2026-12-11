@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   runTransaction,
@@ -25,6 +26,7 @@ import {
   buildProductSaleDeltas,
   emailToMemberKey,
   generateVerificationCode,
+  normalizeBranchId,
   normalizeVerificationCode,
   parseOrderRecordDoc,
   parseProductStatsDoc,
@@ -74,16 +76,20 @@ export async function checkOwnTeamMembership(
 }
 
 export function subscribeToTeamRoster(
-  params: { userEmail: string; userUid: string },
+  params: { userEmail: string; userUid: string; branchId?: string; isRootAdmin?: boolean },
   onData: (members: TeamMemberRecord[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const isRoot = isAdminEmail(params.userEmail);
+  const isRoot =
+    typeof params.isRootAdmin === 'boolean'
+      ? params.isRootAdmin
+      : isAdminEmail(params.userEmail);
+  const effectiveBranchId = normalizeBranchId(params.branchId);
   const rosterQuery = isRoot
     ? collection(db, 'teamMembers')
     : query(
         collection(db, 'teamMembers'),
-        where('addedBy', '==', params.userUid)
+        where('branchId', '==', effectiveBranchId)
       );
 
   return onSnapshot(
@@ -121,6 +127,8 @@ export async function upsertTeamMemberRemote(
         name: payload.name,
         role: payload.role,
         status: payload.status,
+        branchId: payload.branchId,
+        ...(payload.branchName ? { branchName: payload.branchName } : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -141,6 +149,8 @@ export async function updateTeamMemberRemote(
     name?: string;
     role?: TeamMemberRole;
     status?: TeamMemberStatus;
+    branchId?: string;
+    branchName?: string;
   }
 ): Promise<void> {
   const docPath = `teamMembers/${memberId}`;
@@ -396,6 +406,8 @@ export async function recordCheckoutOrderRemote(params: {
   shippingAddress: string;
   deliveryNote?: string;
   fulfillmentType: FulfillmentType;
+  branchId?: string;
+  branchName?: string;
   paymentMethod: PaymentMethod;
   paymentStatus?: PaymentStatus;
   braintreeTransactionId?: string;
@@ -565,6 +577,8 @@ export async function recordCheckoutOrderRemote(params: {
       const validPhone =
         safePhone && safePhone.length >= 6 ? safePhone.slice(0, 32) : undefined;
       const safeDeliveryNote = params.deliveryNote?.trim().slice(0, 240);
+      const safeBranchId = normalizeBranchId(params.branchId);
+      const safeBranchName = params.branchName?.trim().slice(0, 64);
 
       transaction.set(orderRef, {
         id: orderId,
@@ -576,6 +590,10 @@ export async function recordCheckoutOrderRemote(params: {
         shippingAddress: params.shippingAddress.trim().slice(0, 240),
         ...(safeDeliveryNote ? { deliveryNote: safeDeliveryNote } : {}),
         fulfillmentType: params.fulfillmentType,
+        branchId: safeBranchId,
+        ...(safeBranchName && safeBranchName.length >= 2
+          ? { branchName: safeBranchName }
+          : {}),
         paymentMethod: params.paymentMethod,
         paymentStatus:
           params.paymentMethod === 'PAYPAL_BRAINTREE'
@@ -686,14 +704,31 @@ export async function recordCheckoutOrderRemote(params: {
 }
 
 export function subscribeToOrders(
-  params: { userEmail: string; userUid: string },
+  params: {
+    userEmail: string;
+    userUid: string;
+    isRootAdmin?: boolean;
+    isAdminManager?: boolean;
+    branchId?: string;
+  },
   onData: (orders: OrderRecordSummary[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const isRoot = isAdminEmail(params.userEmail);
+  const isRoot =
+    typeof params.isRootAdmin === 'boolean'
+      ? params.isRootAdmin
+      : isAdminEmail(params.userEmail);
   const ordersQuery = isRoot
     ? collection(db, 'orders')
-    : query(collection(db, 'orders'), where('buyerUid', '==', params.userUid));
+    : params.isAdminManager
+      ? query(
+          collection(db, 'orders'),
+          where('branchId', '==', normalizeBranchId(params.branchId))
+        )
+      : query(
+          collection(db, 'orders'),
+          where('buyerUid', '==', params.userUid)
+        );
 
   return onSnapshot(
     ordersQuery,
@@ -931,11 +966,14 @@ export function subscribeToOwnWaitlistEntry(
 }
 
 export function subscribeToExclusiveWaitlistAdmin(
-  params: { userEmail: string; userUid: string },
+  params: { userEmail: string; userUid: string; isRootAdmin?: boolean },
   onData: (entries: ExclusiveWaitlistEntry[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const isRoot = isAdminEmail(params.userEmail);
+  const isRoot =
+    typeof params.isRootAdmin === 'boolean'
+      ? params.isRootAdmin
+      : isAdminEmail(params.userEmail);
   const waitlistQuery = isRoot
     ? collection(db, 'exclusiveWaitlist')
     : query(
@@ -1065,5 +1103,29 @@ export async function inviteAllWaitingTopCustomersRemote(
     return Math.min(waiting.length, 450);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, 'exclusiveWaitlist');
+  }
+}
+
+export async function deleteAllUserFirestoreData(userId: string): Promise<void> {
+  if (!userId) return;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', userId));
+    batch.delete(doc(db, 'customerStats', userId));
+    batch.delete(doc(db, 'exclusiveWaitlist', userId));
+
+    const [savedFitsSnap, likesSnap] = await Promise.all([
+      getDocs(collection(db, 'users', userId, 'savedFits')).catch(() => null),
+      getDocs(
+        query(collection(db, 'productLikes'), where('userId', '==', userId))
+      ).catch(() => null),
+    ]);
+
+    savedFitsSnap?.forEach((d) => batch.delete(d.ref));
+    likesSnap?.forEach((d) => batch.delete(d.ref));
+
+    await batch.commit();
+  } catch (error) {
+    console.warn('Partial Firestore user erasure cleanup:', error);
   }
 }

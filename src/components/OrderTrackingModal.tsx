@@ -33,6 +33,8 @@ import {
   mergeOrderHistorySources,
 } from '../utils/orderCodes';
 import { formatShortTimestamp } from '../utils/reviews';
+import type { DisplayCurrency } from '../../shared/types';
+import { DEFAULT_USD_TO_ETB_RATE } from '../../shared/money';
 import { OrderHistorySearchBar } from './OrderHistorySearchBar';
 import { OrderQrPassCard } from './OrderQrPassCard';
 
@@ -41,6 +43,8 @@ interface OrderTrackingModalProps {
   onClose: () => void;
   orders?: OrderRecordSummary[];
   isSignedIn?: boolean;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
   onOpenAuth?: () => void;
   initialOrderNumber?: string;
   initialVerificationCode?: string;
@@ -77,6 +81,7 @@ function getStepProgressIndex(
       : 2;
   }
   if (status === 'PROCESSING') return 1;
+  if (status === 'AWAITING_STAFF_CONFIRMATION') return 0;
   return 0;
 }
 
@@ -85,6 +90,8 @@ export function OrderTrackingModal({
   onClose,
   orders = [],
   isSignedIn = false,
+  displayCurrency = 'USD',
+  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onOpenAuth,
   initialOrderNumber = '',
   initialVerificationCode = '',
@@ -122,7 +129,7 @@ export function OrderTrackingModal({
     const cleanOrder = rawOrderNumber.trim().toUpperCase();
     const cleanCode = normalizeVerificationCode(rawCode) || rawCode.trim().toUpperCase();
     if (!cleanOrder || !cleanCode) {
-      setError('Enter both your Order # (e.g. BRN-1042) and Verification Code.');
+      setError('Enter both your Order # (e.g. BRN-482190) and Verification Code.');
       return;
     }
 
@@ -263,7 +270,7 @@ export function OrderTrackingModal({
                   type="text"
                   value={orderNumber}
                   onChange={(e) => setOrderNumber(e.target.value.toUpperCase())}
-                  placeholder="BRN-4821"
+                  placeholder="BRN-482190"
                   className="w-full bg-white border border-[#101010]/30 focus:border-[#101010] px-3 py-2.5 font-body text-[13px] tracking-[0.03em] text-[#101010] uppercase outline-none"
                 />
               </div>
@@ -282,14 +289,14 @@ export function OrderTrackingModal({
                   onChange={(e) =>
                     setVerificationCode(e.target.value.toUpperCase())
                   }
-                  placeholder="BRN-A9K4M2"
+                  placeholder="BRN-A9K4M2B8"
                   className="w-full bg-white border border-[#101010]/30 focus:border-[#101010] px-3 py-2.5 font-body text-[13px] tracking-[0.04em] text-[#101010] uppercase outline-none"
                 />
               </div>
             </div>
 
             <p className="font-body text-[11px] leading-[1.4] text-[#101010]/70">
-              Your Order # (4 digits) and Verification Code (6 characters) appear on your Checkout Receipt, in Account → Order History, and on any saved order card below.
+              Your Order # and Verification Code appear on your Checkout Receipt, in Account → Order History, and on any saved order card below.
             </p>
 
             {error && (
@@ -349,7 +356,7 @@ export function OrderTrackingModal({
                         : 'GOODS TOTAL (TO BERNOS)'}
                   </p>
                   <p className="font-display font-black text-[20px] text-[#101010]">
-                    {formatCurrency(result.total)}
+                    {formatCurrency(result.total, displayCurrency, usdToEtbRate)}
                   </p>
                   <p className="mt-1 inline-block bg-[#101010] text-[#C1FF00] px-2 py-0.5 font-body text-[9.5px] font-semibold tracking-[0.04em]">
                     {formatPaymentMethodLabel(
@@ -360,7 +367,7 @@ export function OrderTrackingModal({
                   {result.fulfillmentType === 'DELIVERY' &&
                     result.driverDeliveryFee > 0 && (
                       <p className="mt-1 font-body text-[10.5px] text-[#101010]/75">
-                        + {formatCurrency(result.driverDeliveryFee)} TO DRIVER (
+                        + {formatCurrency(result.driverDeliveryFee, displayCurrency, usdToEtbRate)} TO DRIVER (
                         {result.deliveryDistanceKm} KM)
                       </p>
                     )}
@@ -468,8 +475,8 @@ export function OrderTrackingModal({
 
                 {result.fulfillmentType === 'DELIVERY' && (
                   <p className="font-body text-[11px] text-[#101010]/70 mt-0.5">
-                    Driver fee rate: {formatCurrency(DELIVERY_BASE_FEE)} starting fee +{' '}
-                    {formatCurrency(DELIVERY_PER_KM_RATE)}/km paid directly to your driver on arrival.
+                    Driver fee rate: {formatCurrency(DELIVERY_BASE_FEE, displayCurrency, usdToEtbRate)} starting fee +{' '}
+                    {formatCurrency(DELIVERY_PER_KM_RATE, displayCurrency, usdToEtbRate)}/km paid directly to your driver on arrival.
                   </p>
                 )}
               </div>
@@ -484,7 +491,7 @@ export function OrderTrackingModal({
                       {item.name} · SIZE {item.size} × {item.quantity}
                     </span>
                     <span className="font-body text-[#101010] tabular-nums shrink-0">
-                      {formatCurrency(item.lineTotal)}
+                      {formatCurrency(item.lineTotal, displayCurrency, usdToEtbRate)}
                     </span>
                   </li>
                 ))}
@@ -586,7 +593,7 @@ export function OrderTrackingModal({
                           {formatShortTimestamp(order.createdAtMs)} ·{' '}
                           {order.itemCount}{' '}
                           {order.itemCount === 1 ? 'PIECE' : 'PIECES'} ·{' '}
-                          {formatCurrency(order.total)}
+                          {formatCurrency(order.total, displayCurrency, usdToEtbRate)}
                         </p>
                       </div>
 
@@ -718,7 +725,7 @@ export function OrderTrackingModal({
                             {item.name} · SIZE {item.size} × {item.quantity}
                           </span>
                           <span className="tabular-nums shrink-0">
-                            {formatCurrency(item.lineTotal)}
+                            {formatCurrency(item.lineTotal, displayCurrency, usdToEtbRate)}
                           </span>
                         </li>
                       ))}

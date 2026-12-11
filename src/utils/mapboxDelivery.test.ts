@@ -183,7 +183,7 @@ test('interactive studio map projection centers every shop at (50%, 50%) and han
   assert.equal(customLandmarks.length, 4);
   assert.equal(
     buildFallbackCompassLandmarks({ lng: 36.8035, lat: -1.2674 }, 'Nairobi')[0]
-      .area,
+      ?.area,
     'North Nairobi'
   );
 });
@@ -206,10 +206,10 @@ test('parseMapboxGeocodeFeatures extracts street address, city, postal code, and
   });
 
   assert.equal(parsed.length, 1);
-  assert.equal(parsed[0].streetAddress, '240 Mercer St');
-  assert.equal(parsed[0].city, 'New York');
-  assert.equal(parsed[0].postalCode, '10012');
-  assert.deepEqual(parsed[0].coordinates, { lng: -73.9968, lat: 40.7282 });
+  assert.equal(parsed[0]?.streetAddress, '240 Mercer St');
+  assert.equal(parsed[0]?.city, 'New York');
+  assert.equal(parsed[0]?.postalCode, '10012');
+  assert.deepEqual(parsed[0]?.coordinates, { lng: -73.9968, lat: 40.7282 });
 });
 
 test('parseMapboxDirectionsResult extracts driving distance in km, duration, and route geometry', () => {

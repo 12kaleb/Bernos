@@ -53,19 +53,25 @@ test('validateTeamMemberInput rejects invalid emails and root admin duplicates',
   assert.ok(bad.errors.name);
   assert.ok(bad.errors.email);
 
-  const rootDup = validateTeamMemberInput({
-    name: 'Root',
-    email: 'kalebteshome94@gmail.com',
-    role: 'ADMIN',
-  });
+  const rootDup = validateTeamMemberInput(
+    {
+      name: 'Root',
+      email: 'root@bernos.test',
+      role: 'ADMIN',
+    },
+    'root@bernos.test'
+  );
   assert.equal(rootDup.isValid, false);
   assert.ok(rootDup.errors.email);
 
-  const good = validateTeamMemberInput({
-    name: 'Maya Lin',
-    email: 'Maya.Lin@gmail.com',
-    role: 'ADMIN',
-  });
+  const good = validateTeamMemberInput(
+    {
+      name: 'Maya Lin',
+      email: 'Maya.Lin@gmail.com',
+      role: 'ADMIN',
+    },
+    'root@bernos.test'
+  );
   assert.equal(good.isValid, true);
 });
 
@@ -133,11 +139,11 @@ test('parseTeamMemberDoc, parseProductStatsDoc, and parseOrderRecordDoc hydrate 
   });
   assert.ok(order);
   assert.equal(order.status, 'PROCESSING');
-  assert.equal(order.items[0].productId, 'signature-hoodie');
+  assert.equal(order.items[0]?.productId, 'signature-hoodie');
 });
 
 test('getEffectiveProductStock prefers stockOverride over product stock default', () => {
-  const hoodie = ALL_CLOTHES[0];
+  const hoodie = ALL_CLOTHES[0]!;
   assert.equal(getEffectiveProductStock(hoodie, {}), hoodie.stock ?? 25);
   assert.equal(
     getEffectiveProductStock(hoodie, {
@@ -253,7 +259,7 @@ test('buildProductSaleDeltas aggregates multi-size bag lines per product', () =>
 });
 
 test('canAddProductToBag blocks sold-out garments and caps total quantity across sizes', () => {
-  const hoodie = ALL_CLOTHES[0];
+  const hoodie = ALL_CLOTHES[0]!;
 
   const soldOutResult = canAddProductToBag({
     product: hoodie,
@@ -443,7 +449,7 @@ test('generateVerificationCode, normalizeVerificationCode, and findOrderByVerifi
 
 test('exclusive drops block non-top customers and allow verified top customers', () => {
   const exclusiveHoodie = {
-    ...ALL_CLOTHES[0],
+    ...ALL_CLOTHES[0]!,
     id: 'vault-archive-hoodie',
     name: 'VAULT ARCHIVE HOODIE',
     isExclusive: true,
@@ -492,7 +498,7 @@ test('exclusive drops block non-top customers and allow verified top customers',
 });
 
 test('per-size inventory enforces availability per garment size across add, bundle, and bag checks', () => {
-  const hoodie = ALL_CLOTHES[0];
+  const hoodie = ALL_CLOTHES[0]!;
   const sizedStats = {
     [hoodie.id]: {
       productId: hoodie.id,
@@ -577,19 +583,19 @@ test('parseOrderRecordDoc hydrates deliveryCoordinates, handoff status, and edit
     /51\.524500.*-0\.075400/
   );
 
-  const clothForm = productToClothFormInput(ALL_CLOTHES[0], {
+  const clothForm = productToClothFormInput(ALL_CLOTHES[0]!, {
     S: 1,
     M: 2,
     L: 3,
     XL: 0,
   });
-  const clothUpdate = buildClothUpdatePayload(ALL_CLOTHES[0], clothForm);
+  const clothUpdate = buildClothUpdatePayload(ALL_CLOTHES[0]!, clothForm);
   assert.equal(clothUpdate.stock, 6);
   assert.deepEqual(clothUpdate.sizeStock, { S: 1, M: 2, L: 3, XL: 0 });
 
-  const fitForm = styledFitToFormInput(FIT_PRESETS[0], ALL_CLOTHES);
+  const fitForm = styledFitToFormInput(FIT_PRESETS[0]!, ALL_CLOTHES);
   const { payload: fitUpdate, clearImage } = buildStyledFitUpdatePayload(
-    FIT_PRESETS[0],
+    FIT_PRESETS[0]!,
     { ...fitForm, name: 'CONCRETE REMIX', image: '' },
     ALL_CLOTHES
   );

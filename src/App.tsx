@@ -13,7 +13,8 @@ import { StorySection } from './components/StorySection';
 import { Footer } from './components/Footer';
 import { ExploreClothesModal } from './components/ExploreClothesModal';
 import { ProductDetailsModal } from './components/ProductDetailsModal';
-import { CartDrawer, type CheckoutOrderPayload } from './components/CartDrawer';
+import { CartDrawer } from './components/CartDrawer';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
 import { BagToast, type BagToastItem } from './components/BagToast';
 import { FlyToBagLayer, type ActiveFlyItem } from './components/FlyToBagLayer';
 import {
@@ -24,6 +25,9 @@ import { AdminClothModal } from './components/AdminClothModal';
 import { OrderTrackingModal } from './components/OrderTrackingModal';
 import { TeamInviteAcceptModal } from './components/TeamInviteAcceptModal';
 import { auth } from './firebase';
+import { DEFAULT_USD_TO_ETB_RATE } from '../shared/money';
+import type { DisplayCurrency } from '../shared/types';
+import { useProductRouting } from './hooks/useProductRouting';
 import {
   ALL_CLOTHES,
   FIT_PRESETS,
@@ -41,19 +45,24 @@ import {
 } from './data/shops';
 import { isVerifiedFirebaseUser } from './utils/authVerification';
 import {
+  addTeamMemberOnBackend,
   cancelOrderOnBackend,
   deleteCustomShopOnBackend,
+  fetchBackendSession,
   fetchLookbookFramesFromBackend,
   fetchMyOrdersFromBackend,
+  fetchPaymentConfig,
   fetchShopLocationsFromBackend,
   lookupOrderByCodeOnBackend,
+  removeTeamMemberOnBackend,
   restoreDefaultShopsOnBackend,
   saveCustomShopOnBackend,
   selectActiveShopOnBackend,
-  syncTeamAccessToBackend,
   updateBackendOrderStatus,
+  updateTeamMemberOnBackend,
   type BackendLookbookFrame,
   type BackendOrderRecord,
+  type BackendSessionInfo,
 } from './utils/backendApi';
 import {
   addFitBundleToBag,
@@ -61,6 +70,7 @@ import {
   calculateFitBundleQuote,
   formatCurrency,
   getBagCount,
+  getDetailedBagItems,
   removeBagItem,
   updateBagItemQuantity,
   type BagEntry,
@@ -68,6 +78,7 @@ import {
 } from './utils/catalog';
 import { ensureUserProfile } from './utils/firebaseSavedFits';
 import {
+  isAdminEmail,
   isAuthorizedAdmin,
   mergeCatalogProducts,
   type ClothDocumentUpdatePayload,
@@ -97,6 +108,8 @@ import {
   canAddProductToBag,
   getEffectiveProductLikes,
   getEffectiveProductStock,
+  normalizeBranchId,
+  resolveBranchShortLabel,
   type OrderRecordSummary,
   type OrderStatus,
   type ProductStatsRecord,
@@ -153,12 +166,24 @@ import { extractInviteTokenFromSearch } from './utils/passwordPolicy';
 
 const BAG_STORAGE_KEY = 'bernos_shopping_bag_v1';
 const GUEST_LIKES_STORAGE_KEY = 'bernos_guest_likes_v1';
+const DISPLAY_CURRENCY_STORAGE_KEY = 'bernos_display_currency_v1';
 
 const INITIAL_FIT_SELECTIONS: FitSelectionMap = {
   OUTERWEAR: { productId: 'signature-hoodie', size: 'L' },
   TOPS: { productId: 'everyday-tee', size: 'M' },
   BOTTOMS: { productId: 'utility-cargo', size: '32' },
 };
+
+function loadInitialDisplayCurrency(): DisplayCurrency {
+  if (typeof window === 'undefined') return 'USD';
+  try {
+    return window.localStorage.getItem(DISPLAY_CURRENCY_STORAGE_KEY) === 'ETB'
+      ? 'ETB'
+      : 'USD';
+  } catch {
+    return 'USD';
+  }
+}
 
 function loadInitialBag(): BagEntry[] {
   if (typeof window === 'undefined') return [];
@@ -226,6 +251,13 @@ export default function App() {
       : null
   );
   const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
+  const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>(
+    loadInitialDisplayCurrency
+  );
+  const [usdToEtbRate, setUsdToEtbRate] = useState<number>(
+    DEFAULT_USD_TO_ETB_RATE
+  );
   const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(
     null
   );
@@ -328,17 +360,38 @@ export default function App() {
   const flySequenceRef = useRef(0);
   const flySafetyTimersRef = useRef<Map<number, number>>(new Map());
 
+  const [backendSession, setBackendSession] =
+    useState<BackendSessionInfo | null>(null);
+
   const isVerifiedMember = useMemo(
     () => isVerifiedFirebaseUser(authUser),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [authUser, authRevision]
   );
 
-  const isAdminManager =
-    isAuthorizedAdmin(authUser, hasAdminRecord) ||
-    (teamMembership?.status === 'ACTIVE' && teamMembership.role === 'ADMIN');
-  const isTeamAuthorized =
-    isAdminManager || teamMembership?.status === 'ACTIVE';
+  const isRootAdmin = Boolean(
+    backendSession?.user?.isRootAdmin || isAdminEmail(authUser?.email)
+  );
+  const isAdminManager = Boolean(
+    backendSession?.user?.isAdminManager ||
+      isAuthorizedAdmin(authUser, hasAdminRecord) ||
+      (teamMembership?.status === 'ACTIVE' && teamMembership.role === 'ADMIN')
+  );
+  const isTeamAuthorized = Boolean(
+    backendSession?.user?.isTeamAuthorized ||
+      isAdminManager ||
+      teamMembership?.status === 'ACTIVE'
+  );
+  const callerBranchId = isRootAdmin
+    ? 'ALL'
+    : normalizeBranchId(
+        backendSession?.user?.branchId || teamMembership?.branchId
+      );
+  const callerBranchName = isRootAdmin
+    ? 'ALL BRANCHES'
+    : backendSession?.user?.branchName ||
+      teamMembership?.branchName ||
+      resolveBranchShortLabel(callerBranchId, shopLocations);
 
   const mergedUserOrders = useMemo<OrderRecordSummary[]>(() => {
     const backendByOrderNo = new Map(
@@ -361,6 +414,8 @@ export default function App() {
         paymentStatus: backendMatch.paymentStatus ?? order.paymentStatus,
         braintreeTransactionId:
           backendMatch.braintreeTransactionId ?? order.braintreeTransactionId,
+        branchId: backendMatch.branchId ?? order.branchId,
+        branchName: backendMatch.branchName ?? order.branchName,
         customerPhone: order.customerPhone || backendMatch.customerPhone,
         deliveryNote: order.deliveryNote || backendMatch.deliveryNote,
       };
@@ -381,6 +436,8 @@ export default function App() {
         paymentMethod: bOrder.paymentMethod,
         paymentStatus: bOrder.paymentStatus,
         braintreeTransactionId: bOrder.braintreeTransactionId,
+        branchId: bOrder.branchId,
+        branchName: bOrder.branchName,
         verificationCode: bOrder.verificationCode,
         itemCount: bOrder.itemCount,
         subtotal: bOrder.subtotal,
@@ -483,10 +540,50 @@ export default function App() {
     );
   };
 
+  useProductRouting({
+    products: allClothes,
+    selectedProduct,
+    setSelectedProduct,
+    isPrivacyOpen,
+    setIsPrivacyOpen,
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        DISPLAY_CURRENCY_STORAGE_KEY,
+        displayCurrency
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [displayCurrency]);
+
   useEffect(() => {
     void refreshLookbookFrames();
     void refreshShopLocations();
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPaymentConfig(activeShop.id)
+      .then((cfg) => {
+        if (
+          active &&
+          typeof cfg.usdToEtbRate === 'number' &&
+          Number.isFinite(cfg.usdToEtbRate) &&
+          cfg.usdToEtbRate > 0
+        ) {
+          setUsdToEtbRate(cfg.usdToEtbRate);
+        }
+      })
+      .catch(() => {
+        // Keep default USD/ETB rate
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeShop.id]);
 
   useEffect(() => {
     const unsubscribe = subscribeToRemoteClothes((items) => {
@@ -526,6 +623,7 @@ export default function App() {
       setAuthRevision((n) => n + 1);
       setAuthReady(true);
       if (!nextUser) {
+        setBackendSession(null);
         setProfileReadyUid(null);
         setHasAdminRecord(false);
         setTeamMembership(null);
@@ -569,6 +667,7 @@ export default function App() {
     if (!authReady || !authUser || !authUser.emailVerified) {
       setHasAdminRecord(false);
       setTeamMembership(null);
+      setBackendSession(null);
       return;
     }
     let cancelled = false;
@@ -577,10 +676,12 @@ export default function App() {
       authUser.email
         ? checkOwnTeamMembership(authUser.email).catch(() => null)
         : Promise.resolve(null),
-    ]).then(([exists, membership]) => {
+      fetchBackendSession().catch(() => null),
+    ]).then(([exists, membership, sessionInfo]) => {
       if (!cancelled) {
         setHasAdminRecord(exists);
         setTeamMembership(membership);
+        setBackendSession(sessionInfo);
       }
     });
     return () => {
@@ -633,26 +734,16 @@ export default function App() {
       return;
     }
     const unsubscribe = subscribeToTeamRoster(
-      { userEmail: authUser.email, userUid: authUser.uid },
+      {
+        userEmail: authUser.email,
+        userUid: authUser.uid,
+        branchId: callerBranchId,
+        isRootAdmin,
+      },
       (members) => setTeamMembers(members)
     );
     return () => unsubscribe();
-  }, [authReady, authUser, authRevision, isAdminManager]);
-
-  useEffect(() => {
-    if (!authReady || !authUser || !authUser.emailVerified || !isAdminManager) {
-      return;
-    }
-    void syncTeamAccessToBackend(
-      teamMembers.map((member) => ({
-        email: member.email,
-        role: member.role,
-        status: member.status,
-      }))
-    ).catch(() => {
-      // Ignore silent background sync errors when server restarts
-    });
-  }, [authReady, authUser, authRevision, isAdminManager, teamMembers]);
+  }, [authReady, authUser, authRevision, isAdminManager, isRootAdmin, callerBranchId]);
 
   useEffect(() => {
     if (
@@ -666,11 +757,17 @@ export default function App() {
       return;
     }
     const unsubscribe = subscribeToOrders(
-      { userEmail: authUser.email, userUid: authUser.uid },
+      {
+        userEmail: authUser.email,
+        userUid: authUser.uid,
+        isRootAdmin,
+        isAdminManager,
+        branchId: callerBranchId,
+      },
       (nextOrders) => setOrders(nextOrders)
     );
     return () => unsubscribe();
-  }, [authReady, authUser, authRevision, isAdminManager]);
+  }, [authReady, authUser, authRevision, isAdminManager, isRootAdmin, callerBranchId]);
 
   useEffect(() => {
     if (!authReady || !authUser || !isVerifiedMember) {
@@ -1105,17 +1202,48 @@ export default function App() {
 
   const handleAddTeamMember = async (payload: TeamMemberWritePayload) => {
     await upsertTeamMemberRemote(payload);
+    await addTeamMemberOnBackend({
+      email: payload.email,
+      name: payload.name,
+      role: payload.role,
+      status: payload.status,
+      branchId: payload.branchId,
+    }).catch(async () => {
+      await updateTeamMemberOnBackend(payload.email, {
+        name: payload.name,
+        role: payload.role,
+        status: payload.status,
+        branchId: payload.branchId,
+      }).catch(() => undefined);
+    });
   };
 
   const handleUpdateTeamMember = async (
     memberId: string,
-    patch: { role?: TeamMemberRole; status?: TeamMemberStatus }
+    patch: {
+      role?: TeamMemberRole;
+      status?: TeamMemberStatus;
+      branchId?: string;
+      branchName?: string;
+    }
   ) => {
+    const memberEmail = teamMembers.find((m) => m.id === memberId)?.email;
     await updateTeamMemberRemote(memberId, patch);
+    if (memberEmail) {
+      await updateTeamMemberOnBackend(memberEmail, {
+        role: patch.role,
+        status: patch.status,
+        branchId: patch.branchId,
+      }).catch(() => undefined);
+    }
   };
 
   const handleRemoveTeamMember = async (memberId: string) => {
+    const memberEmail = teamMembers.find((m) => m.id === memberId)?.email;
     await deleteTeamMemberRemote(memberId);
+    if (memberEmail) {
+      await removeTeamMemberOnBackend(memberEmail).catch(() => undefined);
+    }
   };
 
   const handleUpdateOrderStatus = async (
@@ -1210,6 +1338,8 @@ export default function App() {
       paymentMethod: backendOrder.paymentMethod,
       paymentStatus: backendOrder.paymentStatus,
       braintreeTransactionId: backendOrder.braintreeTransactionId,
+      branchId: backendOrder.branchId,
+      branchName: backendOrder.branchName,
       verificationCode: backendOrder.verificationCode,
       itemCount: backendOrder.itemCount,
       subtotal: backendOrder.subtotal,
@@ -1227,14 +1357,49 @@ export default function App() {
     return mapped;
   };
 
-  const handleRecordOrder = async (payload: CheckoutOrderPayload) => {
+  const handleOrderRecorded = async (serverOrder: BackendOrderRecord) => {
     if (!authUser || !isVerifiedMember) return;
-    await recordCheckoutOrderRemote({
-      ...payload,
-      buyerUid: authUser.uid,
-      products: allClothes,
-      statsMap,
-    });
+    if (
+      serverOrder.status === 'CONFIRMED' &&
+      serverOrder.paymentMethod !== 'CHAPA_TELEBIRR'
+    ) {
+      const detailedItems = getDetailedBagItems(
+        serverOrder.items.map((line) => ({
+          productId: line.productId,
+          size: line.size,
+          quantity: line.quantity,
+        })),
+        allClothes
+      );
+      if (detailedItems.length > 0) {
+        await recordCheckoutOrderRemote({
+          orderNumber: serverOrder.orderNumber,
+          buyerUid: authUser.uid,
+          customerName: serverOrder.customerName,
+          email: serverOrder.email,
+          customerPhone: serverOrder.customerPhone,
+          shippingAddress: serverOrder.shippingAddress,
+          deliveryNote: serverOrder.deliveryNote,
+          fulfillmentType: serverOrder.fulfillmentType,
+          branchId: serverOrder.branchId,
+          branchName: serverOrder.branchName,
+          paymentMethod: serverOrder.paymentMethod,
+          paymentStatus: serverOrder.paymentStatus,
+          braintreeTransactionId: serverOrder.braintreeTransactionId,
+          verificationCode: serverOrder.verificationCode,
+          detailedItems,
+          subtotal: Math.round(serverOrder.subtotal),
+          bundleDiscount: Math.round(serverOrder.bundleDiscount),
+          shipping: Math.round(serverOrder.shipping),
+          deliveryDistanceKm: serverOrder.deliveryDistanceKm,
+          driverDeliveryFee: serverOrder.driverDeliveryFee,
+          deliveryCoordinates: serverOrder.deliveryCoordinates,
+          total: Math.round(serverOrder.total),
+          products: allClothes,
+          statsMap,
+        }).catch(() => undefined);
+      }
+    }
     const mine = await fetchMyOrdersFromBackend().catch(() => null);
     if (mine) {
       setBackendMyOrders(mine);
@@ -1319,9 +1484,12 @@ export default function App() {
             user={authUser}
             isAdmin={isTeamAuthorized}
             isAdminManager={isAdminManager}
+            isRootAdmin={isRootAdmin}
             bagCount={bagCount}
             bagPulseKey={bagPulseByScope.navbar}
             activeSection={activeSection}
+            displayCurrency={displayCurrency}
+            onChangeDisplayCurrency={setDisplayCurrency}
           />
         </header>
 
@@ -1334,6 +1502,8 @@ export default function App() {
             likedProductIds={likedProductIds}
             unsyncedLikedIds={unsyncedLikedIds}
             onToggleLike={handleToggleLike}
+            displayCurrency={displayCurrency}
+            usdToEtbRate={usdToEtbRate}
           />
 
           {remoteClothes.length > 0 && (
@@ -1459,12 +1629,16 @@ export default function App() {
             likedProductIds={likedProductIds}
             unsyncedLikedIds={unsyncedLikedIds}
             onToggleLike={handleToggleLike}
+            displayCurrency={displayCurrency}
+            usdToEtbRate={usdToEtbRate}
           />
           <LookbookSection
             products={allClothes}
             looks={activeLookbookEntries}
             onSelectProduct={setSelectedProduct}
             onExploreClothes={() => setIsExploreOpen(true)}
+            displayCurrency={displayCurrency}
+            usdToEtbRate={usdToEtbRate}
           />
           <FitBuilderSection
             products={allClothes}
@@ -1478,6 +1652,8 @@ export default function App() {
             statsMap={statsMap}
             bag={bag}
             hasExclusiveAccess={hasExclusiveAccess}
+            displayCurrency={displayCurrency}
+            usdToEtbRate={usdToEtbRate}
           />
           <StorySection />
         </main>
@@ -1487,8 +1663,12 @@ export default function App() {
           onOpenTrackOrder={() => handleOpenTrackOrder()}
           onOpenCart={() => setIsCartOpen(true)}
           onOpenAdmin={() => setIsAdminOpen(true)}
+          onOpenPrivacy={() => setIsPrivacyOpen(true)}
+          displayCurrency={displayCurrency}
+          onChangeDisplayCurrency={setDisplayCurrency}
           isAdminManager={isAdminManager}
           isTeamAuthorized={isTeamAuthorized}
+          isRootAdmin={isRootAdmin}
           bagCount={bagCount}
           user={authUser}
           topCustomerEval={topCustomerEval}
@@ -1514,6 +1694,8 @@ export default function App() {
           unsyncedLikedIds={unsyncedLikedIds}
           hasExclusiveAccess={hasExclusiveAccess}
           onToggleLike={handleToggleLike}
+          displayCurrency={displayCurrency}
+          usdToEtbRate={usdToEtbRate}
           disableEscape={
             Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
           }
@@ -1525,11 +1707,15 @@ export default function App() {
           user={authUser}
           isAdmin={isTeamAuthorized}
           isAdminManager={isAdminManager}
+          isRootAdmin={isRootAdmin}
+          branchLabel={callerBranchName}
           orders={mergedUserOrders}
           products={allClothes}
           initialTab={authModalTab}
           topCustomerEval={topCustomerEval}
           waitlistEntry={waitlistEntry}
+          displayCurrency={displayCurrency}
+          usdToEtbRate={usdToEtbRate}
           onGoToWaitlist={() => scrollToSection('contact')}
           onOpenAdmin={() => setIsAdminOpen(true)}
           onRefreshUser={handleRefreshAuthUser}
@@ -1539,6 +1725,10 @@ export default function App() {
           onTrackOrder={(orderNumber, verificationCode) =>
             handleOpenTrackOrder(orderNumber, verificationCode)
           }
+          onAccountDeleted={() => {
+            setUserOrders([]);
+            setBackendMyOrders([]);
+          }}
           disableEscape={
             Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
           }
@@ -1550,6 +1740,7 @@ export default function App() {
           user={authUser}
           isTeamAuthorized={isTeamAuthorized}
           isAdminManager={isAdminManager}
+          isRootAdmin={isRootAdmin}
           teamMembership={teamMembership}
           allProducts={allClothes}
           remoteProducts={remoteClothes}
@@ -1629,6 +1820,8 @@ export default function App() {
             handleOpenAuthModal('OVERVIEW');
           }}
           onToggleLike={handleToggleLike}
+          displayCurrency={displayCurrency}
+          usdToEtbRate={usdToEtbRate}
           disableEscape={isCartOpen || isTrackOrderOpen}
         />
 
@@ -1643,12 +1836,14 @@ export default function App() {
           statsMap={statsMap}
           hasExclusiveAccess={hasExclusiveAccess}
           ordersCount={mergedUserOrders.length}
+          displayCurrency={displayCurrency}
+          usdToEtbRate={usdToEtbRate}
           onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
           onOpenOrderHistory={() => handleOpenAuthModal('ORDERS')}
           onTrackOrder={(orderNumber, verificationCode) =>
             handleOpenTrackOrder(orderNumber, verificationCode)
           }
-          onRecordOrder={handleRecordOrder}
+          onOrderRecorded={handleOrderRecorded}
           onUpdateQuantity={handleUpdateQuantity}
           onRemoveItem={handleRemoveItem}
           onClearBag={handleClearBag}
@@ -1661,12 +1856,24 @@ export default function App() {
           onClose={() => setIsTrackOrderOpen(false)}
           orders={mergedUserOrders}
           isSignedIn={Boolean(authUser)}
+          displayCurrency={displayCurrency}
+          usdToEtbRate={usdToEtbRate}
           onOpenAuth={() => {
             setIsTrackOrderOpen(false);
             handleOpenAuthModal('OVERVIEW');
           }}
           initialOrderNumber={trackOrderPrefill.orderNumber}
           initialVerificationCode={trackOrderPrefill.verificationCode}
+        />
+
+        <PrivacyPolicyModal
+          isOpen={isPrivacyOpen}
+          onClose={() => setIsPrivacyOpen(false)}
+          isSignedIn={Boolean(authUser && isVerifiedMember)}
+          onOpenAccountDeletion={() => {
+            setIsPrivacyOpen(false);
+            handleOpenAuthModal('OVERVIEW');
+          }}
         />
 
         <BagToast

@@ -34,22 +34,39 @@ const VALID_INPUT: NewClothFormInput = {
 };
 
 test('admin authorization requires verified email matching admin or admin record', () => {
-  assert.equal(isAdminEmail('KalebTeshome94@gmail.com'), true);
-  assert.equal(isAdminEmail('other@example.com'), false);
+  assert.equal(isAdminEmail('RootAdmin@Bernos.test', 'rootadmin@bernos.test'), true);
+  assert.equal(isAdminEmail('other@example.com', 'rootadmin@bernos.test'), false);
+  assert.equal(isAdminEmail('other@example.com', ''), false);
   assert.equal(
-    isAuthorizedAdmin({ email: 'kalebteshome94@gmail.com', emailVerified: true }),
+    isAuthorizedAdmin(
+      { email: 'rootadmin@bernos.test', emailVerified: true },
+      false,
+      'rootadmin@bernos.test'
+    ),
     true
   );
   assert.equal(
-    isAuthorizedAdmin({ email: 'kalebteshome94@gmail.com', emailVerified: false }),
+    isAuthorizedAdmin(
+      { email: 'rootadmin@bernos.test', emailVerified: false },
+      false,
+      'rootadmin@bernos.test'
+    ),
     false
   );
   assert.equal(
-    isAuthorizedAdmin({ email: 'guest@example.com', emailVerified: true }, false),
+    isAuthorizedAdmin(
+      { email: 'guest@example.com', emailVerified: true },
+      false,
+      'rootadmin@bernos.test'
+    ),
     false
   );
   assert.equal(
-    isAuthorizedAdmin({ email: 'delegated@example.com', emailVerified: true }, true),
+    isAuthorizedAdmin(
+      { email: 'delegated@example.com', emailVerified: true },
+      true,
+      'rootadmin@bernos.test'
+    ),
     true
   );
 });
@@ -77,7 +94,7 @@ test('generateNextSku increments from highest existing SKU', () => {
   assert.equal(
     generateNextSku([
       ...ALL_CLOTHES,
-      { ...ALL_CLOTHES[0], id: 'extra', sku: '014' },
+      { ...ALL_CLOTHES[0]!, id: 'extra', sku: '014' },
     ]),
     '015'
   );
@@ -191,7 +208,7 @@ test('parseRemoteClothDoc hydrates valid Firestore data and rejects invalid payl
 
 test('mergeCatalogProducts appends new remote items without duplicating base catalog', () => {
   const remoteItem: RemoteProductItem = {
-    ...ALL_CLOTHES[0],
+    ...ALL_CLOTHES[0]!,
     id: 'archive-knit-crew',
     sku: '008',
     name: 'ARCHIVE KNIT CREW',
@@ -201,7 +218,7 @@ test('mergeCatalogProducts appends new remote items without duplicating base cat
 
   const merged = mergeCatalogProducts(ALL_CLOTHES, [remoteItem]);
   assert.equal(merged.length, ALL_CLOTHES.length + 1);
-  assert.equal(merged[merged.length - 1].id, 'archive-knit-crew');
+  assert.equal(merged[merged.length - 1]?.id, 'archive-knit-crew');
 });
 
 test('galleryImages filters duplicates/data URIs, caps at 6, and hydrates cleanly', () => {

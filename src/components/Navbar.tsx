@@ -17,6 +17,8 @@ import {
   shouldCloseMenuOnScroll,
   type ActiveSection,
 } from '../utils/navigation';
+import type { DisplayCurrency } from '../utils/catalog';
+import { getStudioTriggerLabel } from '../utils/rolePermissions';
 
 interface NavbarProps {
   onExploreClothes: () => void;
@@ -27,9 +29,12 @@ interface NavbarProps {
   user: User | null;
   isAdmin?: boolean;
   isAdminManager?: boolean;
+  isRootAdmin?: boolean;
   bagCount?: number;
   bagPulseKey?: number;
   activeSection?: ActiveSection;
+  displayCurrency?: DisplayCurrency;
+  onChangeDisplayCurrency?: (currency: DisplayCurrency) => void;
 }
 
 export function Navbar({
@@ -41,9 +46,12 @@ export function Navbar({
   user,
   isAdmin = false,
   isAdminManager = false,
+  isRootAdmin = false,
   bagCount = 0,
   bagPulseKey = 0,
   activeSection = 'top',
+  displayCurrency = 'USD',
+  onChangeDisplayCurrency,
 }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isBagReceiving, setIsBagReceiving] = useState(false);
@@ -110,9 +118,8 @@ export function Navbar({
   };
 
   const secondaryLinks = NAV_LINKS.filter((link) => link.label !== 'NEW DROP');
-  const accountLabel = user
-    ? getUserDisplayHandle(user).split(/\s+/)[0].slice(0, 12).toUpperCase()
-    : 'SIGN UP';
+  const firstToken = getUserDisplayHandle(user).split(/\s+/)[0] ?? 'MEMBER';
+  const accountLabel = user ? firstToken.slice(0, 12).toUpperCase() : 'SIGN UP';
 
   return (
     <div
@@ -188,6 +195,19 @@ export function Navbar({
 
         {/* Right Zone: Utility, Account, Bag & Mobile Menu Toggle */}
         <div className="col-start-3 h-full flex items-center justify-end gap-2 sm:gap-2.5 shrink-0">
+          {onChangeDisplayCurrency && (
+            <button
+              type="button"
+              onClick={() =>
+                onChangeDisplayCurrency(displayCurrency === 'USD' ? 'ETB' : 'USD')
+              }
+              aria-label={`Switch display currency (currently ${displayCurrency})`}
+              className="hidden lg:inline-flex items-center justify-center h-9 px-2.5 border border-white/20 text-[#F1F0EA]/90 hover:border-[#C1FF00] hover:text-[#C1FF00] font-body text-[11px] tracking-[0.05em] transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+            >
+              {displayCurrency}
+            </button>
+          )}
+
           {onOpenTrackOrder && (
             <button
               type="button"
@@ -210,14 +230,22 @@ export function Navbar({
               type="button"
               onClick={onOpenAdmin}
               aria-label={
-                isAdminManager
-                  ? 'Open admin studio'
-                  : 'Open team operations portal'
+                isRootAdmin && isAdminManager
+                  ? 'Open root admin studio'
+                  : isAdminManager
+                    ? 'Open branch admin studio'
+                    : 'Open team operations portal'
               }
               className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 border border-[#C1FF00]/80 bg-[#C1FF00]/10 text-[#C1FF00] hover:bg-[#C1FF00] hover:text-[#101010] font-body text-[11px] font-semibold leading-none tracking-[0.04em] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#C1FF00]"
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{isAdminManager ? 'ADMIN' : 'TEAM'}</span>
+              <span>
+                {isRootAdmin && isAdminManager
+                  ? 'ROOT ADMIN'
+                  : isAdminManager
+                    ? 'BRANCH ADMIN'
+                    : 'TEAM'}
+              </span>
             </button>
           )}
 
@@ -414,7 +442,21 @@ export function Navbar({
                 className="col-span-2 min-h-[44px] inline-flex items-center justify-center gap-2 bg-[#C1FF00] hover:bg-[#d2ff47] text-[#101010] px-4 py-2.5 font-body text-[11.5px] font-semibold tracking-[0.04em] transition-colors cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                <span>{isAdminManager ? 'ADMIN STUDIO' : 'TEAM PORTAL'}</span>
+                <span>
+                  {getStudioTriggerLabel(isAdminManager, isAdmin, isRootAdmin)}
+                </span>
+              </button>
+            )}
+
+            {onChangeDisplayCurrency && (
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeDisplayCurrency(displayCurrency === 'USD' ? 'ETB' : 'USD')
+                }
+                className="col-span-2 min-h-[40px] inline-flex items-center justify-center border border-white/25 text-[#F1F0EA] hover:border-[#C1FF00] hover:text-[#C1FF00] px-4 py-2 font-body text-[11px] tracking-[0.05em] transition-colors cursor-pointer"
+              >
+                CURRENCY: {displayCurrency} (TAP TO SWITCH)
               </button>
             )}
           </div>

@@ -10,7 +10,18 @@ import {
   MAX_CATALOG_IMAGE_DATA_LENGTH,
 } from './imageImport';
 
-export const ADMIN_EMAIL = 'kalebteshome94@gmail.com';
+function readConfiguredRootAdminEmail(): string {
+  const metaEnv =
+    typeof import.meta !== 'undefined' && (import.meta as unknown as { env?: Record<string, string> }).env
+      ? (import.meta as unknown as { env: Record<string, string> }).env.VITE_ROOT_ADMIN_EMAIL
+      : undefined;
+  const procEnv = typeof process !== 'undefined' ? process.env?.VITE_ROOT_ADMIN_EMAIL || process.env?.ROOT_ADMIN_EMAIL : undefined;
+  const raw = (metaEnv ?? procEnv ?? '').trim().toLowerCase();
+  if (!raw || raw.startsWith('my_') || !raw.includes('@')) return '';
+  return raw;
+}
+
+export const ADMIN_EMAIL = readConfiguredRootAdminEmail();
 export const MAX_CLOTH_IMAGE_URL_LENGTH = 500;
 export const MAX_CLOTH_DATA_IMAGE_LENGTH = 500_000;
 
@@ -185,17 +196,21 @@ export type ClothDocumentUpdatePayload = Omit<
   'id' | 'createdBy'
 >;
 
-export function isAdminEmail(email?: string | null): boolean {
-  if (!email) return false;
-  return email.trim().toLowerCase() === ADMIN_EMAIL;
+export function isAdminEmail(
+  email?: string | null,
+  configuredRootEmail: string = ADMIN_EMAIL || readConfiguredRootAdminEmail()
+): boolean {
+  if (!email || !configuredRootEmail) return false;
+  return email.trim().toLowerCase() === configuredRootEmail.trim().toLowerCase();
 }
 
 export function isAuthorizedAdmin(
   user: { email?: string | null; emailVerified?: boolean | null } | null,
-  hasAdminRecord = false
+  hasAdminRecord = false,
+  configuredRootEmail?: string
 ): boolean {
   if (!user || user.emailVerified !== true) return false;
-  return hasAdminRecord || isAdminEmail(user.email);
+  return hasAdminRecord || isAdminEmail(user.email, configuredRootEmail);
 }
 
 export function generateNextSku(products: ProductItem[]): string {

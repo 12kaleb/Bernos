@@ -29,6 +29,7 @@ import {
   evaluatePasswordPolicy,
   validatePasswordSetInputs,
 } from '../utils/passwordPolicy';
+import { resolveBranchShortLabel } from '../utils/adminOperations';
 import { PasswordRulesChecklist } from './PasswordRulesChecklist';
 
 interface TeamInviteAcceptModalProps {
@@ -157,12 +158,15 @@ export function TeamInviteAcceptModal({
           inviteInfo.email,
           password
         );
-        if (!cred.user.emailVerified) {
+        if (!isVerifiedFirebaseUser(cred.user)) {
           await sendEmailVerification(cred.user, {
             url: window.location.origin,
           }).catch(() => {
             // Optional email verification resend
           });
+          setEmailVerifiedNow(false);
+          setSetupCompleted(true);
+          return;
         }
         const idToken = await cred.user.getIdToken(true);
         const consumed = await consumeTeamInviteToken(inviteToken, idToken);
@@ -227,10 +231,14 @@ export function TeamInviteAcceptModal({
         url: window.location.origin,
       });
 
-      const idToken = await cred.user.getIdToken(true);
-      const consumed = await consumeTeamInviteToken(inviteToken, idToken);
-      await onRefreshUser();
-      setEmailVerifiedNow(consumed.emailVerified || isVerifiedFirebaseUser(cred.user));
+      if (isVerifiedFirebaseUser(cred.user)) {
+        const idToken = await cred.user.getIdToken(true);
+        const consumed = await consumeTeamInviteToken(inviteToken, idToken);
+        await onRefreshUser();
+        setEmailVerifiedNow(consumed.emailVerified || isVerifiedFirebaseUser(cred.user));
+      } else {
+        setEmailVerifiedNow(false);
+      }
       setSetupCompleted(true);
     } catch (error) {
       const code =
@@ -282,7 +290,7 @@ export function TeamInviteAcceptModal({
   };
 
   const handleCheckVerifiedAndEnter = async () => {
-    if (submitting) return;
+    if (submitting || !inviteToken) return;
     setSubmitting(true);
     setErrorMessage(null);
     setNoticeMessage(null);
@@ -290,7 +298,10 @@ export function TeamInviteAcceptModal({
       await onRefreshUser();
       const verified = isVerifiedFirebaseUser(auth.currentUser);
       setEmailVerifiedNow(verified);
-      if (verified) {
+      if (verified && auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken(true);
+        await consumeTeamInviteToken(inviteToken, idToken);
+        await onRefreshUser();
         onClose();
         onOpenStudio();
       } else {
@@ -298,8 +309,12 @@ export function TeamInviteAcceptModal({
           'Email verification is still pending. Click the verification link Firebase sent to your inbox, then tap refresh again.'
         );
       }
-    } catch {
-      setErrorMessage('Could not refresh your Firebase verification status.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Could not refresh your Firebase verification status.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -422,8 +437,11 @@ export function TeamInviteAcceptModal({
                   </p>
                   <p className="mt-1 font-body text-[13px] leading-[1.45] text-[#F1F0EA]/90">
                     Welcome, <strong>{inviteInfo.name}</strong>. Your{' '}
-                    <strong>{inviteInfo.role}</strong> seat is ready for{' '}
-                    <strong>{inviteInfo.email}</strong>.
+                    <strong>{inviteInfo.role}</strong> seat at{' '}
+                    <strong>
+                      {inviteInfo.branchName || resolveBranchShortLabel(inviteInfo.branchId)}
+                    </strong>{' '}
+                    is ready for <strong>{inviteInfo.email}</strong>.
                   </p>
                 </div>
               </div>
@@ -506,9 +524,14 @@ export function TeamInviteAcceptModal({
                   <span className="font-body text-[11px] font-semibold tracking-[0.03em] text-[#101010]">
                     {inviteInfo.name?.toUpperCase()}
                   </span>
-                  <span className="bg-[#101010] text-[#C1FF00] px-2.5 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
-                    ROLE: {inviteInfo.role}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="border border-[#101010]/30 bg-white text-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
+                      BRANCH: {inviteInfo.branchName || resolveBranchShortLabel(inviteInfo.branchId)}
+                    </span>
+                    <span className="bg-[#101010] text-[#C1FF00] px-2.5 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
+                      ROLE: {inviteInfo.role}
+                    </span>
+                  </div>
                 </div>
                 <p className="font-body text-[12px] text-[#101010]/80 flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -516,8 +539,8 @@ export function TeamInviteAcceptModal({
                 </p>
                 <p className="font-body text-[11px] text-[#101010]/70">
                   {inviteInfo.role === 'ADMIN'
-                    ? 'Full Studio Access: catalog, pricing, orders, VIP waitlist, shops & team permissions.'
-                    : 'Operations Access: customer order fulfillment, QR pickup verification, dispatch & SKU stock.'}
+                    ? `Branch Admin Access (${inviteInfo.branchName || resolveBranchShortLabel(inviteInfo.branchId)}): manage branch catalog, pricing, branch orders, dispatch & branch team staff.`
+                    : `Branch Operations Access (${inviteInfo.branchName || resolveBranchShortLabel(inviteInfo.branchId)}): customer order fulfillment, QR pickup verification, dispatch & SKU stock.`}
                 </p>
               </div>
 

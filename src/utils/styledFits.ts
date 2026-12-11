@@ -106,7 +106,7 @@ export function fitPresetToSelectionMap(
       size:
         preferredSize && item.sizes.includes(preferredSize)
           ? preferredSize
-          : (item.sizes[1] ?? item.sizes[0]),
+          : (item.sizes[1] ?? item.sizes[0] ?? 'M'),
     };
   }
 
@@ -193,7 +193,7 @@ export function buildStyledFitDocumentPayload(
     if (!item || item.category !== slot) continue;
     const resolvedSize = item.sizes.includes(choice.size)
       ? choice.size
-      : (item.sizes[1] ?? item.sizes[0]);
+      : (item.sizes[1] ?? item.sizes[0] ?? 'M');
     slots[slot] = item.id;
     recommendedSizes[slot] = resolvedSize;
   }

@@ -4,6 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createBernosBackendApp } from '../server.ts';
+import { resetServerEnvCacheForTests } from './config/env.ts';
 import {
   computeAuthoritativeCartPricing,
   formatBraintreeDeclineMessage,
@@ -73,13 +74,20 @@ describe('server store upload & CSV security', () => {
       paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
       paymentStatus: 'UNPAID_ON_ARRIVAL',
       verificationCode: 'BRN-881122',
+      branchId: 'london-shoreditch',
       itemCount: 1,
+      subtotalCents: 9500,
+      bundleDiscountCents: 0,
+      shippingCents: 0,
+      driverDeliveryFeeCents: 725,
+      totalCents: 9500,
       subtotal: 95,
       bundleDiscount: 0,
       shipping: 0,
       deliveryDistanceKm: 4.5,
       driverDeliveryFee: 7.25,
       total: 95,
+      currency: 'USD',
       items: [
         {
           productId: 'signature-hoodie',
@@ -87,6 +95,8 @@ describe('server store upload & CSV security', () => {
           sku: '001',
           size: 'L',
           quantity: 1,
+          unitPriceCents: 9500,
+          lineTotalCents: 9500,
           lineTotal: 95,
         },
       ],
@@ -99,7 +109,8 @@ describe('server store upload & CSV security', () => {
     const csv = formatOrdersToCsv([sampleOrder]);
     assert.ok(csv.includes('Order Number'));
     assert.ok(csv.includes('Payment Status'));
-    assert.ok(csv.includes('Braintree Transaction ID'));
+    assert.equal(csv.includes('Braintree Transaction ID'), false);
+    assert.equal(csv.includes('BRN-881122'), false);
     assert.ok(csv.includes('UNPAID_ON_ARRIVAL'));
     assert.ok(csv.includes(`"'=EVIL"`));
     assert.ok(csv.includes(`"'+447700900077"`));
@@ -118,23 +129,28 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
       delete process.env.BRAINTREE_MERCHANT_ID;
       delete process.env.BRAINTREE_PUBLIC_KEY;
       delete process.env.BRAINTREE_PRIVATE_KEY;
+      resetServerEnvCacheForTests();
 
-      let cfg = getBraintreePaymentConfig();
+      const londonBranch = { country: 'United Kingdom', branchId: 'london-shoreditch' };
+      let cfg = getBraintreePaymentConfig(londonBranch);
       assert.equal(cfg.braintreeConfigured, false);
       assert.equal(cfg.gateway, 'PAYPAL_BRAINTREE');
+      assert.equal(cfg.activeBranchGateway, 'PAYPAL_BRAINTREE');
       assert.equal(cfg.mode, 'unconfigured');
       assert.deepEqual(cfg.methods, ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE']);
 
       process.env.BRAINTREE_MERCHANT_ID = 'MY_BRAINTREE_MERCHANT';
       process.env.BRAINTREE_PUBLIC_KEY = 'pub_123456';
       process.env.BRAINTREE_PRIVATE_KEY = 'priv_123456';
-      assert.equal(getBraintreePaymentConfig().braintreeConfigured, false);
+      resetServerEnvCacheForTests();
+      assert.equal(getBraintreePaymentConfig(londonBranch).braintreeConfigured, false);
 
       process.env.BRAINTREE_ENVIRONMENT = 'sandbox';
       process.env.BRAINTREE_MERCHANT_ID = 'bt_merchant_9988';
       process.env.BRAINTREE_PUBLIC_KEY = 'bt_public_abc123';
       process.env.BRAINTREE_PRIVATE_KEY = 'bt_private_secret999';
-      cfg = getBraintreePaymentConfig();
+      resetServerEnvCacheForTests();
+      cfg = getBraintreePaymentConfig(londonBranch);
       assert.equal(cfg.braintreeConfigured, true);
       assert.equal(cfg.mode, 'sandbox');
       assert.equal(cfg.supportsPayPal, true);
@@ -144,7 +160,12 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
       assert.equal(JSON.stringify(cfg).includes('bt_merchant_9988'), false);
 
       process.env.BRAINTREE_ENVIRONMENT = 'production';
-      assert.equal(getBraintreePaymentConfig().mode, 'live');
+      resetServerEnvCacheForTests();
+      assert.equal(getBraintreePaymentConfig(londonBranch).mode, 'live');
+
+      const addisCfg = getBraintreePaymentConfig({ country: 'Ethiopia', branchId: 'addis-bole' });
+      assert.equal(addisCfg.activeBranchGateway, 'CHAPA');
+      assert.equal(addisCfg.currency, 'etb');
     } finally {
       if (prevEnv === undefined) delete process.env.BRAINTREE_ENVIRONMENT;
       else process.env.BRAINTREE_ENVIRONMENT = prevEnv;
@@ -154,11 +175,12 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
       else process.env.BRAINTREE_PUBLIC_KEY = prevPub;
       if (prevPriv === undefined) delete process.env.BRAINTREE_PRIVATE_KEY;
       else process.env.BRAINTREE_PRIVATE_KEY = prevPriv;
+      resetServerEnvCacheForTests();
     }
   });
 
   it('computes authoritative USD totals server-side and applies fit-bundle discounts', () => {
-    // Ignores client-tampered lineTotal ($1) and derives canonical prices ($95 + $45 + $110 = $250, 15% off = $212)
+    // Ignores client-tampered lineTotal ($1) and derives canonical prices ($95 + $45 + $110 = $250, 15% off = $37.50 -> $212.50)
     const pricing = computeAuthoritativeCartPricing([
       { productId: 'signature-hoodie', size: 'L', quantity: 1, bundleId: 'fit-1', lineTotal: 1 },
       { productId: 'everyday-tee', size: 'M', quantity: 1, bundleId: 'fit-1', lineTotal: 1 },
@@ -166,9 +188,12 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
     ]);
 
     assert.equal(pricing.subtotal, 250);
-    assert.equal(pricing.bundleDiscount, 38);
-    assert.equal(pricing.total, 212);
-    assert.equal(pricing.amountUsd, '212.00');
+    assert.equal(pricing.bundleDiscount, 37.5);
+    assert.equal(pricing.total, 212.5);
+    assert.equal(pricing.subtotalCents, 25000);
+    assert.equal(pricing.bundleDiscountCents, 3750);
+    assert.equal(pricing.totalCents, 21250);
+    assert.equal(pricing.amountUsd, '212.50');
     assert.equal(pricing.itemCount, 3);
 
     assert.throws(
@@ -295,24 +320,43 @@ describe('Express custom backend routes', () => {
     });
     assert.equal(farOrderRes.status, 400);
 
-    // Valid order creation + Order Tracker lookup by Order # and Verification Code
-    const uniqueCode = `BRN-T${String(Date.now()).slice(-5)}`;
+    // Client claiming paymentStatus: PAID on plain COD /api/orders route is rejected with 400
+    const paidSpoofRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerName: 'Maya Lin',
+        email: 'maya@domain.com',
+        customerPhone: '+44 7700 900012',
+        shippingAddress: '24 Redchurch St, London E2 7DP',
+        fulfillmentType: 'DELIVERY',
+        deliveryDistanceKm: 6,
+        paymentStatus: 'PAID',
+        items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+      }),
+    });
+    assert.equal(paidSpoofRes.status, 400);
+
+    // Valid guest COD order creation -> server ignores client totals/codes and returns server-generated values
+    const tamperedCode = `BRN-T${String(Date.now()).slice(-5)}`;
+    const guestPhone = `+44 7700 9${String(Date.now()).slice(-5)}`;
+    const uniqueStreet = `${24 + (Date.now() % 700)} Redchurch St, London E2 7DP`;
     const createRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         orderNumber: 'BRN-4455',
-        verificationCode: uniqueCode,
+        verificationCode: tamperedCode,
         customerName: 'Maya Lin',
         email: 'maya@domain.com',
-        customerPhone: '+44 7700 900012',
-        shippingAddress: '24 Redchurch St, London E2 7DP',
+        customerPhone: guestPhone,
+        shippingAddress: uniqueStreet,
         deliveryNote: 'Buzz 4B',
         fulfillmentType: 'DELIVERY',
         deliveryDistanceKm: 6,
-        subtotal: 95,
+        subtotal: 1,
         bundleDiscount: 0,
-        total: 95,
+        total: 1,
         items: [
           {
             productId: 'signature-hoodie',
@@ -320,20 +364,33 @@ describe('Express custom backend routes', () => {
             sku: '001',
             size: 'L',
             quantity: 1,
-            lineTotal: 95,
+            lineTotal: 1,
           },
         ],
       }),
     });
     assert.equal(createRes.status, 201);
     const createdJson = (await createRes.json()) as {
-      order: { driverDeliveryFee: number; status: string };
+      order: {
+        orderNumber: string;
+        verificationCode: string;
+        driverDeliveryFee: number;
+        status: string;
+        total: number;
+        paymentStatus: string;
+      };
     };
     assert.equal(createdJson.order.driverDeliveryFee, 8);
-    assert.equal(createdJson.order.status, 'CONFIRMED');
+    assert.equal(createdJson.order.status, 'AWAITING_STAFF_CONFIRMATION');
+    assert.equal(createdJson.order.total, 95);
+    assert.equal(createdJson.order.paymentStatus, 'UNPAID_ON_ARRIVAL');
+    assert.match(createdJson.order.orderNumber, /^BRN-[A-Z0-9]{6,}$/);
+    assert.match(createdJson.order.verificationCode, /^BRN-[A-Z0-9]{8,}$/);
+    assert.notEqual(createdJson.order.orderNumber, 'BRN-4455');
+    assert.notEqual(createdJson.order.verificationCode, tamperedCode);
 
     const trackGood = await fetch(
-      `${baseUrl}/api/orders/track?orderNumber=BRN-4455&code=${uniqueCode}`
+      `${baseUrl}/api/orders/track?orderNumber=${encodeURIComponent(createdJson.order.orderNumber)}&code=${encodeURIComponent(createdJson.order.verificationCode)}`
     );
     assert.equal(trackGood.status, 200);
     const trackedJson = (await trackGood.json()) as {
@@ -343,7 +400,7 @@ describe('Express custom backend routes', () => {
     assert.equal(trackedJson.order.deliveryNote, 'Buzz 4B');
 
     const trackWrong = await fetch(
-      `${baseUrl}/api/orders/track?orderNumber=BRN-4455&code=BRN-WRONG1`
+      `${baseUrl}/api/orders/track?orderNumber=${encodeURIComponent(createdJson.order.orderNumber)}&code=BRN-WRONG1`
     );
     assert.equal(trackWrong.status, 404);
 
@@ -375,8 +432,10 @@ describe('Express custom backend routes', () => {
     });
     assert.equal(pickupRejectRes.status, 400);
 
-    // PayPal Braintree payment endpoints expose readiness and return 503 cleanly until Braintree keys are configured
-    const payConfigRes = await fetch(`${baseUrl}/api/payments/config`);
+    // PayPal Braintree payment endpoints expose branch-specific gateway readiness cleanly
+    const payConfigRes = await fetch(
+      `${baseUrl}/api/payments/config?branchId=london-shoreditch`
+    );
     assert.equal(payConfigRes.status, 200);
     const payConfigJson = (await payConfigRes.json()) as {
       braintreeConfigured: boolean;
@@ -463,7 +522,7 @@ describe('Express custom backend routes', () => {
     > = {
       'token-root-admin': {
         uid: 'uid-root',
-        email: 'kalebteshome94@gmail.com',
+        email: 'root@bernos.test',
         email_verified: true,
         firebase: { sign_in_provider: 'google.com' },
       },
@@ -487,7 +546,18 @@ describe('Express custom backend routes', () => {
       },
     };
 
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+
     const rbacApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
       verifyToken: async (token) => {
         const matched = tokenUsers[token];
         if (!matched) throw new Error('Invalid test token');
@@ -507,37 +577,55 @@ describe('Express custom backend routes', () => {
       });
     });
 
-    const storePath = path.resolve(process.cwd(), '.data', 'bernos-store.json');
-    const prevStoreBackup = fs.existsSync(storePath)
-      ? fs.readFileSync(storePath, 'utf8')
-      : null;
-
     try {
-      // Seed team roster (1 delegated ADMIN + 1 TEAM staff) as Root Admin
-      const syncByTeamRes = await fetch(`${rbacBaseUrl}/api/team/sync`, {
+      // Seed team roster (1 delegated ADMIN + 1 TEAM staff) via granular /api/team/members as Root Admin
+      const addByTeamRes = await fetch(`${rbacBaseUrl}/api/team/members`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer token-team-staff',
         },
+        body: JSON.stringify({ email: 'extra@bernos.test', role: 'TEAM', status: 'ACTIVE' }),
+      });
+      assert.equal(addByTeamRes.status, 403);
+
+      const legacySyncRes = await fetch(`${rbacBaseUrl}/api/team/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root-admin',
+        },
         body: JSON.stringify({ members: [] }),
       });
-      assert.equal(syncByTeamRes.status, 403);
+      assert.equal(legacySyncRes.status, 410);
 
-      const syncByRootRes = await fetch(`${rbacBaseUrl}/api/team/sync`, {
+      const addAdminRes = await fetch(`${rbacBaseUrl}/api/team/members`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer token-root-admin',
         },
         body: JSON.stringify({
-          members: [
-            { email: 'manager@bernos.test', role: 'ADMIN', status: 'ACTIVE' },
-            { email: 'staff@bernos.test', role: 'TEAM', status: 'ACTIVE' },
-          ],
+          email: 'manager@bernos.test',
+          role: 'ADMIN',
+          status: 'ACTIVE',
         }),
       });
-      assert.equal(syncByRootRes.status, 200);
+      assert.equal(addAdminRes.status, 201);
+
+      const addStaffRes = await fetch(`${rbacBaseUrl}/api/team/members`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root-admin',
+        },
+        body: JSON.stringify({
+          email: 'staff@bernos.test',
+          role: 'TEAM',
+          status: 'ACTIVE',
+        }),
+      });
+      assert.equal(addStaffRes.status, 201);
 
       // Verify /api/auth/session reports distinct flags for ADMIN vs TEAM
       const teamSession = (await (
@@ -560,8 +648,7 @@ describe('Express custom backend routes', () => {
       assert.equal(adminSession.user.isTeamAuthorized, true);
       assert.equal(adminSession.user.isAdminManager, true);
 
-      // Customer creates an order
-      const rbacCode = `BRN-RB${String(Date.now()).slice(-4)}`;
+      // Verified customer creates an order -> server assigns authoritative orderNumber, verificationCode, and CONFIRMED status
       const custOrderRes = await fetch(`${rbacBaseUrl}/api/orders`, {
         method: 'POST',
         headers: {
@@ -569,16 +656,12 @@ describe('Express custom backend routes', () => {
           Authorization: 'Bearer token-customer',
         },
         body: JSON.stringify({
-          orderNumber: 'BRN-9921',
-          verificationCode: rbacCode,
           customerName: 'Nadia Tesfaye',
           email: 'customer@bernos.test',
+          customerPhone: '+251 911 554433',
           shippingAddress: 'Bole Medhanialem, Addis Ababa',
           fulfillmentType: 'DELIVERY',
           deliveryDistanceKm: 4,
-          subtotal: 95,
-          bundleDiscount: 0,
-          total: 95,
           items: [
             {
               productId: 'signature-hoodie',
@@ -586,12 +669,17 @@ describe('Express custom backend routes', () => {
               sku: '001',
               size: 'L',
               quantity: 1,
-              lineTotal: 95,
             },
           ],
         }),
       });
       assert.equal(custOrderRes.status, 201);
+      const custOrderJson = (await custOrderRes.json()) as {
+        order: { orderNumber: string; verificationCode: string; status: string };
+      };
+      const custOrderNumber = custOrderJson.order.orderNumber;
+      const custVerificationCode = custOrderJson.order.verificationCode;
+      assert.equal(custOrderJson.order.status, 'CONFIRMED');
 
       // TEAM is blocked (403) from all Admin-only endpoints
       const adminEndpointsForTeam = await Promise.all([
@@ -638,7 +726,7 @@ describe('Express custom backend routes', () => {
           },
           body: JSON.stringify({ shopId: 'nyc-soho' }),
         }),
-        fetch(`${rbacBaseUrl}/api/orders/BRN-9921/cancel`, {
+        fetch(`${rbacBaseUrl}/api/orders/${encodeURIComponent(custOrderNumber)}/cancel`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -646,7 +734,7 @@ describe('Express custom backend routes', () => {
           },
           body: JSON.stringify({ reason: 'Unauthorized team cancel' }),
         }),
-        fetch(`${rbacBaseUrl}/api/admin/orders/BRN-9921/status`, {
+        fetch(`${rbacBaseUrl}/api/admin/orders/${encodeURIComponent(custOrderNumber)}/status`, {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
@@ -673,14 +761,14 @@ describe('Express custom backend routes', () => {
 
       // TEAM CAN perform operational lookup, dispatch queue fetch, active status advance & QR handoff settlement
       const teamLookupRes = await fetch(
-        `${rbacBaseUrl}/api/team/orders/lookup?code=${rbacCode}`,
+        `${rbacBaseUrl}/api/team/orders/lookup?code=${encodeURIComponent(custVerificationCode)}`,
         { headers: { Authorization: 'Bearer token-team-staff' } }
       );
       assert.equal(teamLookupRes.status, 200);
       const teamLookupJson = (await teamLookupRes.json()) as {
         order: { orderNumber: string; verificationCode: string };
       };
-      assert.equal(teamLookupJson.order.orderNumber, 'BRN-9921');
+      assert.equal(teamLookupJson.order.orderNumber, custOrderNumber);
 
       const teamDispatchRes = await fetch(
         `${rbacBaseUrl}/api/admin/driver-dispatch`,
@@ -689,7 +777,7 @@ describe('Express custom backend routes', () => {
       assert.equal(teamDispatchRes.status, 200);
 
       const teamAdvanceRes = await fetch(
-        `${rbacBaseUrl}/api/admin/orders/BRN-9921/status`,
+        `${rbacBaseUrl}/api/admin/orders/${encodeURIComponent(custOrderNumber)}/status`,
         {
           method: 'PATCH',
           headers: {
@@ -702,21 +790,21 @@ describe('Express custom backend routes', () => {
       assert.equal(teamAdvanceRes.status, 200);
 
       const teamHandoffRes = await fetch(
-        `${rbacBaseUrl}/api/admin/driver-dispatch/BRN-9921/handoff`,
+        `${rbacBaseUrl}/api/admin/driver-dispatch/${encodeURIComponent(custOrderNumber)}/handoff`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer token-team-staff',
           },
-          body: JSON.stringify({ verificationCode: rbacCode }),
+          body: JSON.stringify({ verificationCode: custVerificationCode }),
         }
       );
       assert.equal(teamHandoffRes.status, 200);
 
       // Once COMPLETED, TEAM is blocked (403) from modifying the finalized order
       const teamReopenRes = await fetch(
-        `${rbacBaseUrl}/api/admin/orders/BRN-9921/status`,
+        `${rbacBaseUrl}/api/admin/orders/${encodeURIComponent(custOrderNumber)}/status`,
         {
           method: 'PATCH',
           headers: {
@@ -728,9 +816,12 @@ describe('Express custom backend routes', () => {
       );
       assert.equal(teamReopenRes.status, 403);
     } finally {
-      if (prevStoreBackup !== null) {
-        fs.writeFileSync(storePath, prevStoreBackup, 'utf8');
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
       }
+      resetBackendStateCacheForTests();
       if (rbacServer) {
         rbacServer.closeAllConnections?.();
         await new Promise<void>((resolve) => rbacServer!.close(() => resolve()));
@@ -739,13 +830,23 @@ describe('Express custom backend routes', () => {
   });
 
   it('creates, verifies, revokes, and single-use consumes team invitations securely', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+
     const inviteApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
       disableEmailSend: true,
       verifyToken: async (token: string) => {
         if (token === 'token-root') {
           return {
             uid: 'uid-root',
-            email: 'kalebteshome94@gmail.com',
+            email: 'root@bernos.test',
             email_verified: true,
             firebase: { sign_in_provider: 'google.com' },
           };
@@ -763,6 +864,14 @@ describe('Express custom backend routes', () => {
             uid: 'uid-maya-1',
             email: 'maya.invite@bernos.test',
             email_verified: false,
+            firebase: { sign_in_provider: 'password' },
+          };
+        }
+        if (token === 'token-invitee-verified') {
+          return {
+            uid: 'uid-maya-1',
+            email: 'maya.invite@bernos.test',
+            email_verified: true,
             firebase: { sign_in_provider: 'password' },
           };
         }
@@ -790,11 +899,6 @@ describe('Express custom backend routes', () => {
       });
     });
 
-    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
-    const prevDbBackup = fs.existsSync(dbFilePath)
-      ? fs.readFileSync(dbFilePath, 'utf8')
-      : null;
-
     try {
       // Unauthenticated and TEAM users cannot create or list invites
       const unauthCreate = await fetch(`${inviteBaseUrl}/api/team/invites`, {
@@ -808,16 +912,19 @@ describe('Express custom backend routes', () => {
       });
       assert.equal(unauthCreate.status, 401);
 
-      await fetch(`${inviteBaseUrl}/api/team/sync`, {
+      const addTeamMember = await fetch(`${inviteBaseUrl}/api/team/members`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer token-root',
         },
         body: JSON.stringify({
-          members: [{ email: 'staff@bernos.test', role: 'TEAM', status: 'ACTIVE' }],
+          email: 'staff@bernos.test',
+          role: 'TEAM',
+          status: 'ACTIVE',
         }),
       });
+      assert.equal(addTeamMember.status, 201);
 
       const teamCreate = await fetch(`${inviteBaseUrl}/api/team/invites`, {
         method: 'POST',
@@ -925,12 +1032,26 @@ describe('Express custom backend routes', () => {
       );
       assert.equal(wrongEmailConsume.status, 403);
 
-      // Consume succeeds for matching email right after account creation
+      // Unverified email is blocked (403) before consuming/burning the invite token
+      const unverifiedConsume = await fetch(
+        `${inviteBaseUrl}/api/team/invites/consume`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-invitee-unverified',
+          },
+          body: JSON.stringify({ token: secondToken }),
+        }
+      );
+      assert.equal(unverifiedConsume.status, 403);
+
+      // Consume succeeds once email_verified === true
       const validConsume = await fetch(`${inviteBaseUrl}/api/team/invites/consume`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer token-invitee-unverified',
+          Authorization: 'Bearer token-invitee-verified',
         },
         body: JSON.stringify({ token: secondToken }),
       });
@@ -941,7 +1062,7 @@ describe('Express custom backend routes', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer token-invitee-unverified',
+          Authorization: 'Bearer token-invitee-verified',
         },
         body: JSON.stringify({ token: secondToken }),
       });
@@ -1001,12 +1122,13 @@ describe('Express custom backend routes', () => {
     resetBackendStateCacheForTests();
 
     const hierarchyApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
       disableEmailSend: true,
       verifyToken: async (token: string) => {
         if (token === 'token-root') {
           return {
             uid: 'uid-root',
-            email: 'kalebteshome94@gmail.com',
+            email: 'root@bernos.test',
             email_verified: true,
             firebase: { sign_in_provider: 'google.com' },
           };
@@ -1052,40 +1174,40 @@ describe('Express custom backend routes', () => {
     });
 
     try {
-      // 1. Root Admin seeds branch-scoped Admins and Team across London & Addis
-      const rootSyncRes = await fetch(`${hBaseUrl}/api/team/sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer token-root',
+      // 1. Root Admin seeds branch-scoped Admins and Team across London & Addis via /api/team/members
+      for (const seedMember of [
+        {
+          email: 'london.admin@bernos.test',
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          branchId: 'london-shoreditch',
+          branchName: 'LONDON STUDIO',
         },
-        body: JSON.stringify({
-          members: [
-            {
-              email: 'london.admin@bernos.test',
-              role: 'ADMIN',
-              status: 'ACTIVE',
-              branchId: 'london-shoreditch',
-              branchName: 'LONDON STUDIO',
-            },
-            {
-              email: 'addis.admin@bernos.test',
-              role: 'ADMIN',
-              status: 'ACTIVE',
-              branchId: 'addis-bole',
-              branchName: 'ADDIS STUDIO',
-            },
-            {
-              email: 'london.staff@bernos.test',
-              role: 'TEAM',
-              status: 'ACTIVE',
-              branchId: 'london-shoreditch',
-              branchName: 'LONDON STUDIO',
-            },
-          ],
-        }),
-      });
-      assert.equal(rootSyncRes.status, 200);
+        {
+          email: 'addis.admin@bernos.test',
+          role: 'ADMIN',
+          status: 'ACTIVE',
+          branchId: 'addis-bole',
+          branchName: 'ADDIS STUDIO',
+        },
+        {
+          email: 'london.staff@bernos.test',
+          role: 'TEAM',
+          status: 'ACTIVE',
+          branchId: 'london-shoreditch',
+          branchName: 'LONDON STUDIO',
+        },
+      ]) {
+        const seedRes = await fetch(`${hBaseUrl}/api/team/members`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify(seedMember),
+        });
+        assert.equal(seedRes.status, 201);
+      }
 
       // Verify /api/auth/session returns exact branch scopes
       const rootSess = (await (
@@ -1203,41 +1325,34 @@ describe('Express custom backend routes', () => {
       assert.equal(londonInvJson.invite.branchId, 'london-shoreditch');
       assert.equal(londonInvJson.invite.role, 'TEAM');
 
-      // Branch Admin sync cannot overwrite or touch other branches or ADMINs
-      const londonBadSync = await fetch(`${hBaseUrl}/api/team/sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer token-london-admin',
-        },
-        body: JSON.stringify({
-          members: [
-            {
-              email: 'addis.admin@bernos.test',
-              role: 'ADMIN',
-              status: 'PAUSED',
-              branchId: 'addis-bole',
-            },
-          ],
-        }),
-      });
-      assert.equal(londonBadSync.status, 403);
+      // Branch Admin cannot modify other branches or ADMINs via /api/team/members
+      const londonBadPatch = await fetch(
+        `${hBaseUrl}/api/team/members/${encodeURIComponent('addis.admin@bernos.test')}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-london-admin',
+          },
+          body: JSON.stringify({
+            status: 'PAUSED',
+          }),
+        }
+      );
+      assert.equal(londonBadPatch.status, 403);
 
       // 4. Orders & Dispatch are isolated by branchId while Root Admin sees all
-      await fetch(`${hBaseUrl}/api/orders`, {
+      const ldnOrderRes = await fetch(`${hBaseUrl}/api/orders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          orderNumber: 'BRN-LDN1',
-          verificationCode: 'BRN-LDN111',
           customerName: 'Aria Kensington',
           email: 'aria@example.com',
+          customerPhone: '+44 7700 900111',
           shippingAddress: '12 Shoreditch High St, London',
           fulfillmentType: 'DELIVERY',
           deliveryDistanceKm: 3,
           branchId: 'london-shoreditch',
-          subtotal: 95,
-          total: 95,
           items: [
             {
               productId: 'signature-hoodie',
@@ -1245,26 +1360,28 @@ describe('Express custom backend routes', () => {
               sku: '001',
               size: 'L',
               quantity: 1,
-              lineTotal: 95,
             },
           ],
         }),
       });
+      assert.equal(ldnOrderRes.status, 201);
+      const ldnOrder = (
+        (await ldnOrderRes.json()) as {
+          order: { orderNumber: string; verificationCode: string };
+        }
+      ).order;
 
-      await fetch(`${hBaseUrl}/api/orders`, {
+      const addOrderRes = await fetch(`${hBaseUrl}/api/orders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          orderNumber: 'BRN-ADD1',
-          verificationCode: 'BRN-ADD111',
           customerName: 'Dawit Bole',
           email: 'dawit@example.com',
+          customerPhone: '+251 911 223344',
           shippingAddress: 'Cape Verde St, Addis Ababa',
           fulfillmentType: 'DELIVERY',
           deliveryDistanceKm: 5,
           branchId: 'addis-bole',
-          subtotal: 110,
-          total: 110,
           items: [
             {
               productId: 'utility-cargo',
@@ -1272,11 +1389,16 @@ describe('Express custom backend routes', () => {
               sku: '003',
               size: '32',
               quantity: 1,
-              lineTotal: 110,
             },
           ],
         }),
       });
+      assert.equal(addOrderRes.status, 201);
+      const addOrder = (
+        (await addOrderRes.json()) as {
+          order: { orderNumber: string; verificationCode: string };
+        }
+      ).order;
 
       const londonOrders = (await (
         await fetch(`${hBaseUrl}/api/admin/orders`, {
@@ -1285,7 +1407,7 @@ describe('Express custom backend routes', () => {
       ).json()) as { orders: Array<{ orderNumber: string; branchId: string }> };
       assert.deepEqual(
         londonOrders.orders.map((o) => o.orderNumber),
-        ['BRN-LDN1']
+        [ldnOrder.orderNumber]
       );
 
       const addisOrders = (await (
@@ -1295,7 +1417,7 @@ describe('Express custom backend routes', () => {
       ).json()) as { orders: Array<{ orderNumber: string; branchId: string }> };
       assert.deepEqual(
         addisOrders.orders.map((o) => o.orderNumber),
-        ['BRN-ADD1']
+        [addOrder.orderNumber]
       );
 
       const rootAllOrders = (await (
@@ -1307,13 +1429,13 @@ describe('Express custom backend routes', () => {
 
       // Cross-branch status mutation, dispatch handoff, and lookup return 403
       const crossBranchLookup = await fetch(
-        `${hBaseUrl}/api/team/orders/lookup?code=BRN-ADD111`,
+        `${hBaseUrl}/api/team/orders/lookup?code=${encodeURIComponent(addOrder.verificationCode)}`,
         { headers: { Authorization: 'Bearer token-london-team' } }
       );
       assert.equal(crossBranchLookup.status, 403);
 
       const crossBranchStatus = await fetch(
-        `${hBaseUrl}/api/admin/orders/BRN-ADD1/status`,
+        `${hBaseUrl}/api/admin/orders/${encodeURIComponent(addOrder.orderNumber)}/status`,
         {
           method: 'PATCH',
           headers: {
@@ -1326,21 +1448,21 @@ describe('Express custom backend routes', () => {
       assert.equal(crossBranchStatus.status, 403);
 
       const crossBranchHandoff = await fetch(
-        `${hBaseUrl}/api/admin/driver-dispatch/BRN-ADD1/handoff`,
+        `${hBaseUrl}/api/admin/driver-dispatch/${encodeURIComponent(addOrder.orderNumber)}/handoff`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer token-london-team',
           },
-          body: JSON.stringify({ verificationCode: 'BRN-ADD111' }),
+          body: JSON.stringify({ verificationCode: addOrder.verificationCode }),
         }
       );
       assert.equal(crossBranchHandoff.status, 403);
 
       // Same-branch lookup and dispatch succeed for London Team
       const sameBranchLookup = await fetch(
-        `${hBaseUrl}/api/team/orders/lookup?code=BRN-LDN111`,
+        `${hBaseUrl}/api/team/orders/lookup?code=${encodeURIComponent(ldnOrder.verificationCode)}`,
         { headers: { Authorization: 'Bearer token-london-team' } }
       );
       assert.equal(sameBranchLookup.status, 200);
@@ -1352,7 +1474,7 @@ describe('Express custom backend routes', () => {
       ).json()) as { activeQueue: Array<{ orderNumber: string }> };
       assert.deepEqual(
         londonDispatch.activeQueue.map((o) => o.orderNumber),
-        ['BRN-LDN1']
+        [ldnOrder.orderNumber]
       );
     } finally {
       if (prevDbBackup !== null) {

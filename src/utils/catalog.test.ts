@@ -54,17 +54,17 @@ test('formatCatalogRange formats padded count and category label', () => {
 test('getAdjacentProduct wraps cleanly at start and end of catalog', () => {
   const prevFromFirst = getAdjacentProduct(
     ALL_CLOTHES,
-    ALL_CLOTHES[0].id,
+    ALL_CLOTHES[0]!.id,
     'prev'
   );
-  assert.equal(prevFromFirst?.id, ALL_CLOTHES[ALL_CLOTHES.length - 1].id);
+  assert.equal(prevFromFirst?.id, ALL_CLOTHES[ALL_CLOTHES.length - 1]?.id);
 
   const nextFromFirst = getAdjacentProduct(
     ALL_CLOTHES,
-    ALL_CLOTHES[0].id,
+    ALL_CLOTHES[0]!.id,
     'next'
   );
-  assert.equal(nextFromFirst?.id, ALL_CLOTHES[1].id);
+  assert.equal(nextFromFirst?.id, ALL_CLOTHES[1]?.id);
 });
 
 test('getSizeMeasurements returns garment dimensions per category and size', () => {
@@ -93,10 +93,10 @@ test('calculateDeliveryFee applies $5 starting fee plus $0.50 per km', () => {
 test('updateBagItemQuantity and removeBagItem manage bag quantities cleanly', () => {
   let bag = addItemToBag([], 'signature-hoodie', 'L');
   bag = updateBagItemQuantity(bag, 'signature-hoodie', 'L', 2);
-  assert.equal(bag[0].quantity, 3);
+  assert.equal(bag[0]?.quantity, 3);
 
   bag = updateBagItemQuantity(bag, 'signature-hoodie', 'L', -2);
-  assert.equal(bag[0].quantity, 1);
+  assert.equal(bag[0]?.quantity, 1);
 
   bag = updateBagItemQuantity(bag, 'signature-hoodie', 'L', -1);
   assert.equal(bag.length, 0);
@@ -105,7 +105,7 @@ test('updateBagItemQuantity and removeBagItem manage bag quantities cleanly', ()
   bag = addItemToBag(bag, 'utility-cargo', '32');
   bag = removeBagItem(bag, 'everyday-tee', 'M');
   assert.equal(bag.length, 1);
-  assert.equal(bag[0].productId, 'utility-cargo');
+  assert.equal(bag[0]?.productId, 'utility-cargo');
 });
 
 test('calculateBagTotals and getDetailedBagItems compute goods total and separate driver delivery fee', () => {
@@ -142,7 +142,7 @@ test('calculateBagTotals and getDetailedBagItems compute goods total and separat
 
   const detailed = getDetailedBagItems(bag, ALL_CLOTHES);
   assert.equal(detailed.length, 2);
-  assert.equal(detailed[1].lineTotal, 45);
+  assert.equal(detailed[1]?.lineTotal, 45);
 });
 
 test('validateCheckoutForm rejects empty/invalid inputs and accepts valid details', () => {
@@ -218,8 +218,8 @@ test('queryCatalogProducts filters by category/query and sorts by price accurate
     sort: 'PRICE_ASC',
   });
   assert.equal(hoodieSearch.length, 2);
-  assert.equal(hoodieSearch[0].id, 'signature-hoodie');
-  assert.equal(hoodieSearch[1].id, 'heavyweight-zip-hoodie');
+  assert.equal(hoodieSearch[0]?.id, 'signature-hoodie');
+  assert.equal(hoodieSearch[1]?.id, 'heavyweight-zip-hoodie');
 
   const highToLow = queryCatalogProducts(ALL_CLOTHES, {
     category: 'OUTERWEAR',
@@ -399,7 +399,7 @@ test('queryCatalogProducts supports inStockOnly and exclusiveOnly toggles', () =
   const mixed = [
     ...ALL_CLOTHES,
     {
-      ...ALL_CLOTHES[0],
+      ...ALL_CLOTHES[0]!,
       id: 'vip-archive-coat',
       name: 'VIP ARCHIVE COAT',
       isExclusive: true,
@@ -412,7 +412,7 @@ test('queryCatalogProducts supports inStockOnly and exclusiveOnly toggles', () =
     inStockOnly: false,
   });
   assert.equal(vipOnly.length, 1);
-  assert.equal(vipOnly[0].id, 'vip-archive-coat');
+  assert.equal(vipOnly[0]?.id, 'vip-archive-coat');
 
   const inStockOnly = queryCatalogProducts(mixed, {
     category: 'ALL',

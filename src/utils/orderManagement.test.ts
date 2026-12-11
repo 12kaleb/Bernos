@@ -75,8 +75,8 @@ test('getNextOrderStatusAction returns fulfillment-specific progression stages',
 test('getOrderWorkflowSteps aligns pickup vs courier handoff labels', () => {
   const pickup = getOrderWorkflowSteps('PICKUP');
   const delivery = getOrderWorkflowSteps('DELIVERY');
-  assert.equal(pickup[2].status, 'READY_FOR_PICKUP');
-  assert.equal(delivery[2].status, 'OUT_FOR_DELIVERY');
+  assert.equal(pickup[2]?.status, 'READY_FOR_PICKUP');
+  assert.equal(delivery[2]?.status, 'OUT_FOR_DELIVERY');
 });
 
 test('summarizeOrderPipelineCounts and filterAdminOrders compute live counts and multi-field filtering', () => {

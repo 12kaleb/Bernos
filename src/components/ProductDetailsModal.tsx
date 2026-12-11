@@ -25,10 +25,13 @@ import {
   type ProductStatsRecord,
 } from '../utils/adminOperations';
 import {
+  formatUsdPriceString,
   getAdjacentProduct,
   getSizeMeasurements,
   type BagEntry,
+  type DisplayCurrency,
 } from '../utils/catalog';
+import { ResponsiveImage } from './ResponsiveImage';
 import {
   resolveVisibleOriginRect,
   toFlyRect,
@@ -83,6 +86,8 @@ interface ProductDetailsModalProps {
   onOpenAuth?: () => void;
   onToggleLike?: (productId: string) => void;
   disableEscape?: boolean;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }
 
 export function ProductDetailsModal({
@@ -106,6 +111,8 @@ export function ProductDetailsModal({
   onOpenAuth,
   onToggleLike,
   disableEscape = false,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: ProductDetailsModalProps) {
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
@@ -137,7 +144,7 @@ export function ProductDetailsModal({
       setReviews([]);
       return;
     }
-    setSelectedSize(product.sizes[1] ?? product.sizes[0]);
+    setSelectedSize(product.sizes[1] ?? product.sizes[0] ?? 'M');
     setActivePhotoIndex(0);
     setJustAdded(false);
     setImageError(false);
@@ -191,7 +198,7 @@ export function ProductDetailsModal({
 
   if (!product) return null;
 
-  const activeSize = selectedSize || product.sizes[0];
+  const activeSize = selectedSize || product.sizes[0] || 'M';
   const measurements = getSizeMeasurements(product.category, activeSize);
   const sizeStockMap = getEffectiveSizeStockMap(product, statsMap);
   const totalProductStock =
@@ -405,10 +412,11 @@ export function ProductDetailsModal({
                 className="relative bg-[#D8D7D2] aspect-[427/460] w-full overflow-hidden"
               >
                 {!imageError ? (
-                  <img
+                  <ResponsiveImage
                     src={activePhotoSrc}
                     alt={`${product.alt}${galleryPhotos.length > 1 ? ` — view ${activePhotoIndex + 1} of ${galleryPhotos.length}` : ''}`}
-                    referrerPolicy="no-referrer"
+                    eager
+                    sizes="(max-width: 1023px) 94vw, 56vw"
                     onError={() => setImageError(true)}
                     className="w-full h-full object-cover object-center"
                   />
@@ -453,10 +461,10 @@ export function ProductDetailsModal({
                             : 'border-transparent hover:border-[#101010]/50 opacity-75 hover:opacity-100'
                         }`}
                       >
-                        <img
+                        <ResponsiveImage
                           src={src}
                           alt={`${product.name} thumbnail ${idx + 1}`}
-                          referrerPolicy="no-referrer"
+                          sizes="96px"
                           className="w-full h-full object-cover object-center"
                         />
                       </button>
@@ -524,7 +532,7 @@ export function ProductDetailsModal({
                     {product.name}
                   </h2>
                   <span className="font-body text-[22px] leading-[1.2] tracking-[0.03em] text-[#101010] tabular-nums shrink-0">
-                    {product.price}
+                    {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
                   </span>
                 </div>
 
@@ -657,7 +665,7 @@ export function ProductDetailsModal({
                       ? `MAX AVAILABLE IN BAG (${effectiveStock})`
                       : justAdded
                         ? `ADDED SIZE ${activeSize} TO BAG`
-                        : `ADD TO BAG — ${product.price}`}
+                        : `ADD TO BAG — ${formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}`}
               </button>
 
               <dl className="border-t border-[#101010]/15 pt-5 grid grid-cols-1 gap-3 text-[13px] leading-[1.4]">

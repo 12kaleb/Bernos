@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   RecaptchaVerifier,
   createUserWithEmailAndPassword,
@@ -26,10 +26,13 @@ import {
   RefreshCw,
   ShieldCheck,
   Star,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import { ALL_CLOTHES, type ProductItem } from '../data/collection';
+import type { DisplayCurrency } from '../../shared/types';
+import { DEFAULT_USD_TO_ETB_RATE } from '../../shared/money';
 import { auth, googleProvider } from '../firebase';
 import {
   formatOrderStatusLabel,
@@ -45,6 +48,7 @@ import {
   validateEmailPasswordInputs,
   validatePhoneE164,
 } from '../utils/authVerification';
+import { deleteAccountOnBackend } from '../utils/backendApi';
 import {
   formatCurrency,
   formatPaymentMethodLabel,
@@ -56,6 +60,7 @@ import {
   type ExclusiveWaitlistEntry,
   type TopCustomerEvaluation,
 } from '../utils/exclusiveWaitlist';
+import { deleteAllUserFirestoreData } from '../utils/firebaseTeamStats';
 import {
   buildGoogleMapsPinUrl,
   formatCoordinatesShort,
@@ -65,9 +70,14 @@ import { formatShortTimestamp } from '../utils/reviews';
 import { filterOrderHistory } from '../utils/orderAnalytics';
 import { formatOrderCredentialsText } from '../utils/orderCodes';
 import { OrderHistorySearchBar } from './OrderHistorySearchBar';
-import { PurchaseTrendsSection } from './PurchaseTrendsSection';
 import { PasswordRulesChecklist } from './PasswordRulesChecklist';
 import { evaluatePasswordPolicy } from '../utils/passwordPolicy';
+
+const LazyPurchaseTrendsSection = lazy(() =>
+  import('./PurchaseTrendsSection').then((mod) => ({
+    default: mod.PurchaseTrendsSection,
+  }))
+);
 
 export type AccountModalTab = 'OVERVIEW' | 'ORDERS';
 type AuthMethodTab = 'GOOGLE' | 'EMAIL' | 'PHONE';
@@ -78,11 +88,15 @@ interface AccountAuthModalProps {
   user: User | null;
   isAdmin?: boolean;
   isAdminManager?: boolean;
+  isRootAdmin?: boolean;
+  branchLabel?: string;
   orders?: OrderRecordSummary[];
   products?: ProductItem[];
   initialTab?: AccountModalTab;
   topCustomerEval?: TopCustomerEvaluation;
   waitlistEntry?: ExclusiveWaitlistEntry | null;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
   onGoToWaitlist?: () => void;
   onOpenAdmin?: () => void;
   onRefreshUser?: () => Promise<void>;
@@ -90,6 +104,7 @@ interface AccountAuthModalProps {
   onSelectProductForReview?: (product: ProductItem) => void;
   onExploreClothes?: () => void;
   onTrackOrder?: (orderNumber: string, verificationCode: string) => void;
+  onAccountDeleted?: () => void;
   disableEscape?: boolean;
 }
 
@@ -164,11 +179,15 @@ export function AccountAuthModal({
   user,
   isAdmin = false,
   isAdminManager = false,
+  isRootAdmin = false,
+  branchLabel,
   orders = [],
   products = ALL_CLOTHES,
   initialTab = 'OVERVIEW',
   topCustomerEval,
   waitlistEntry = null,
+  displayCurrency = 'USD',
+  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onGoToWaitlist,
   onOpenAdmin,
   onRefreshUser,
@@ -176,6 +195,7 @@ export function AccountAuthModal({
   onSelectProductForReview,
   onExploreClothes,
   onTrackOrder,
+  onAccountDeleted,
   disableEscape = false,
 }: AccountAuthModalProps) {
   const [submitting, setSubmitting] = useState(false);
@@ -197,6 +217,9 @@ export function AccountAuthModal({
   const [orderActionError, setOrderActionError] = useState<string | null>(null);
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [orderDateFilter, setOrderDateFilter] = useState('');
+  const [showDeletePanel, setShowDeletePanel] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const passwordPolicyEvaluation = useMemo(
@@ -252,6 +275,9 @@ export function AccountAuthModal({
       setOtpInput('');
       setOrderSearchQuery('');
       setOrderDateFilter('');
+      setShowDeletePanel(false);
+      setDeleteConfirmText('');
+      setDeletingAccount(false);
       return;
     }
 
@@ -287,6 +313,40 @@ export function AccountAuthModal({
       setErrorMessage(getFriendlyAuthError(error));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!user || deletingAccount || deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      return;
+    }
+    setDeletingAccount(true);
+    setErrorMessage(null);
+    setNoticeMessage(null);
+    try {
+      await deleteAccountOnBackend();
+      await deleteAllUserFirestoreData(user.uid);
+      await user.delete();
+      onAccountDeleted?.();
+      onClose();
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/requires-recent-login') {
+        setErrorMessage(
+          'Your order PII and profile records were erased. For security, sign out and sign back in once to complete deleting your Firebase login credential.'
+        );
+      } else {
+        setErrorMessage(
+          error instanceof Error
+            ? error.message
+            : 'Could not erase your account data right now. Please try again.'
+        );
+      }
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -673,17 +733,27 @@ export function AccountAuthModal({
                   </button>
                 </div>
 
-                <PurchaseTrendsSection
-                  orders={orders}
-                  onExploreClothes={
-                    onExploreClothes
-                      ? () => {
-                          onClose();
-                          onExploreClothes();
-                        }
-                      : undefined
+                <Suspense
+                  fallback={
+                    <div className="bg-[#F8F7F3] border border-[#101010]/20 p-4 font-body text-[11px] text-[#101010]/65">
+                      LOADING PURCHASE ANALYTICS...
+                    </div>
                   }
-                />
+                >
+                  <LazyPurchaseTrendsSection
+                    orders={orders}
+                    displayCurrency={displayCurrency}
+                    usdToEtbRate={usdToEtbRate}
+                    onExploreClothes={
+                      onExploreClothes
+                        ? () => {
+                            onClose();
+                            onExploreClothes();
+                          }
+                        : undefined
+                    }
+                  />
+                </Suspense>
 
                 {topCustomerEval && (
                   <div className="bg-[#E8E7E0] border border-[#101010]/20 p-4 flex flex-col gap-3">
@@ -778,14 +848,18 @@ export function AccountAuthModal({
                   <div className="bg-[#101010] text-[#F1F0EA] p-4 flex items-center justify-between gap-3">
                     <div>
                       <p className="font-body text-[11px] tracking-[0.04em] text-[#C1FF00]">
-                        {isAdminManager
-                          ? 'BERNOS ADMIN STUDIO ACCESS'
-                          : 'BERNOS TEAM OPERATIONS ACCESS'}
+                        {isRootAdmin && isAdminManager
+                          ? 'BERNOS ROOT ADMIN STUDIO · ALL BRANCHES'
+                          : isAdminManager
+                            ? `BERNOS BRANCH ADMIN STUDIO${branchLabel ? ` · ${branchLabel}` : ''}`
+                            : `BERNOS TEAM PORTAL${branchLabel ? ` · ${branchLabel}` : ''}`}
                       </p>
                       <p className="mt-0.5 font-body text-[12px] text-[#F1F0EA]/80">
-                        {isAdminManager
-                          ? 'Manage catalog garments, pricing, revenue analytics, VIP waitlist & team roster.'
-                          : 'Verify customer QR passes, manage active order handoffs & adjust SKU stock.'}
+                        {isRootAdmin && isAdminManager
+                          ? 'Global root authority over shop locations, branch admins, catalog, revenue & all-branch dispatch.'
+                          : isAdminManager
+                            ? 'Manage your branch team, orders, dispatch, catalog garments, pricing & VIP waitlist.'
+                            : 'Verify customer QR passes, manage branch active order handoffs & adjust SKU stock.'}
                       </p>
                     </div>
                     <button
@@ -796,7 +870,11 @@ export function AccountAuthModal({
                       }}
                       className="bg-[#C1FF00] hover:bg-[#d2ff47] text-[#101010] px-3.5 py-2 font-body text-[11px] tracking-[0.03em] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      {isAdminManager ? 'ADMIN STUDIO' : 'TEAM PORTAL'}
+                      {isRootAdmin && isAdminManager
+                        ? 'ROOT ADMIN'
+                        : isAdminManager
+                          ? 'BRANCH ADMIN'
+                          : 'TEAM PORTAL'}
                     </button>
                   </div>
                 )}
@@ -812,13 +890,68 @@ export function AccountAuthModal({
 
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || deletingAccount}
                   onClick={handleSignOut}
                   className="w-full inline-flex items-center justify-center gap-2 border border-[#101010] hover:bg-[#101010] hover:text-[#F1F0EA] py-3 font-body text-[12px] tracking-[0.03em] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <LogOut className="w-4 h-4" aria-hidden="true" />
                   <span>{submitting ? 'SIGNING OUT...' : 'SIGN OUT'}</span>
                 </button>
+
+                <div className="border border-[#991b1b]/35 bg-[#fee2e2]/35 p-4 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <p className="font-body text-[10.5px] font-semibold tracking-[0.04em] text-[#991b1b]">
+                        PRIVACY &amp; DATA ERASURE
+                      </p>
+                      <p className="font-body text-[11.5px] text-[#101010]/80">
+                        Erase your profile, saved fits, waitlist entry, and anonymize past order PII.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowDeletePanel((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 border border-[#991b1b] text-[#991b1b] hover:bg-[#991b1b] hover:text-white px-3 py-1.5 font-body text-[10.5px] tracking-[0.03em] transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{showDeletePanel ? 'CANCEL' : 'DELETE ACCOUNT'}</span>
+                    </button>
+                  </div>
+
+                  {showDeletePanel && (
+                    <div className="border-t border-[#991b1b]/20 pt-3 flex flex-col gap-2.5">
+                      <label
+                        htmlFor="delete-account-confirm"
+                        className="font-body text-[11px] font-semibold text-[#101010]"
+                      >
+                        Type <span className="font-mono text-[#991b1b]">DELETE</span> to permanently erase your account and personal records:
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          id="delete-account-confirm"
+                          type="text"
+                          value={deleteConfirmText}
+                          onChange={(e) => setDeleteConfirmText(e.target.value)}
+                          placeholder="Type DELETE"
+                          className="flex-1 bg-white border border-[#991b1b]/45 focus:border-[#991b1b] px-3 py-2 font-body text-[12px] text-[#101010] outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            deletingAccount ||
+                            deleteConfirmText.trim().toUpperCase() !== 'DELETE'
+                          }
+                          onClick={() => void handleDeleteAccount()}
+                          className="bg-[#991b1b] hover:bg-[#7f1d1d] disabled:opacity-45 text-white px-4 py-2 font-body text-[11px] tracking-[0.04em] cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                        >
+                          {deletingAccount
+                            ? 'ERASING DATA...'
+                            : 'PERMANENTLY DELETE'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </>
             ) : (
               <div className="flex flex-col gap-4">
@@ -913,13 +1046,13 @@ export function AccountAuthModal({
                                   : 'GOODS TOTAL (TO BERNOS)'}
                             </p>
                             <p className="font-display font-black text-[17px] tracking-[-0.02em] text-[#101010] tabular-nums">
-                              {formatCurrency(order.total)}
+                              {formatCurrency(order.total, displayCurrency, usdToEtbRate)}
                             </p>
                             {order.fulfillmentType === 'DELIVERY' &&
                               typeof order.driverDeliveryFee === 'number' &&
                               order.driverDeliveryFee > 0 && (
                                 <p className="font-body text-[10px] tracking-[0.03em] text-[#101010]/70 tabular-nums">
-                                  + {formatCurrency(order.driverDeliveryFee)} TO DRIVER ({order.deliveryDistanceKm ?? 0} KM)
+                                  + {formatCurrency(order.driverDeliveryFee, displayCurrency, usdToEtbRate)} TO DRIVER ({order.deliveryDistanceKm ?? 0} KM)
                                 </p>
                               )}
                           </div>
@@ -932,7 +1065,7 @@ export function AccountAuthModal({
                                 ? `STUDIO PICK UP · ${formatPaymentMethodLabel(order.paymentMethod, order.paymentStatus)}`
                                 : typeof order.driverDeliveryFee === 'number' &&
                                     order.driverDeliveryFee > 0
-                                  ? `DELIVERY (${order.deliveryDistanceKm ?? 0} KM) · ${formatCurrency(order.driverDeliveryFee)} TO DRIVER`
+                                  ? `DELIVERY (${order.deliveryDistanceKm ?? 0} KM) · ${formatCurrency(order.driverDeliveryFee, displayCurrency, usdToEtbRate)} TO DRIVER`
                                   : 'DELIVERY · DRIVER FEE PAID BY CUSTOMER'}
                             </span>
                             {order.paymentMethod === 'PAYPAL_BRAINTREE' && (
@@ -1146,7 +1279,7 @@ export function AccountAuthModal({
                                   <p className="font-body text-[11px] text-[#101010]/60 tabular-nums">
                                     {item.sku} · SIZE {item.size} · QTY{' '}
                                     {item.quantity} ·{' '}
-                                    {formatCurrency(item.lineTotal)}
+                                    {formatCurrency(item.lineTotal, displayCurrency, usdToEtbRate)}
                                   </p>
                                 </div>
 

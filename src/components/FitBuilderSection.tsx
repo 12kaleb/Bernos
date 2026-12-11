@@ -19,6 +19,7 @@ import {
   calculateFitBundleQuote,
   formatCurrency,
   type BagEntry,
+  type DisplayCurrency,
   type FitSelectionMap,
 } from '../utils/catalog';
 import { findMatchingPresetId } from '../utils/fitPreview';
@@ -45,6 +46,8 @@ interface FitBuilderSectionProps {
   statsMap?: Record<string, ProductStatsRecord>;
   bag?: BagEntry[];
   hasExclusiveAccess?: boolean;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }
 
 export function FitBuilderSection({
@@ -59,6 +62,8 @@ export function FitBuilderSection({
   statsMap = {},
   bag = [],
   hasExclusiveAccess = true,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: FitBuilderSectionProps) {
   const [isSizeGuideOpen, setIsSizeGuideOpen] = useState(false);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -290,16 +295,16 @@ export function FitBuilderSection({
               </p>
               <div className="mt-1 flex items-baseline gap-2.5">
                 <span className="font-display font-black text-[26px] leading-none tracking-[-0.03em] tabular-nums">
-                  {formatCurrency(quote.finalPrice)}
+                  {formatCurrency(quote.finalPrice, displayCurrency, usdToEtbRate)}
                 </span>
                 {quote.discountAmount > 0 && (
                   <span className="font-body text-[13px] text-[#F1F0EA]/55 line-through tabular-nums">
-                    {formatCurrency(quote.originalSubtotal)}
+                    {formatCurrency(quote.originalSubtotal, displayCurrency, usdToEtbRate)}
                   </span>
                 )}
                 {quote.discountAmount > 0 && (
                   <span className="font-body text-[12px] text-[#C1FF00] tabular-nums">
-                    SAVE {formatCurrency(quote.discountAmount)}
+                    SAVE {formatCurrency(quote.discountAmount, displayCurrency, usdToEtbRate)}
                   </span>
                 )}
               </div>

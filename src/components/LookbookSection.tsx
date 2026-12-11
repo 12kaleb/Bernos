@@ -7,6 +7,11 @@ import {
   type LookbookEntry,
   type ProductItem,
 } from '../data/collection';
+import {
+  formatUsdPriceString,
+  type DisplayCurrency,
+} from '../utils/catalog';
+import { ResponsiveImage } from './ResponsiveImage';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -15,6 +20,8 @@ interface LookbookSectionProps {
   looks?: LookbookEntry[];
   onSelectProduct: (product: ProductItem) => void;
   onExploreClothes: () => void;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }
 
 function LookbookCard({
@@ -22,11 +29,15 @@ function LookbookCard({
   index,
   products,
   onSelectProduct,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: {
   look: LookbookEntry;
   index: number;
   products: ProductItem[];
   onSelectProduct: (product: ProductItem) => void;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }) {
   const [imageError, setImageError] = useState(false);
 
@@ -44,17 +55,21 @@ function LookbookCard({
     >
       <div className="w-full aspect-[4/3] bg-[#D8D7D2] overflow-hidden">
         {!imageError ? (
-          <motion.img
-            src={look.image}
-            alt={look.alt}
-            referrerPolicy="no-referrer"
-            onError={() => setImageError(true)}
+          <motion.div
             initial={{ scale: 1.05 }}
             whileInView={{ scale: 1 }}
             viewport={{ once: false, amount: 0.15 }}
             transition={{ duration: 0.85, ease: EASE }}
-            className="w-full h-full object-cover object-center"
-          />
+            className="w-full h-full"
+          >
+            <ResponsiveImage
+              src={look.image}
+              alt={look.alt}
+              sizes="(max-width: 767px) 94vw, 48vw"
+              onError={() => setImageError(true)}
+              className="w-full h-full object-cover object-center"
+            />
+          </motion.div>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center bg-[#CECDC6] p-6 text-center">
             <span className="font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]">
@@ -90,7 +105,9 @@ function LookbookCard({
               className="inline-flex items-center gap-1.5 border border-[#101010]/25 bg-transparent hover:bg-[#101010] hover:border-[#101010] hover:text-[#C1FF00] text-[#101010] px-3 py-2 font-body text-[12px] tracking-[0.03em] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#101010]"
             >
               <span>{product.name}</span>
-              <span className="opacity-70 tabular-nums">{product.price}</span>
+              <span className="opacity-70 tabular-nums">
+                {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+              </span>
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           ))}
@@ -105,6 +122,8 @@ export function LookbookSection({
   looks = LOOKBOOK_SECTION.looks,
   onSelectProduct,
   onExploreClothes,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: LookbookSectionProps) {
   return (
     <section
@@ -144,6 +163,8 @@ export function LookbookSection({
               index={index}
               products={products}
               onSelectProduct={onSelectProduct}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={usdToEtbRate}
             />
           ))}
         </div>

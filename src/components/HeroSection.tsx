@@ -2,6 +2,7 @@ import { useState, type MouseEvent } from 'react';
 import { motion } from 'motion/react';
 import { HERO_CONTENT } from '../data/collection';
 import { scrollToSection } from '../utils/navigation';
+import { ResponsiveImage } from './ResponsiveImage';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -19,16 +20,21 @@ export function HeroSection() {
       className="relative w-full h-[540px] sm:h-[620px] bg-[#101010] overflow-hidden flex flex-col justify-end px-5 sm:px-8 py-8 sm:py-10"
     >
       {!imageError ? (
-        <motion.img
-          src={HERO_CONTENT.image}
-          alt={HERO_CONTENT.imageAlt}
-          referrerPolicy="no-referrer"
-          onError={() => setImageError(true)}
+        <motion.div
           initial={{ scale: 1.04, opacity: 0.85 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ duration: 0.9, ease: EASE }}
-          className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
-        />
+          className="absolute inset-0 w-full h-full pointer-events-none select-none"
+        >
+          <ResponsiveImage
+            src={HERO_CONTENT.image}
+            alt={HERO_CONTENT.imageAlt}
+            eager
+            sizes="100vw"
+            onError={() => setImageError(true)}
+            className="w-full h-full object-cover object-center"
+          />
+        </motion.div>
       ) : (
         <div
           aria-hidden="true"

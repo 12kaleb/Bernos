@@ -1,74 +1,20 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import type {
+  OrderLineItem,
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
+  ProductStockEntry,
+  SharedOrderRecord,
+} from '../shared/types.ts';
 
-export type ServerOrderStatus =
-  | 'CONFIRMED'
-  | 'PROCESSING'
-  | 'READY_FOR_PICKUP'
-  | 'OUT_FOR_DELIVERY'
-  | 'SHIPPED'
-  | 'COMPLETED'
-  | 'CANCELLED';
-
-export interface ServerOrderLineItem {
-  productId: string;
-  name: string;
-  sku: string;
-  size: string;
-  quantity: number;
-  lineTotal: number;
-}
-
-export type ServerPaymentMethod =
-  | 'PAY_AT_PICKUP'
-  | 'PAY_CARRIER_AT_ARRIVAL'
-  | 'PAYPAL_BRAINTREE';
-
-export type ServerPaymentStatus =
-  | 'UNPAID_ON_ARRIVAL'
-  | 'PENDING_BRAINTREE'
-  | 'PAID'
-  | 'CANCELLED';
-
-export interface ServerOrderRecord {
-  id: string;
-  orderNumber: string;
-  buyerUid: string;
-  buyerAuthProvider: string;
-  customerName: string;
-  email: string;
-  customerPhone?: string;
-  shippingAddress: string;
-  deliveryNote?: string;
-  fulfillmentType: 'PICKUP' | 'DELIVERY';
-  paymentMethod: ServerPaymentMethod;
-  paymentStatus: ServerPaymentStatus;
-  braintreeTransactionId?: string;
-  braintreePaymentInstrument?: string;
-  paidAtMs?: number;
-  branchId?: string;
-  branchName?: string;
-  verificationCode: string;
-  itemCount: number;
-  subtotal: number;
-  bundleDiscount: number;
-  shipping: number;
-  deliveryDistanceKm: number;
-  driverDeliveryFee: number;
-  deliveryCoordinates?: { lng: number; lat: number };
-  total: number;
-  items: ServerOrderLineItem[];
-  status: ServerOrderStatus;
-  createdAtMs: number;
-  updatedAtMs: number;
-  cancelledAtMs?: number;
-  cancelledBy?: string;
-  cancelReason?: string;
-  handoffSettledAtMs?: number;
-  handoffSettledBy?: string;
-  isGuestOrder: boolean;
-}
+export type ServerOrderStatus = OrderStatus;
+export type ServerOrderLineItem = OrderLineItem;
+export type ServerPaymentMethod = PaymentMethod;
+export type ServerPaymentStatus = PaymentStatus;
+export type ServerOrderRecord = SharedOrderRecord;
 
 export interface ServerLookbookFrame {
   id: string;
@@ -84,28 +30,41 @@ export interface ServerLookbookFrame {
   updatedAtMs: number;
 }
 
+export type ServerAuditAction =
+  | 'ORDER_CREATED'
+  | 'ORDER_STATUS_UPDATED'
+  | 'ORDER_CANCELLED_RESTOCKED'
+  | 'DRIVER_HANDOFF_SETTLED'
+  | 'BRAINTREE_CLIENT_TOKEN_ISSUED'
+  | 'BRAINTREE_PAYMENT_SUCCEEDED'
+  | 'BRAINTREE_WEBHOOK_SETTLED'
+  | 'BRAINTREE_WEBHOOK_DISPUTED'
+  | 'BRAINTREE_TRANSACTION_VOIDED'
+  | 'BRAINTREE_TRANSACTION_REFUNDED'
+  | 'CHAPA_PAYMENT_INITIALIZED'
+  | 'CHAPA_PAYMENT_SUCCEEDED'
+  | 'CHAPA_WEBHOOK_VERIFIED'
+  | 'STOCK_UPDATED'
+  | 'ORDERS_CSV_EXPORTED'
+  | 'ACCOUNT_DELETED'
+  | 'RECONCILIATION_RUN'
+  | 'LOOKBOOK_SAVED'
+  | 'LOOKBOOK_DELETED'
+  | 'MEDIA_UPLOADED'
+  | 'SHOP_LOCATION_SELECTED'
+  | 'SHOP_LOCATION_SAVED'
+  | 'SHOP_LOCATION_DELETED'
+  | 'SHOP_LOCATION_RESTORED'
+  | 'TEAM_MEMBER_ADDED'
+  | 'TEAM_MEMBER_UPDATED'
+  | 'TEAM_MEMBER_REMOVED'
+  | 'TEAM_INVITE_CREATED'
+  | 'TEAM_INVITE_ACCEPTED'
+  | 'TEAM_INVITE_REVOKED';
+
 export interface ServerAuditEntry {
   id: string;
-  action:
-    | 'ORDER_CREATED'
-    | 'ORDER_STATUS_UPDATED'
-    | 'ORDER_CANCELLED_RESTOCKED'
-    | 'DRIVER_HANDOFF_SETTLED'
-    | 'BRAINTREE_CLIENT_TOKEN_ISSUED'
-    | 'BRAINTREE_PAYMENT_SUCCEEDED'
-    | 'BRAINTREE_WEBHOOK_SETTLED'
-    | 'BRAINTREE_WEBHOOK_DISPUTED'
-    | 'BRAINTREE_TRANSACTION_VOIDED'
-    | 'LOOKBOOK_SAVED'
-    | 'LOOKBOOK_DELETED'
-    | 'MEDIA_UPLOADED'
-    | 'SHOP_LOCATION_SELECTED'
-    | 'SHOP_LOCATION_SAVED'
-    | 'SHOP_LOCATION_DELETED'
-    | 'SHOP_LOCATION_RESTORED'
-    | 'TEAM_INVITE_CREATED'
-    | 'TEAM_INVITE_ACCEPTED'
-    | 'TEAM_INVITE_REVOKED';
+  action: ServerAuditAction;
   actorUid: string;
   actorLabel: string;
   targetId: string;
@@ -140,10 +99,12 @@ export interface ServerShopLocation {
 
 export interface ServerTeamAccessEntry {
   email: string;
+  name?: string;
   role: 'ADMIN' | 'TEAM';
   status: 'ACTIVE' | 'PAUSED';
   branchId?: string;
   branchName?: string;
+  updatedAtMs?: number;
 }
 
 export interface ServerTeamInviteRecord {
@@ -165,6 +126,15 @@ export interface ServerTeamInviteRecord {
   emailDeliveryNote?: string;
 }
 
+export interface IdempotencyRecord {
+  key: string;
+  route: string;
+  orderId: string;
+  createdAtMs: number;
+  status: 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
+  errorMessage?: string;
+}
+
 export interface BackendDatabaseState {
   orders: ServerOrderRecord[];
   lookbook: ServerLookbookFrame[];
@@ -175,13 +145,16 @@ export interface BackendDatabaseState {
   shops: ServerShopLocation[];
   deletedDefaultShopIds: string[];
   activeShopId: string;
+  productStock: Record<string, ProductStockEntry>;
+  idempotencyRecords: IdempotencyRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const DB_FILE = path.resolve(DATA_DIR, 'bernos-backend.json');
+const AUDIT_ARCHIVE_FILE = path.resolve(DATA_DIR, 'bernos-audit-log.ndjson');
 
-const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
+const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, 'png' | 'jpg' | 'webp' | 'gif'> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -191,6 +164,7 @@ const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const ALLOWED_STATUSES: ServerOrderStatus[] = [
+  'AWAITING_STAFF_CONFIRMATION',
   'CONFIRMED',
   'PROCESSING',
   'READY_FOR_PICKUP',
@@ -218,10 +192,77 @@ function createEmptyState(): BackendDatabaseState {
     shops: [],
     deletedDefaultShopIds: [],
     activeShopId: DEFAULT_BACKEND_SHOP_ID,
+    productStock: {},
+    idempotencyRecords: [],
   };
 }
 
 let cachedState: BackendDatabaseState | null = null;
+
+function normalizeLoadedOrder(raw: Record<string, unknown>): ServerOrderRecord {
+  const rec = raw as unknown as Partial<ServerOrderRecord>;
+  const subtotalCents =
+    typeof rec.subtotalCents === 'number'
+      ? Math.round(rec.subtotalCents)
+      : Math.round((typeof rec.subtotal === 'number' ? rec.subtotal : 0) * 100);
+  const bundleDiscountCents =
+    typeof rec.bundleDiscountCents === 'number'
+      ? Math.round(rec.bundleDiscountCents)
+      : Math.round((typeof rec.bundleDiscount === 'number' ? rec.bundleDiscount : 0) * 100);
+  const shippingCents =
+    typeof rec.shippingCents === 'number'
+      ? Math.round(rec.shippingCents)
+      : Math.round((typeof rec.shipping === 'number' ? rec.shipping : 0) * 100);
+  const driverDeliveryFeeCents =
+    typeof rec.driverDeliveryFeeCents === 'number'
+      ? Math.round(rec.driverDeliveryFeeCents)
+      : Math.round((typeof rec.driverDeliveryFee === 'number' ? rec.driverDeliveryFee : 0) * 100);
+  const totalCents =
+    typeof rec.totalCents === 'number'
+      ? Math.round(rec.totalCents)
+      : Math.round((typeof rec.total === 'number' ? rec.total : 0) * 100);
+
+  const items: ServerOrderLineItem[] = Array.isArray(rec.items)
+    ? rec.items.map((item) => {
+        const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
+        const lineTotalCents =
+          typeof item.lineTotalCents === 'number'
+            ? Math.round(item.lineTotalCents)
+            : Math.round((typeof item.lineTotal === 'number' ? item.lineTotal : 0) * 100);
+        const unitPriceCents =
+          typeof item.unitPriceCents === 'number'
+            ? Math.round(item.unitPriceCents)
+            : Math.round(lineTotalCents / qty);
+        return {
+          productId: item.productId,
+          name: item.name,
+          sku: item.sku,
+          size: item.size,
+          quantity: qty,
+          unitPriceCents,
+          lineTotalCents,
+          lineTotal: Math.round(lineTotalCents) / 100,
+        };
+      })
+    : [];
+
+  return {
+    ...(rec as ServerOrderRecord),
+    branchId: rec.branchId || DEFAULT_BACKEND_SHOP_ID,
+    currency: rec.currency === 'ETB' ? 'ETB' : 'USD',
+    subtotalCents,
+    bundleDiscountCents,
+    shippingCents,
+    driverDeliveryFeeCents,
+    totalCents,
+    subtotal: Math.round(subtotalCents) / 100,
+    bundleDiscount: Math.round(bundleDiscountCents) / 100,
+    shipping: Math.round(shippingCents) / 100,
+    driverDeliveryFee: Math.round(driverDeliveryFeeCents) / 100,
+    total: Math.round(totalCents) / 100,
+    items,
+  };
+}
 
 export function loadBackendState(): BackendDatabaseState {
   if (cachedState) return cachedState;
@@ -234,7 +275,9 @@ export function loadBackendState(): BackendDatabaseState {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<BackendDatabaseState>;
     cachedState = {
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+      orders: Array.isArray(parsed.orders)
+        ? parsed.orders.map((o) => normalizeLoadedOrder(o as unknown as Record<string, unknown>))
+        : [],
       lookbook: Array.isArray(parsed.lookbook) ? parsed.lookbook : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       teamAccess: Array.isArray(parsed.teamAccess) ? parsed.teamAccess : [],
@@ -250,6 +293,15 @@ export function loadBackendState(): BackendDatabaseState {
         typeof parsed.activeShopId === 'string' && parsed.activeShopId.trim()
           ? parsed.activeShopId.trim()
           : DEFAULT_BACKEND_SHOP_ID,
+      productStock:
+        parsed.productStock &&
+        typeof parsed.productStock === 'object' &&
+        !Array.isArray(parsed.productStock)
+          ? parsed.productStock
+          : {},
+      idempotencyRecords: Array.isArray(parsed.idempotencyRecords)
+        ? parsed.idempotencyRecords
+        : [],
     };
     return cachedState;
   } catch {
@@ -283,8 +335,14 @@ export function appendAuditLog(
     ...entry,
   };
   state.auditLogs.unshift(fullEntry);
-  if (state.auditLogs.length > 300) {
-    state.auditLogs.length = 300;
+  if (state.auditLogs.length > 5000) {
+    state.auditLogs.length = 5000;
+  }
+  try {
+    ensureDirectories();
+    fs.appendFileSync(AUDIT_ARCHIVE_FILE, `${JSON.stringify(fullEntry)}\n`, 'utf8');
+  } catch {
+    // Non-fatal in read-only test contexts
   }
   return fullEntry;
 }
@@ -293,10 +351,52 @@ export function isValidOrderStatusValue(val: unknown): val is ServerOrderStatus 
   return typeof val === 'string' && ALLOWED_STATUSES.includes(val as ServerOrderStatus);
 }
 
+export function detectImageMagicBytes(
+  buffer: Buffer
+): 'png' | 'jpg' | 'webp' | 'gif' | null {
+  if (buffer.length < 12) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'png';
+  }
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'jpg';
+  }
+
+  // WEBP: RIFF .... WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+
+  // GIF: GIF87a or GIF89a
+  const gifHeader = buffer.subarray(0, 6).toString('ascii');
+  if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+    return 'gif';
+  }
+
+  return null;
+}
+
 export function saveUploadedImageFromDataUrl(dataUrl: string): {
   filename: string;
   url: string;
   bytes: number;
+  mimeType: string;
 } {
   ensureDirectories();
   const trimmed = dataUrl.trim();
@@ -306,27 +406,41 @@ export function saveUploadedImageFromDataUrl(dataUrl: string): {
   if (!match) {
     throw new Error('INVALID_IMAGE_FORMAT');
   }
-  const mime = match[1].toLowerCase();
-  const ext = ALLOWED_IMAGE_MIME_TO_EXT[mime];
-  if (!ext) {
+  const declaredMime = (match[1] ?? '').toLowerCase();
+  const declaredExt = ALLOWED_IMAGE_MIME_TO_EXT[declaredMime];
+  if (!declaredExt) {
     throw new Error('UNSUPPORTED_IMAGE_TYPE');
   }
 
-  const buffer = Buffer.from(match[2], 'base64');
+  const buffer = Buffer.from(match[2] ?? '', 'base64');
   if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
     throw new Error('IMAGE_SIZE_OUT_OF_BOUNDS');
   }
 
-  const filename = `bernos-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${ext}`;
+  const actualExt = detectImageMagicBytes(buffer);
+  if (!actualExt || actualExt !== declaredExt) {
+    throw new Error('MAGIC_BYTES_MISMATCH');
+  }
+
+  const filename = `bernos-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${actualExt}`;
   const destination = path.resolve(UPLOADS_DIR, filename);
   if (!destination.startsWith(UPLOADS_DIR + path.sep)) {
     throw new Error('INVALID_PATH');
   }
   fs.writeFileSync(destination, buffer);
+
+  const mimeMap: Record<'png' | 'jpg' | 'webp' | 'gif', string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+  };
+
   return {
     filename,
     url: `/api/uploads/${filename}`,
     bytes: buffer.length,
+    mimeType: mimeMap[actualExt],
   };
 }
 
@@ -352,15 +466,14 @@ export function sanitizeCsvCell(value: unknown): string {
 }
 
 export function formatOrdersToCsv(orders: ServerOrderRecord[]): string {
+  // Privacy protection: Verification Code & Gateway Transaction ID are kept out of bulk CSV exports.
   const headers = [
     'Order Number',
-    'Verification Code',
     'Status',
     'Branch',
     'Fulfillment',
     'Payment Method',
     'Payment Status',
-    'Braintree Transaction ID',
     'Customer Name',
     'Email',
     'Phone',
@@ -371,29 +484,29 @@ export function formatOrdersToCsv(orders: ServerOrderRecord[]): string {
     'Subtotal ($)',
     'Bundle Discount ($)',
     'Goods Total ($)',
+    'Currency',
     'Item Count',
     'Created At (ISO)',
   ];
 
   const rows = orders.map((order) => [
     order.orderNumber,
-    order.verificationCode,
     order.status,
     order.branchName ?? order.branchId ?? DEFAULT_BACKEND_SHOP_ID,
     order.fulfillmentType,
     order.paymentMethod,
     order.paymentStatus ?? 'UNPAID_ON_ARRIVAL',
-    order.braintreeTransactionId ?? '',
     order.customerName,
     order.email,
     order.customerPhone ?? '',
     order.shippingAddress,
     order.deliveryNote ?? '',
     order.deliveryDistanceKm,
-    order.driverDeliveryFee,
-    order.subtotal,
-    order.bundleDiscount,
-    order.total,
+    (order.driverDeliveryFeeCents / 100).toFixed(2),
+    (order.subtotalCents / 100).toFixed(2),
+    (order.bundleDiscountCents / 100).toFixed(2),
+    (order.totalCents / 100).toFixed(2),
+    order.currency ?? 'USD',
     order.itemCount,
     new Date(order.createdAtMs).toISOString(),
   ]);

@@ -30,6 +30,7 @@ export interface OrderWorkflowStepInfo {
 export interface OrderPipelineSummaryCounts {
   ALL: number;
   ACTIVE: number;
+  AWAITING_STAFF_CONFIRMATION: number;
   CONFIRMED: number;
   PROCESSING: number;
   READY_FOR_PICKUP: number;
@@ -69,6 +70,7 @@ export function getOrderWorkflowStepIndex(
   fulfillmentType: FulfillmentType
 ): number {
   if (status === 'CANCELLED') return -1;
+  if (status === 'AWAITING_STAFF_CONFIRMATION') return 0;
   if (status === 'SHIPPED') return 2;
   const steps = getOrderWorkflowSteps(fulfillmentType);
   const idx = steps.findIndex((s) => s.status === status);
@@ -82,6 +84,11 @@ export function getNextOrderStatusAction(
   fulfillmentType: FulfillmentType
 ): OrderNextStageAction | null {
   switch (status) {
+    case 'AWAITING_STAFF_CONFIRMATION':
+      return {
+        nextStatus: 'CONFIRMED',
+        buttonLabel: 'CONFIRM COD ORDER',
+      };
     case 'CONFIRMED':
       return {
         nextStatus: 'PROCESSING',
@@ -120,6 +127,7 @@ export function summarizeOrderPipelineCounts(
   const counts: OrderPipelineSummaryCounts = {
     ALL: orders.length,
     ACTIVE: 0,
+    AWAITING_STAFF_CONFIRMATION: 0,
     CONFIRMED: 0,
     PROCESSING: 0,
     READY_FOR_PICKUP: 0,
@@ -293,17 +301,20 @@ export function parseOrderQrPayload(rawInput: string): ParsedOrderQrPayload {
   const orderMatch = raw.match(/BRN-(\d{4})\b/i);
   const codeMatch = raw.match(/BRN-([A-Z0-9]{5,8})\b/i);
   if (orderMatch || codeMatch) {
-    const orderNumber = orderMatch ? `BRN-${orderMatch[1].toUpperCase()}` : undefined;
+    const orderGroup = orderMatch?.[1];
+    const codeGroup = codeMatch?.[1];
+    const orderNumber = orderGroup ? `BRN-${orderGroup.toUpperCase()}` : undefined;
     let verificationCode: string | undefined;
-    if (codeMatch && codeMatch[1].length >= 5) {
-      verificationCode = `BRN-${codeMatch[1].toUpperCase()}`;
+    if (codeGroup && codeGroup.length >= 5) {
+      verificationCode = `BRN-${codeGroup.toUpperCase()}`;
     } else {
       // Check for bare 6-char code after Verification Code label
       const labelCodeMatch = raw.match(
         /VERIFICATION\s*CODE\s*[:#-]?\s*(?:BRN-)?([A-Z0-9]{6})\b/i
       );
-      if (labelCodeMatch) {
-        verificationCode = `BRN-${labelCodeMatch[1].toUpperCase()}`;
+      const labelCodeGroup = labelCodeMatch?.[1];
+      if (labelCodeGroup) {
+        verificationCode = `BRN-${labelCodeGroup.toUpperCase()}`;
       }
     }
     if (orderNumber || verificationCode) {

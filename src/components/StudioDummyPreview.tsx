@@ -14,6 +14,7 @@ import {
   type GarmentDrapeSpec,
   type ModelViewAngle,
 } from '../utils/fitPreview';
+import { ResponsiveImage } from './ResponsiveImage';
 
 interface StudioDummyPreviewProps {
   gender: ModelGender;
@@ -211,7 +212,7 @@ export function StudioDummyPreview({
       ? {
           OUTERWEAR: {
             productId: outerwear.id,
-            size: selectedSizes.OUTERWEAR ?? outerwear.sizes[0],
+            size: selectedSizes.OUTERWEAR ?? outerwear.sizes[0] ?? 'L',
           },
         }
       : {}),
@@ -219,7 +220,7 @@ export function StudioDummyPreview({
       ? {
           TOPS: {
             productId: top.id,
-            size: selectedSizes.TOPS ?? top.sizes[0],
+            size: selectedSizes.TOPS ?? top.sizes[0] ?? 'M',
           },
         }
       : {}),
@@ -227,7 +228,7 @@ export function StudioDummyPreview({
       ? {
           BOTTOMS: {
             productId: bottoms.id,
-            size: selectedSizes.BOTTOMS ?? bottoms.sizes[0],
+            size: selectedSizes.BOTTOMS ?? bottoms.sizes[0] ?? '32',
           },
         }
       : {}),
@@ -457,10 +458,10 @@ export function StudioDummyPreview({
 
         {showRealModelPhoto ? (
           <div className="relative w-full h-full">
-            <img
+            <ResponsiveImage
               src={effectivePhotoSrc}
               alt={effectivePhotoAlt}
-              referrerPolicy="no-referrer"
+              sizes="(max-width: 767px) 92vw, 445px"
               onError={() => setFailedPhotoSrc(effectivePhotoSrc)}
               className="w-full h-full object-cover object-center"
             />

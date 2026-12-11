@@ -154,11 +154,11 @@ test('buildTopCustomerLeaderboard aggregates customer spend and joins waitlist s
 
   const rows = buildTopCustomerLeaderboard(orders, waitlist);
   assert.equal(rows.length, 2);
-  assert.equal(rows[0].buyerUid, 'u1');
-  assert.equal(rows[0].isEligible, true);
-  assert.equal(rows[0].onWaitlist, true);
-  assert.equal(rows[0].totalSpent, 332);
-  assert.equal(rows[1].buyerUid, 'u2');
-  assert.equal(rows[1].isEligible, false);
-  assert.equal(rows[1].onWaitlist, false);
+  assert.equal(rows[0]?.buyerUid, 'u1');
+  assert.equal(rows[0]?.isEligible, true);
+  assert.equal(rows[0]?.onWaitlist, true);
+  assert.equal(rows[0]?.totalSpent, 332);
+  assert.equal(rows[1]?.buyerUid, 'u2');
+  assert.equal(rows[1]?.isEligible, false);
+  assert.equal(rows[1]?.onWaitlist, false);
 });

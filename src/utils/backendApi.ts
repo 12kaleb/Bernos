@@ -1,99 +1,37 @@
 import { auth } from '../firebase';
 import type { ShopLocation } from '../data/shops';
-import type { FulfillmentType, PaymentMethod, PaymentStatus } from './catalog';
+import type {
+  DisplayCurrency,
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
+  ProductStockEntry,
+  PublicOrderTrackView,
+  SharedOrderRecord,
+  SharedTeamMember,
+  TeamMemberRole,
+  TeamMemberStatus,
+} from '../../shared/types';
+import type { FulfillmentType } from './catalog';
 import type { LngLatPoint } from './mapboxDelivery';
 
-export type BackendOrderStatus =
-  | 'CONFIRMED'
-  | 'PROCESSING'
-  | 'READY_FOR_PICKUP'
-  | 'OUT_FOR_DELIVERY'
-  | 'SHIPPED'
-  | 'COMPLETED'
-  | 'CANCELLED';
-
-export interface BackendOrderLineItem {
-  productId: string;
-  name: string;
-  sku: string;
-  size: string;
-  quantity: number;
-  lineTotal: number;
-}
-
-export interface BackendOrderRecord {
-  id: string;
-  orderNumber: string;
-  buyerUid: string;
-  buyerAuthProvider: string;
-  customerName: string;
-  email: string;
-  customerPhone?: string;
-  shippingAddress: string;
-  deliveryNote?: string;
-  fulfillmentType: FulfillmentType;
-  paymentMethod: PaymentMethod;
-  paymentStatus?: PaymentStatus;
-  paidAtMs?: number;
-  braintreeTransactionId?: string;
-  braintreePaymentInstrument?: string;
-  branchId?: string;
-  branchName?: string;
-  verificationCode: string;
-  itemCount: number;
-  subtotal: number;
-  bundleDiscount: number;
-  shipping: number;
-  deliveryDistanceKm: number;
-  driverDeliveryFee: number;
-  deliveryCoordinates?: LngLatPoint;
-  total: number;
-  items: BackendOrderLineItem[];
-  status: BackendOrderStatus;
-  createdAtMs: number;
-  updatedAtMs: number;
-  cancelledAtMs?: number;
-  cancelledBy?: string;
-  cancelReason?: string;
-  handoffSettledAtMs?: number;
-  handoffSettledBy?: string;
-  isGuestOrder: boolean;
-}
-
-export interface BackendPublicOrderTrackResult {
-  id: string;
-  orderNumber: string;
-  verificationCode: string;
-  status: BackendOrderStatus;
-  fulfillmentType: FulfillmentType;
-  paymentMethod: PaymentMethod;
-  paymentStatus?: PaymentStatus;
-  paidAtMs?: number;
-  customerFirstName: string;
-  deliveryArea: string;
-  deliveryNote: string;
-  deliveryDistanceKm: number;
-  driverDeliveryFee: number;
-  subtotal: number;
-  bundleDiscount: number;
-  total: number;
-  itemCount: number;
-  items: BackendOrderLineItem[];
-  createdAtMs: number;
-  updatedAtMs: number;
-  cancelledAtMs?: number;
-  cancelReason?: string;
-  handoffSettledAtMs?: number;
-}
+export type BackendOrderStatus = OrderStatus;
+export type BackendOrderLineItem = SharedOrderRecord['items'][number];
+export type BackendOrderRecord = SharedOrderRecord;
+export type BackendPublicOrderTrackResult = PublicOrderTrackView;
 
 export interface BackendPaymentConfig {
   braintreeConfigured: boolean;
-  gateway: 'PAYPAL_BRAINTREE';
-  currency: 'usd';
+  chapaConfigured: boolean;
+  activeBranchGateway: 'PAYPAL_BRAINTREE' | 'CHAPA';
+  gateway: 'PAYPAL_BRAINTREE' | 'CHAPA';
+  currency: 'usd' | 'etb';
+  usdToEtbRate: number;
   mode: 'live' | 'sandbox' | 'unconfigured';
-  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE'>;
+  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE' | 'CHAPA_TELEBIRR'>;
   supportsPayPal: boolean;
   supportsCard: boolean;
+  supportsChapaTelebirr: boolean;
 }
 
 export interface BackendLookbookFrame {
@@ -122,6 +60,10 @@ export interface BackendAuditEntry {
     | 'BRAINTREE_WEBHOOK_SETTLED'
     | 'BRAINTREE_WEBHOOK_DISPUTED'
     | 'BRAINTREE_TRANSACTION_VOIDED'
+    | 'BRAINTREE_TRANSACTION_REFUNDED'
+    | 'CHAPA_PAYMENT_INITIALIZED'
+    | 'CHAPA_PAYMENT_SUCCEEDED'
+    | 'CHAPA_WEBHOOK_VERIFIED'
     | 'LOOKBOOK_SAVED'
     | 'LOOKBOOK_DELETED'
     | 'MEDIA_UPLOADED'
@@ -129,23 +71,36 @@ export interface BackendAuditEntry {
     | 'SHOP_LOCATION_SAVED'
     | 'SHOP_LOCATION_DELETED'
     | 'SHOP_LOCATION_RESTORED'
+    | 'TEAM_MEMBER_ADDED'
+    | 'TEAM_MEMBER_UPDATED'
+    | 'TEAM_MEMBER_REMOVED'
     | 'TEAM_INVITE_CREATED'
     | 'TEAM_INVITE_ACCEPTED'
-    | 'TEAM_INVITE_REVOKED';
+    | 'TEAM_INVITE_REVOKED'
+    | 'STOCK_UPDATED'
+    | 'ORDERS_CSV_EXPORTED'
+    | 'ACCOUNT_DELETED_ERASED'
+    | 'PAYMENT_RECONCILIATION_RAN';
   actorUid: string;
   actorLabel: string;
   targetId: string;
+  branchId?: string;
   summary: string;
   createdAtMs: number;
 }
 
-export type BackendInviteStatus = 'PENDING' | 'CONSUMED' | 'EXPIRED' | 'REVOKED' | 'NOT_FOUND';
+export type BackendInviteStatus =
+  | 'PENDING'
+  | 'CONSUMED'
+  | 'EXPIRED'
+  | 'REVOKED'
+  | 'NOT_FOUND';
 
 export interface BackendTeamInviteSummary {
   id: string;
   email: string;
   name: string;
-  role: 'ADMIN' | 'TEAM';
+  role: TeamMemberRole;
   branchId?: string;
   branchName?: string;
   createdByEmail: string;
@@ -171,7 +126,7 @@ export interface BackendInviteVerifyResponse {
   status: BackendInviteStatus;
   email?: string;
   name?: string;
-  role?: 'ADMIN' | 'TEAM';
+  role?: TeamMemberRole;
   branchId?: string;
   branchName?: string;
   expiresAtMs?: number;
@@ -194,6 +149,7 @@ export interface BackendDriverDispatchResponse {
 
 export interface BackendSessionInfo {
   authenticated: boolean;
+  rootAdminEmail?: string | null;
   user: {
     uid: string;
     email: string;
@@ -209,8 +165,42 @@ export interface BackendSessionInfo {
   } | null;
 }
 
-async function getBearerHeaders(includeJsonContentType = true): Promise<HeadersInit> {
-  const headers: Record<string, string> = {};
+export interface CheckoutOrderPayload {
+  customerName: string;
+  email: string;
+  customerPhone?: string;
+  shippingAddress: string;
+  deliveryNote?: string;
+  fulfillmentType: FulfillmentType;
+  paymentMethod?: PaymentMethod;
+  branchId?: string;
+  branchName?: string;
+  deliveryDistanceKm: number;
+  deliveryCoordinates?: LngLatPoint;
+  currency?: DisplayCurrency;
+  idempotencyKey?: string;
+  items: Array<{
+    productId: string;
+    name?: string;
+    sku?: string;
+    size: string;
+    quantity: number;
+    bundleId?: string;
+  }>;
+}
+
+export function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `idemp_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+async function getBearerHeaders(
+  includeJsonContentType = true,
+  extraHeaders?: Record<string, string>
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
   }
@@ -242,35 +232,91 @@ export async function fetchBackendSession(): Promise<BackendSessionInfo> {
   return parseJsonOrThrow<BackendSessionInfo>(res);
 }
 
-export async function syncTeamAccessToBackend(
-  members: Array<{
-    email: string;
-    role: 'ADMIN' | 'TEAM';
-    status: 'ACTIVE' | 'PAUSED';
-    branchId?: string;
-    branchName?: string;
-  }>
-): Promise<void> {
+export async function deleteAccountOnBackend(): Promise<{
+  ok: boolean;
+  anonymizedOrders: number;
+}> {
+  const headers = await getBearerHeaders(false);
+  const res = await fetch('/api/account/me', {
+    method: 'DELETE',
+    headers,
+  });
+  return parseJsonOrThrow<{ ok: boolean; anonymizedOrders: number }>(res);
+}
+
+export async function fetchTeamMembersFromBackend(
+  branchId?: string
+): Promise<SharedTeamMember[]> {
+  const headers = await getBearerHeaders(false);
+  const query =
+    branchId && branchId !== 'ALL'
+      ? `?branchId=${encodeURIComponent(branchId)}`
+      : '';
+  const res = await fetch(`/api/team/members${query}`, { headers });
+  const data = await parseJsonOrThrow<{ members: SharedTeamMember[] }>(res);
+  return data.members;
+}
+
+export async function addTeamMemberOnBackend(input: {
+  email: string;
+  name?: string;
+  role: TeamMemberRole;
+  status?: TeamMemberStatus;
+  branchId?: string;
+}): Promise<SharedTeamMember> {
   const headers = await getBearerHeaders(true);
-  const res = await fetch('/api/team/sync', {
+  const res = await fetch('/api/team/members', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ members }),
+    body: JSON.stringify(input),
+  });
+  const data = await parseJsonOrThrow<{ member: SharedTeamMember }>(res);
+  return data.member;
+}
+
+export async function updateTeamMemberOnBackend(
+  email: string,
+  patch: {
+    name?: string;
+    role?: TeamMemberRole;
+    status?: TeamMemberStatus;
+    branchId?: string;
+  }
+): Promise<SharedTeamMember> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch(`/api/team/members/${encodeURIComponent(email)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(patch),
+  });
+  const data = await parseJsonOrThrow<{ member: SharedTeamMember }>(res);
+  return data.member;
+}
+
+export async function removeTeamMemberOnBackend(email: string): Promise<void> {
+  const headers = await getBearerHeaders(false);
+  const res = await fetch(`/api/team/members/${encodeURIComponent(email)}`, {
+    method: 'DELETE',
+    headers,
   });
   await parseJsonOrThrow<{ ok: boolean }>(res);
 }
 
-export async function fetchTeamInvitesFromBackend(): Promise<BackendTeamInviteSummary[]> {
+export async function fetchTeamInvitesFromBackend(): Promise<
+  BackendTeamInviteSummary[]
+> {
   const headers = await getBearerHeaders(false);
   const res = await fetch('/api/team/invites', { headers });
-  const data = await parseJsonOrThrow<{ invites: BackendTeamInviteSummary[] }>(res);
+  const data = await parseJsonOrThrow<{ invites: BackendTeamInviteSummary[] }>(
+    res
+  );
   return data.invites;
 }
 
 export async function createTeamInviteOnBackend(input: {
   email: string;
   name: string;
-  role: 'ADMIN' | 'TEAM';
+  role: TeamMemberRole;
   branchId?: string;
   branchName?: string;
 }): Promise<BackendCreateInviteResponse> {
@@ -316,12 +362,12 @@ export async function consumeTeamInviteToken(
   ok: boolean;
   email: string;
   name: string;
-  role: 'ADMIN' | 'TEAM';
+  role: TeamMemberRole;
   branchId?: string;
   branchName?: string;
   emailVerified: boolean;
 }> {
-  const headers = (await getBearerHeaders(true)) as Record<string, string>;
+  const headers = await getBearerHeaders(true);
   if (idTokenOverride) {
     headers.Authorization = `Bearer ${idTokenOverride}`;
   }
@@ -334,7 +380,7 @@ export async function consumeTeamInviteToken(
     ok: boolean;
     email: string;
     name: string;
-    role: 'ADMIN' | 'TEAM';
+    role: TeamMemberRole;
     branchId?: string;
     branchName?: string;
     emailVerified: boolean;
@@ -350,7 +396,36 @@ export async function uploadImageToBackend(
     headers,
     body: JSON.stringify({ dataUrl }),
   });
-  return parseJsonOrThrow<{ filename: string; url: string; bytes: number }>(res);
+  return parseJsonOrThrow<{ filename: string; url: string; bytes: number }>(
+    res
+  );
+}
+
+export async function fetchBackendCatalogStock(): Promise<
+  Record<string, ProductStockEntry>
+> {
+  const res = await fetch('/api/catalog/stock');
+  const data = await parseJsonOrThrow<{
+    stock: Record<string, ProductStockEntry>;
+  }>(res);
+  return data.stock;
+}
+
+export async function updateBackendCatalogStock(
+  productId: string,
+  patch: { stock?: number; sizeStock?: Record<string, number> }
+): Promise<ProductStockEntry> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch(
+    `/api/catalog/stock/${encodeURIComponent(productId)}`,
+    {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(patch),
+    }
+  );
+  const data = await parseJsonOrThrow<{ entry: ProductStockEntry }>(res);
+  return data.entry;
 }
 
 export async function fetchLookbookFramesFromBackend(): Promise<{
@@ -384,7 +459,9 @@ export async function saveLookbookFrameOnBackend(input: {
   return data.frame;
 }
 
-export async function deleteLookbookFrameOnBackend(frameId: string): Promise<void> {
+export async function deleteLookbookFrameOnBackend(
+  frameId: string
+): Promise<void> {
   const headers = await getBearerHeaders(false);
   const res = await fetch(`/api/lookbook/${encodeURIComponent(frameId)}`, {
     method: 'DELETE',
@@ -428,9 +505,9 @@ export async function saveCustomShopOnBackend(input: {
     headers,
     body: JSON.stringify(input),
   });
-  return parseJsonOrThrow<{ shop: ShopLocation } & BackendShopLocationsResponse>(
-    res
-  );
+  return parseJsonOrThrow<
+    { shop: ShopLocation } & BackendShopLocationsResponse
+  >(res);
 }
 
 export async function deleteCustomShopOnBackend(
@@ -457,8 +534,11 @@ export async function restoreDefaultShopsOnBackend(): Promise<
   >(res);
 }
 
-export async function fetchPaymentConfig(): Promise<BackendPaymentConfig> {
-  const res = await fetch('/api/payments/config');
+export async function fetchPaymentConfig(
+  branchId?: string
+): Promise<BackendPaymentConfig> {
+  const query = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
+  const res = await fetch(`/api/payments/config${query}`);
   return parseJsonOrThrow<BackendPaymentConfig>(res);
 }
 
@@ -476,24 +556,12 @@ export async function fetchBraintreeClientToken(): Promise<{
   }>(res);
 }
 
-export async function checkoutWithBraintreeOnBackend(payload: {
-  id?: string;
-  orderNumber: string;
-  customerName: string;
-  email: string;
-  customerPhone?: string;
-  shippingAddress: string;
-  deliveryNote?: string;
-  fulfillmentType: FulfillmentType;
-  branchId?: string;
-  branchName?: string;
-  verificationCode: string;
-  deliveryDistanceKm: number;
-  deliveryCoordinates?: LngLatPoint;
-  paymentMethodNonce: string;
-  deviceData?: string;
-  items: Array<BackendOrderLineItem & { bundleId?: string }>;
-}): Promise<{
+export async function checkoutWithBraintreeOnBackend(
+  payload: CheckoutOrderPayload & {
+    paymentMethodNonce: string;
+    deviceData?: string;
+  }
+): Promise<{
   order: BackendOrderRecord;
   transaction: {
     id: string;
@@ -501,11 +569,14 @@ export async function checkoutWithBraintreeOnBackend(payload: {
     paymentInstrumentType: string;
   };
 }> {
-  const headers = await getBearerHeaders(true);
+  const idempotencyKey = payload.idempotencyKey || createIdempotencyKey();
+  const headers = await getBearerHeaders(true, {
+    'Idempotency-Key': idempotencyKey,
+  });
   const res = await fetch('/api/payments/braintree/checkout', {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, idempotencyKey }),
   });
   return parseJsonOrThrow<{
     order: BackendOrderRecord;
@@ -517,34 +588,54 @@ export async function checkoutWithBraintreeOnBackend(payload: {
   }>(res);
 }
 
-export async function recordOrderToBackend(payload: {
-  id?: string;
-  orderNumber: string;
-  customerName: string;
-  email: string;
-  customerPhone?: string;
-  shippingAddress: string;
-  deliveryNote?: string;
-  fulfillmentType: FulfillmentType;
-  paymentMethod?: PaymentMethod;
-  paymentStatus?: PaymentStatus;
-  braintreeTransactionId?: string;
-  braintreePaymentInstrument?: string;
-  branchId?: string;
-  branchName?: string;
-  verificationCode: string;
-  deliveryDistanceKm: number;
-  deliveryCoordinates?: LngLatPoint;
-  subtotal: number;
-  bundleDiscount: number;
-  total: number;
-  items: BackendOrderLineItem[];
-}): Promise<BackendOrderRecord> {
-  const headers = await getBearerHeaders(true);
+export async function initializeChapaCheckoutOnBackend(
+  payload: CheckoutOrderPayload
+): Promise<{
+  order: BackendOrderRecord;
+  checkoutUrl: string;
+  txRef: string;
+}> {
+  const idempotencyKey = payload.idempotencyKey || createIdempotencyKey();
+  const headers = await getBearerHeaders(true, {
+    'Idempotency-Key': idempotencyKey,
+  });
+  const res = await fetch('/api/payments/chapa/initialize', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, idempotencyKey }),
+  });
+  return parseJsonOrThrow<{
+    order: BackendOrderRecord;
+    checkoutUrl: string;
+    txRef: string;
+  }>(res);
+}
+
+export async function verifyChapaPaymentOnBackend(txRef: string): Promise<{
+  verified: boolean;
+  order: BackendOrderRecord;
+}> {
+  const res = await fetch('/api/payments/chapa/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ txRef }),
+  });
+  return parseJsonOrThrow<{ verified: boolean; order: BackendOrderRecord }>(
+    res
+  );
+}
+
+export async function recordOrderToBackend(
+  payload: CheckoutOrderPayload
+): Promise<BackendOrderRecord> {
+  const idempotencyKey = payload.idempotencyKey || createIdempotencyKey();
+  const headers = await getBearerHeaders(true, {
+    'Idempotency-Key': idempotencyKey,
+  });
   const res = await fetch('/api/orders', {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, idempotencyKey }),
   });
   const data = await parseJsonOrThrow<{ order: BackendOrderRecord }>(res);
   return data.order;
@@ -565,7 +656,9 @@ export async function trackOrderOnBackend(
   return data.order;
 }
 
-export async function fetchMyOrdersFromBackend(): Promise<BackendOrderRecord[]> {
+export async function fetchMyOrdersFromBackend(): Promise<
+  BackendOrderRecord[]
+> {
   const headers = await getBearerHeaders(false);
   const res = await fetch('/api/orders/mine', { headers });
   const data = await parseJsonOrThrow<{ orders: BackendOrderRecord[] }>(res);
@@ -582,7 +675,9 @@ export async function cancelOrderOnBackend(
     {
       method: 'POST',
       headers,
-      body: JSON.stringify({ reason: reason?.trim() || 'Cancelled by request' }),
+      body: JSON.stringify({
+        reason: reason?.trim() || 'Cancelled by request',
+      }),
     }
   );
   const data = await parseJsonOrThrow<{ order: BackendOrderRecord }>(res);
@@ -674,6 +769,23 @@ export async function fetchBackendAuditLogs(
   const res = await fetch(`/api/admin/audit-logs${query}`, { headers });
   const data = await parseJsonOrThrow<{ logs: BackendAuditEntry[] }>(res);
   return data.logs;
+}
+
+export async function runPaymentReconciliationOnBackend(): Promise<{
+  checked: number;
+  reconciledPaid: number;
+  expiredCancelled: number;
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetch('/api/admin/reconcile', {
+    method: 'POST',
+    headers,
+  });
+  return parseJsonOrThrow<{
+    checked: number;
+    reconciledPaid: number;
+    expiredCancelled: number;
+  }>(res);
 }
 
 export async function downloadOrdersCsvFromBackend(

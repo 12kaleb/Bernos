@@ -23,6 +23,7 @@ import type { LookbookEntry, ProductItem } from '../data/collection';
 import {
   formatOrderStatusLabel,
   normalizeVerificationCode,
+  resolveBranchShortLabel,
   type OrderRecordSummary,
   type OrderStatus,
 } from '../utils/adminOperations';
@@ -53,6 +54,7 @@ interface AdminDispatchTabProps {
   allProducts: ProductItem[];
   lookbookFrames: LookbookEntry[];
   isAdminManager?: boolean;
+  branchFilter?: string;
   onRefreshLookbook?: () => Promise<void>;
   onUpdateOrderStatus?: (orderId: string, status: 'COMPLETED') => Promise<void>;
 }
@@ -83,6 +85,7 @@ export function AdminDispatchTab({
   allProducts,
   lookbookFrames,
   isAdminManager = false,
+  branchFilter,
   onRefreshLookbook,
   onUpdateOrderStatus,
 }: AdminDispatchTabProps) {
@@ -108,11 +111,11 @@ export function AdminDispatchTab({
   const [lookNotice, setLookNotice] = useState<string | null>(null);
   const lookFileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadDispatch = async () => {
+  const loadDispatch = async (targetBranch = branchFilter) => {
     setDispatchLoading(true);
     setDispatchError(null);
     try {
-      const data = await fetchDriverDispatchQueue();
+      const data = await fetchDriverDispatchQueue(targetBranch);
       setDispatchData(data);
     } catch (err) {
       setDispatchError(
@@ -126,8 +129,8 @@ export function AdminDispatchTab({
   };
 
   useEffect(() => {
-    void loadDispatch();
-  }, []);
+    void loadDispatch(branchFilter);
+  }, [branchFilter]);
 
   const handleSettleHandoff = async (orderId: string, orderNumber: string) => {
     const rawCode = handoffCodes[orderId] ?? '';
@@ -363,6 +366,9 @@ export function AdminDispatchTab({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="bg-[#101010] text-[#C1FF00] px-2 py-0.5 font-body text-[11px] font-semibold tracking-[0.04em] tabular-nums">
                         #{order.orderNumber}
+                      </span>
+                      <span className="border border-[#101010]/30 bg-white text-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
+                        {order.branchName || resolveBranchShortLabel(order.branchId)}
                       </span>
                       <span className="bg-[#E8E7E0] text-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
                         {formatOrderStatusLabel(order.status)}

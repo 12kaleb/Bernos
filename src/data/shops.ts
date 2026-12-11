@@ -369,7 +369,7 @@ export const DEFAULT_SHOP_LOCATIONS: ShopLocation[] = [
   },
 ];
 
-export const DEFAULT_SHOP_LOCATION: ShopLocation = DEFAULT_SHOP_LOCATIONS[0];
+export const DEFAULT_SHOP_LOCATION: ShopLocation = DEFAULT_SHOP_LOCATIONS[0]!;
 
 export function mergeShopLocations(
   builtIn: ShopLocation[] = DEFAULT_SHOP_LOCATIONS,

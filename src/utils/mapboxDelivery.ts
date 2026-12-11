@@ -219,7 +219,7 @@ export function findNearestLandmarkForShop(
   shop: ShopLocation = DEFAULT_SHOP_LOCATION
 ): StudioMapLandmark {
   const landmarks = getShopMapLandmarks(shop);
-  let best = landmarks[0];
+  let best = landmarks[0]!;
   let bestDist = Infinity;
   for (const landmark of landmarks) {
     const d = calculateHaversineKm(point, landmark.coordinates);
@@ -235,7 +235,7 @@ export function findNearestStudioLandmark(
   point: LngLatPoint,
   landmarks: StudioMapLandmark[] = STUDIO_MAP_LANDMARKS
 ): StudioMapLandmark {
-  let best = landmarks[0];
+  let best = landmarks[0]!;
   let bestDist = Infinity;
   for (const landmark of landmarks) {
     const d = calculateHaversineKm(point, landmark.coordinates);
@@ -411,7 +411,7 @@ export function parseMapboxGeocodeFeatures(
     if (!city) {
       const parts = placeName.split(',').map((p) => p.trim());
       if (parts.length >= 2) {
-        city = parts[1];
+        city = parts[1] ?? '';
       }
     }
 

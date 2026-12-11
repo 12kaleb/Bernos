@@ -91,7 +91,7 @@ export function getGarmentDrapeSpec(
   const body = MODEL_BODY[gender];
 
   if (product.category === 'BOTTOMS') {
-    const dim = BOTTOM_DIMENSIONS[size] ?? BOTTOM_DIMENSIONS['32'];
+    const dim = BOTTOM_DIMENSIONS[size] ?? BOTTOM_DIMENSIONS['32']!;
     const waistEase = dim.waist - body.waist;
     const step = dim.step;
     const heightExtra = gender === 'WOMEN' ? 2 : 0;
@@ -131,7 +131,7 @@ export function getGarmentDrapeSpec(
     };
   }
 
-  const dim = TOP_DIMENSIONS[size] ?? TOP_DIMENSIONS.M;
+  const dim = TOP_DIMENSIONS[size] ?? TOP_DIMENSIONS.M!;
   const chestEase = dim.chestFlat * 2 - body.chestCirc;
   const step = dim.step;
   const profileBonus = product.fitProfile === 'OVERSIZED' ? 1 : 0;
@@ -302,7 +302,7 @@ export function resolveStudioModelPhoto(
   const topId = selections.TOPS?.productId;
   const bottomId = selections.BOTTOMS?.productId;
 
-  let bestSpec = STUDIO_PHOTO_LOOK_SPECS[0];
+  let bestSpec = STUDIO_PHOTO_LOOK_SPECS[0]!;
   let bestScore = -1;
 
   for (const spec of STUDIO_PHOTO_LOOK_SPECS) {
@@ -404,7 +404,7 @@ export function getSizeGuideCharts(gender: ModelGender): SizeGuideCharts {
 
   const upperRows: SizeGuideUpperRow[] = (['S', 'M', 'L', 'XL'] as const).map(
     (size) => {
-      const dim = TOP_DIMENSIONS[size];
+      const dim = TOP_DIMENSIONS[size]!;
       const chestEase = dim.chestFlat * 2 - body.chestCirc;
       let fitRecommendation = 'Relaxed boxy everyday cut';
       if (chestEase <= 8) {
@@ -422,7 +422,7 @@ export function getSizeGuideCharts(gender: ModelGender): SizeGuideCharts {
         chestFlatIn: dim.chestFlat,
         lengthIn: dim.length,
         shoulderIn: dim.shoulder,
-        sleeveIn: UPPER_SLEEVE_LENGTHS[size],
+        sleeveIn: UPPER_SLEEVE_LENGTHS[size] ?? 24.2,
         fitRecommendation,
         isRecommendedForModel: size === body.recommendedTopSize,
       };
@@ -432,7 +432,7 @@ export function getSizeGuideCharts(gender: ModelGender): SizeGuideCharts {
   const cargoBottomRows: SizeGuideBottomRow[] = (
     ['28', '30', '32', '34'] as const
   ).map((size) => {
-    const dim = BOTTOM_DIMENSIONS[size];
+    const dim = BOTTOM_DIMENSIONS[size]!;
     const waistEase = dim.waist - body.waist;
     let fitRecommendation = 'Relaxed leg drape';
     if (waistEase < 0) {
@@ -466,7 +466,7 @@ export function getSizeGuideCharts(gender: ModelGender): SizeGuideCharts {
   const sweatpantBottomRows: SizeGuideBottomRow[] = (
     ['S', 'M', 'L', 'XL'] as const
   ).map((size) => {
-    const dim = BOTTOM_DIMENSIONS[size];
+    const dim = BOTTOM_DIMENSIONS[size]!;
     const waistEase = dim.waist - body.waist;
     let fitRecommendation = 'Wide straight leg';
     if (waistEase <= 2) {
@@ -479,7 +479,7 @@ export function getSizeGuideCharts(gender: ModelGender): SizeGuideCharts {
 
     return {
       size,
-      waistSpec: sweatpantWaistLabels[size],
+      waistSpec: sweatpantWaistLabels[size] ?? `${dim.waist}"`,
       inseamIn: dim.inseam,
       legOpeningIn: dim.opening,
       fitRecommendation,

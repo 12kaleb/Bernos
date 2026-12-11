@@ -77,8 +77,8 @@ test('upsertSavedFit adds unique configurations, prevents exact duplicates, and 
 
   assert.equal(dup.alreadyExisted, true);
   assert.equal(dup.savedFits.length, 1);
-  assert.equal(dup.savedFits[0].id, 'fit-1');
-  assert.equal(dup.savedFits[0].savedAt, 2000);
+  assert.equal(dup.savedFits[0]?.id, 'fit-1');
+  assert.equal(dup.savedFits[0]?.savedAt, 2000);
 
   // Changing model gender or size saves a new entry
   const womenVariant = upsertSavedFit(dup.savedFits, {
@@ -94,7 +94,7 @@ test('upsertSavedFit adds unique configurations, prevents exact duplicates, and 
 
   assert.equal(womenVariant.alreadyExisted, false);
   assert.equal(womenVariant.savedFits.length, 2);
-  assert.equal(womenVariant.savedFits[0].id, 'fit-2');
+  assert.equal(womenVariant.savedFits[0]?.id, 'fit-2');
 
   assert.equal(
     isFitAlreadySaved(womenVariant.savedFits, 'WOMEN', {
@@ -168,8 +168,8 @@ test('sanitizeSavedFits and storage helpers reject invalid payloads and round-tr
   );
 
   assert.equal(malformed.length, 1);
-  assert.equal(malformed[0].id, 'valid-one');
-  assert.equal(malformed[0].gender, 'WOMEN');
+  assert.equal(malformed[0]?.id, 'valid-one');
+  assert.equal(malformed[0]?.gender, 'WOMEN');
 
   const backing = new Map<string, string>();
   const mockStorage = {
@@ -185,17 +185,17 @@ test('sanitizeSavedFits and storage helpers reject invalid payloads and round-tr
   const reloaded = loadSavedFitsFromStorage(mockStorage, ALL_CLOTHES);
   assert.equal(reloaded.length, 1);
   assert.equal(
-    getFitSelectionSignature(reloaded[0].gender, reloaded[0].selections),
-    getFitSelectionSignature('WOMEN', malformed[0].selections)
+    getFitSelectionSignature(reloaded[0]!.gender, reloaded[0]!.selections),
+    getFitSelectionSignature('WOMEN', malformed[0]!.selections)
   );
 
   const slotDetails = getSavedFitSlotDetails(
-    reloaded[0].selections,
+    reloaded[0]!.selections,
     ALL_CLOTHES
   );
   assert.equal(slotDetails.length, 2);
-  assert.equal(slotDetails[0].product.id, 'heavyweight-zip-hoodie');
-  assert.equal(slotDetails[1].product.id, 'wide-sweatpant');
+  assert.equal(slotDetails[0]?.product.id, 'heavyweight-zip-hoodie');
+  assert.equal(slotDetails[1]?.product.id, 'wide-sweatpant');
 });
 
 test('findUnsyncedLocalFits and mergeSavedFits deduplicate by signature and keep latest timestamp', () => {
@@ -225,10 +225,10 @@ test('findUnsyncedLocalFits and mergeSavedFits deduplicate by signature and keep
 
   const unsynced = findUnsyncedLocalFits([fitA, fitB], [remoteA]);
   assert.equal(unsynced.length, 1);
-  assert.equal(unsynced[0].id, 'local-b');
+  assert.equal(unsynced[0]?.id, 'local-b');
 
   const merged = mergeSavedFits([remoteA], [fitA, fitB]);
   assert.equal(merged.length, 2);
-  assert.equal(merged[0].id, 'remote-a');
-  assert.equal(merged[1].id, 'local-b');
+  assert.equal(merged[0]?.id, 'remote-a');
+  assert.equal(merged[1]?.id, 'local-b');
 });

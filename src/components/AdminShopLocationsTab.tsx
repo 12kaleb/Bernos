@@ -210,8 +210,9 @@ export function AdminShopLocationsTab({
                   setPostalCode(parsed.postalCode);
                 }
                 const parts = parsed.placeName.split(',').map((p) => p.trim());
-                if (!country.trim() && parts.length >= 2) {
-                  setCountry(parts[parts.length - 1]);
+                const lastPart = parts[parts.length - 1];
+                if (!country.trim() && parts.length >= 2 && lastPart) {
+                  setCountry(lastPart);
                 }
               }
             }

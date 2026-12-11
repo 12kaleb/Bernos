@@ -19,7 +19,7 @@ test('generateNextFitCode increments past highest numeric preset code', () => {
     generateNextFitCode([
       ...FIT_PRESETS,
       {
-        ...FIT_PRESETS[0],
+        ...FIT_PRESETS[0]!,
         id: 'fit-late-night',
         code: '09',
       },

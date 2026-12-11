@@ -85,19 +85,19 @@ function createInitialFitInput(
   if (firstOuter) {
     selections.OUTERWEAR = {
       productId: firstOuter.id,
-      size: firstOuter.sizes[1] ?? firstOuter.sizes[0],
+      size: firstOuter.sizes[1] ?? firstOuter.sizes[0] ?? 'M',
     };
   }
   if (firstTop) {
     selections.TOPS = {
       productId: firstTop.id,
-      size: firstTop.sizes[1] ?? firstTop.sizes[0],
+      size: firstTop.sizes[1] ?? firstTop.sizes[0] ?? 'M',
     };
   }
   if (firstBottom) {
     selections.BOTTOMS = {
       productId: firstBottom.id,
-      size: firstBottom.sizes[1] ?? firstBottom.sizes[0],
+      size: firstBottom.sizes[1] ?? firstBottom.sizes[0] ?? '32',
     };
   }
 
@@ -197,7 +197,10 @@ export function AdminStyledFitsTab({
         if (product) {
           nextSelections[slot] = {
             productId: product.id,
-            size: product.sizes[1] ?? product.sizes[0],
+            size:
+              product.sizes[1] ??
+              product.sizes[0] ??
+              (slot === 'BOTTOMS' ? '32' : 'M'),
           };
         }
       }

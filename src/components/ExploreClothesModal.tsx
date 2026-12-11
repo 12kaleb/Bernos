@@ -16,15 +16,18 @@ import {
 } from '../utils/adminOperations';
 import {
   formatCatalogRange,
+  formatUsdPriceString,
   queryCatalogProducts,
   type BagEntry,
   type CatalogSortOption,
+  type DisplayCurrency,
 } from '../utils/catalog';
 import {
   resolveVisibleOriginRect,
   toFlyRect,
   type FlyOriginPayload,
 } from '../utils/flyToBag';
+import { ResponsiveImage } from './ResponsiveImage';
 
 interface ExploreClothesModalProps {
   isOpen: boolean;
@@ -42,6 +45,8 @@ interface ExploreClothesModalProps {
   hasExclusiveAccess?: boolean;
   onToggleLike?: (productId: string) => void;
   disableEscape?: boolean;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }
 
 function CatalogCard({
@@ -55,6 +60,8 @@ function CatalogCard({
   bag,
   hasExclusiveAccess = true,
   onToggleLike,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: {
   product: ProductItem;
   onAddToBag: (productId: string, size: string, origin?: FlyOriginPayload) => void;
@@ -66,10 +73,12 @@ function CatalogCard({
   bag: BagEntry[];
   hasExclusiveAccess?: boolean;
   onToggleLike?: (productId: string) => void;
+  displayCurrency?: DisplayCurrency;
+  usdToEtbRate?: number;
 }) {
   const [imageError, setImageError] = useState(false);
-  const [selectedSize, setSelectedSize] = useState(
-    product.sizes[1] ?? product.sizes[0]
+  const [selectedSize, setSelectedSize] = useState<string>(
+    product.sizes[1] ?? product.sizes[0] ?? 'M'
   );
   const [justAdded, setJustAdded] = useState(false);
   const cardImageRef = useRef<HTMLDivElement | null>(null);
@@ -131,10 +140,10 @@ function CatalogCard({
           className="relative w-full aspect-[427/460] bg-[#D8D7D2] overflow-hidden"
         >
           {!imageError ? (
-            <img
+            <ResponsiveImage
               src={product.image}
               alt={product.alt}
-              referrerPolicy="no-referrer"
+              sizes="(max-width: 639px) 92vw, (max-width: 1023px) 46vw, 31vw"
               onError={() => setImageError(true)}
               className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
             />
@@ -165,7 +174,7 @@ function CatalogCard({
             {product.name}
           </h3>
           <span className="font-body text-[18px] leading-[1.2] tracking-[0.03em] text-[#101010] tabular-nums shrink-0">
-            {product.price}
+            {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
           </span>
         </div>
 
@@ -273,6 +282,8 @@ export function ExploreClothesModal({
   hasExclusiveAccess = true,
   onToggleLike,
   disableEscape = false,
+  displayCurrency = 'USD',
+  usdToEtbRate = 128,
 }: ExploreClothesModalProps) {
   const [activeCategory, setActiveCategory] = useState<ClothingCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -510,6 +521,8 @@ export function ExploreClothesModal({
                   bag={bag}
                   hasExclusiveAccess={hasExclusiveAccess}
                   onToggleLike={onToggleLike}
+                  displayCurrency={displayCurrency}
+                  usdToEtbRate={usdToEtbRate}
                 />
               ))}
             </div>

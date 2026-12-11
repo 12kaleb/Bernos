@@ -1,21 +1,34 @@
 import braintree from 'braintree';
+import {
+  convertUsdCentsToEtbAmount,
+  formatCentsAsDecimalString,
+  parsePriceToCents,
+} from '../shared/money.ts';
 import { ALL_CLOTHES, type ProductItem } from '../src/data/collection.ts';
 import {
-  calculateBagTotals,
-  parsePrice,
+  getFitDiscountRate,
   type BagEntry,
   type FulfillmentType,
 } from '../src/utils/catalog.ts';
+import { getServerEnv } from './config/env.ts';
+import { isChapaConfigured } from './services/chapa.ts';
+import { resolveBranchOnlineGateway } from './services/shops.ts';
 import type { ServerOrderLineItem } from './store.ts';
 
 export interface BraintreePublicConfig {
   braintreeConfigured: boolean;
+  chapaConfigured: boolean;
   gateway: 'PAYPAL_BRAINTREE';
-  currency: 'usd';
+  activeBranchGateway: 'CHAPA' | 'PAYPAL_BRAINTREE';
+  braintreeSupportedForActiveBranch: boolean;
+  countryGatewayNote: string;
+  currency: 'usd' | 'etb';
+  usdToEtbRate: number;
   mode: 'live' | 'sandbox' | 'unconfigured';
-  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE'>;
+  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE' | 'CHAPA_TELEBIRR'>;
   supportsPayPal: boolean;
   supportsCard: boolean;
+  supportsChapaTelebirr: boolean;
 }
 
 export interface RequestedCartItemInput {
@@ -27,10 +40,14 @@ export interface RequestedCartItemInput {
 
 export interface AuthoritativePricingResult {
   items: ServerOrderLineItem[];
+  subtotalCents: number;
+  bundleDiscountCents: number;
+  totalCents: number;
   subtotal: number;
   bundleDiscount: number;
   total: number;
   amountUsd: string;
+  amountEtb: number;
   itemCount: number;
 }
 
@@ -59,15 +76,21 @@ function resolveBraintreeEnvironmentName(): 'live' | 'sandbox' {
   return 'sandbox';
 }
 
-export function getBraintreePaymentConfig(): BraintreePublicConfig {
-  const merchantId = process.env.BRAINTREE_MERCHANT_ID;
-  const publicKey = process.env.BRAINTREE_PUBLIC_KEY;
-  const privateKey = process.env.BRAINTREE_PRIVATE_KEY;
-
+export function getBraintreePaymentConfig(branchContext?: {
+  country?: string;
+  branchId?: string;
+}): BraintreePublicConfig {
+  const env = getServerEnv();
   const braintreeConfigured =
-    isRealBraintreeCredential(merchantId) &&
-    isRealBraintreeCredential(publicKey) &&
-    isRealBraintreeCredential(privateKey);
+    isRealBraintreeCredential(env.BRAINTREE_MERCHANT_ID) &&
+    isRealBraintreeCredential(env.BRAINTREE_PUBLIC_KEY) &&
+    isRealBraintreeCredential(env.BRAINTREE_PRIVATE_KEY);
+  const chapaConfigured = isChapaConfigured();
+
+  const gatewayInfo = resolveBranchOnlineGateway(
+    branchContext?.country,
+    branchContext?.branchId
+  );
 
   const mode: BraintreePublicConfig['mode'] = !braintreeConfigured
     ? 'unconfigured'
@@ -75,12 +98,21 @@ export function getBraintreePaymentConfig(): BraintreePublicConfig {
 
   return {
     braintreeConfigured,
+    chapaConfigured,
     gateway: 'PAYPAL_BRAINTREE',
-    currency: 'usd',
+    activeBranchGateway: gatewayInfo.gateway,
+    braintreeSupportedForActiveBranch: gatewayInfo.braintreeSupportedCountry,
+    countryGatewayNote: gatewayInfo.countryNote,
+    currency: gatewayInfo.gateway === 'CHAPA' ? 'etb' : 'usd',
+    usdToEtbRate: env.USD_TO_ETB_RATE,
     mode,
-    methods: ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE'],
-    supportsPayPal: true,
+    methods:
+      gatewayInfo.gateway === 'CHAPA'
+        ? ['PAY_ON_ARRIVAL', 'CHAPA_TELEBIRR']
+        : ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE'],
+    supportsPayPal: gatewayInfo.braintreeSupportedCountry,
     supportsCard: true,
+    supportsChapaTelebirr: gatewayInfo.gateway === 'CHAPA',
   };
 }
 
@@ -88,9 +120,10 @@ let cachedGatewaySignature: string | null = null;
 let cachedGateway: braintree.BraintreeGateway | null = null;
 
 export function getBraintreeGateway(): braintree.BraintreeGateway | null {
-  const merchantId = process.env.BRAINTREE_MERCHANT_ID;
-  const publicKey = process.env.BRAINTREE_PUBLIC_KEY;
-  const privateKey = process.env.BRAINTREE_PRIVATE_KEY;
+  const env = getServerEnv();
+  const merchantId = env.BRAINTREE_MERCHANT_ID;
+  const publicKey = env.BRAINTREE_PUBLIC_KEY;
+  const privateKey = env.BRAINTREE_PRIVATE_KEY;
 
   if (
     !isRealBraintreeCredential(merchantId) ||
@@ -142,7 +175,9 @@ export function computeAuthoritativeCartPricing(
     const productId =
       typeof rec.productId === 'string' ? rec.productId.trim().slice(0, 80) : '';
     const size =
-      typeof rec.size === 'string' ? rec.size.trim().slice(0, 12) : 'M';
+      typeof rec.size === 'string' && rec.size.trim()
+        ? rec.size.trim().slice(0, 12)
+        : 'M';
     const quantity = Math.round(Number(rec.quantity));
     const bundleId =
       typeof rec.bundleId === 'string' && rec.bundleId.trim()
@@ -152,14 +187,18 @@ export function computeAuthoritativeCartPricing(
     if (!productId || !Number.isFinite(quantity) || quantity < 1 || quantity > 100) {
       continue;
     }
-    if (!productById.has(productId)) {
+    const product = productById.get(productId);
+    if (!product) {
       throw new Error(`UNKNOWN_PRODUCT:${productId}`);
+    }
+    if (!product.sizes.includes(size)) {
+      throw new Error(`INVALID_SIZE:${productId}:${size}`);
     }
 
     normalizedEntries.push(
       bundleId
-        ? { productId, size: size || 'M', quantity, bundleId }
-        : { productId, size: size || 'M', quantity }
+        ? { productId, size, quantity, bundleId }
+        : { productId, size, quantity }
     );
   }
 
@@ -167,33 +206,143 @@ export function computeAuthoritativeCartPricing(
     throw new Error('EMPTY_CART');
   }
 
-  const catalogList = Array.from(productById.values());
-  const totals = calculateBagTotals(normalizedEntries, catalogList, 'PICKUP', 0);
-  if (totals.total <= 0) {
-    throw new Error('INVALID_TOTAL');
+  const bundleCategories = new Map<string, Set<string>>();
+  for (const entry of normalizedEntries) {
+    if (!entry.bundleId) continue;
+    const product = productById.get(entry.productId)!;
+    const cats = bundleCategories.get(entry.bundleId) ?? new Set<string>();
+    cats.add(product.category);
+    bundleCategories.set(entry.bundleId, cats);
   }
+
+  let itemCount = 0;
+  let subtotalCents = 0;
+  const bundleSumCents = new Map<string, number>();
 
   const serverItems: ServerOrderLineItem[] = normalizedEntries.map((entry) => {
     const product = productById.get(entry.productId)!;
-    const unitPrice = Math.max(0, Math.round(parsePrice(product.price)));
+    const unitPriceCents = parsePriceToCents(product.price);
+    const lineTotalCents = unitPriceCents * entry.quantity;
+    itemCount += entry.quantity;
+    subtotalCents += lineTotalCents;
+
+    if (entry.bundleId) {
+      bundleSumCents.set(
+        entry.bundleId,
+        (bundleSumCents.get(entry.bundleId) ?? 0) + lineTotalCents
+      );
+    }
+
     return {
       productId: product.id,
       name: product.name,
       sku: product.sku,
       size: entry.size,
       quantity: entry.quantity,
-      lineTotal: unitPrice * entry.quantity,
+      unitPriceCents,
+      lineTotalCents,
+      lineTotal: Math.round(lineTotalCents) / 100,
     };
   });
 
+  let bundleDiscountCents = 0;
+  for (const [bundleId, groupSumCents] of bundleSumCents.entries()) {
+    const slotCount = bundleCategories.get(bundleId)?.size ?? 0;
+    const rate = getFitDiscountRate(slotCount);
+    if (rate > 0) {
+      bundleDiscountCents += Math.round(groupSumCents * rate);
+    }
+  }
+
+  const totalCents = Math.max(0, subtotalCents - bundleDiscountCents);
+  if (totalCents <= 0) {
+    throw new Error('INVALID_TOTAL');
+  }
+
+  const usdToEtbRate = getServerEnv().USD_TO_ETB_RATE;
+
   return {
     items: serverItems,
-    subtotal: totals.subtotal,
-    bundleDiscount: totals.bundleDiscount,
-    total: totals.total,
-    amountUsd: totals.total.toFixed(2),
-    itemCount: totals.itemCount,
+    subtotalCents,
+    bundleDiscountCents,
+    totalCents,
+    subtotal: Math.round(subtotalCents) / 100,
+    bundleDiscount: Math.round(bundleDiscountCents) / 100,
+    total: Math.round(totalCents) / 100,
+    amountUsd: formatCentsAsDecimalString(totalCents),
+    amountEtb: convertUsdCentsToEtbAmount(totalCents, usdToEtbRate),
+    itemCount,
   };
+}
+
+export async function voidOrRefundBraintreeTransaction(
+  transactionId: string
+): Promise<{
+  ok: boolean;
+  action: 'VOIDED' | 'REFUNDED' | 'SKIPPED' | 'FAILED';
+  refundId?: string;
+  error?: string;
+}> {
+  const gateway = getBraintreeGateway();
+  if (!gateway) {
+    return {
+      ok: false,
+      action: 'SKIPPED',
+      error: 'Braintree credentials are not configured on this server.',
+    };
+  }
+  try {
+    const tx = await gateway.transaction.find(transactionId);
+    const txStatus = String(tx.status ?? '').toLowerCase();
+    if (
+      txStatus === 'authorized' ||
+      txStatus === 'submitted_for_settlement' ||
+      txStatus === 'settlement_pending'
+    ) {
+      const voidRes = await gateway.transaction.void(transactionId);
+      if (voidRes.success) {
+        return {
+          ok: true,
+          action: 'VOIDED',
+          refundId: voidRes.transaction?.id ?? transactionId,
+        };
+      }
+      return {
+        ok: false,
+        action: 'FAILED',
+        error: voidRes.message || 'Braintree void failed.',
+      };
+    }
+    if (txStatus === 'settled' || txStatus === 'settling') {
+      const refundRes = await gateway.transaction.refund(transactionId);
+      if (refundRes.success) {
+        return {
+          ok: true,
+          action: 'REFUNDED',
+          refundId: refundRes.transaction?.id ?? transactionId,
+        };
+      }
+      return {
+        ok: false,
+        action: 'FAILED',
+        error: refundRes.message || 'Braintree refund failed.',
+      };
+    }
+    if (txStatus === 'voided' || txStatus === 'settlement_declined') {
+      return { ok: true, action: 'VOIDED', refundId: transactionId };
+    }
+    return {
+      ok: false,
+      action: 'FAILED',
+      error: `Cannot automatically refund transaction in status '${tx.status}'.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      action: 'FAILED',
+      error: err instanceof Error ? err.message : 'Braintree lookup/refund failed.',
+    };
+  }
 }
 
 export function buildBraintreeSubmitMessage(

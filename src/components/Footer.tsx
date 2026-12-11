@@ -15,6 +15,7 @@ import {
   type TopCustomerEvaluation,
   type WaitlistPreferredCategory,
 } from '../utils/exclusiveWaitlist';
+import type { DisplayCurrency } from '../utils/catalog';
 import { scrollToSection } from '../utils/navigation';
 import { getStudioTriggerLabel } from '../utils/rolePermissions';
 
@@ -37,8 +38,12 @@ interface FooterProps {
   onOpenTrackOrder?: () => void;
   onOpenCart: () => void;
   onOpenAdmin: () => void;
+  onOpenPrivacy?: () => void;
+  displayCurrency?: DisplayCurrency;
+  onChangeDisplayCurrency?: (currency: DisplayCurrency) => void;
   isAdminManager?: boolean;
   isTeamAuthorized?: boolean;
+  isRootAdmin?: boolean;
   bagCount: number;
   user: User | null;
   topCustomerEval: TopCustomerEvaluation;
@@ -57,8 +62,12 @@ export function Footer({
   onOpenTrackOrder,
   onOpenCart,
   onOpenAdmin,
+  onOpenPrivacy,
+  displayCurrency = 'USD',
+  onChangeDisplayCurrency,
   isAdminManager = false,
   isTeamAuthorized = false,
+  isRootAdmin = false,
   bagCount,
   user,
   topCustomerEval,
@@ -484,17 +493,41 @@ export function Footer({
               onClick={onOpenAdmin}
               className="text-left font-body text-[13px] tracking-[0.03em] hover:underline underline-offset-4 cursor-pointer"
             >
-              {getStudioTriggerLabel(isAdminManager, isTeamAuthorized)}
+              {getStudioTriggerLabel(isAdminManager, isTeamAuthorized, isRootAdmin)}
             </button>
           </div>
 
           <div className="col-span-2 sm:col-span-1 flex flex-col gap-2">
             <span className="font-body text-[11px] tracking-[0.04em] text-[#101010]/70">
-              SHIPPING &amp; RETURNS
+              SHIPPING &amp; PRIVACY
             </span>
             <p className="font-body text-[12px] leading-[1.45] text-[#101010]/85">
               {FOOTER_CONTENT.shippingPolicy}
             </p>
+            <div className="pt-1 flex flex-wrap items-center gap-3">
+              {onOpenPrivacy && (
+                <button
+                  type="button"
+                  onClick={onOpenPrivacy}
+                  className="text-left font-body text-[11px] font-semibold tracking-[0.04em] underline underline-offset-4 cursor-pointer"
+                >
+                  PRIVACY POLICY &amp; DATA
+                </button>
+              )}
+              {onChangeDisplayCurrency && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeDisplayCurrency(
+                      displayCurrency === 'USD' ? 'ETB' : 'USD'
+                    )
+                  }
+                  className="border border-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em] hover:bg-[#101010] hover:text-[#C1FF00] transition-colors cursor-pointer"
+                >
+                  {displayCurrency === 'USD' ? 'USD ($)' : 'ETB (Br)'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

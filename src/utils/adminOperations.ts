@@ -16,18 +16,14 @@ import {
 } from './catalog';
 import type { LngLatPoint } from './mapboxDelivery';
 
+import type { OrderStatus as SharedOrderStatus } from '../../shared/types';
+
 export type TeamMemberRole = 'ADMIN' | 'TEAM';
 export type TeamMemberStatus = 'ACTIVE' | 'PAUSED';
-export type OrderStatus =
-  | 'CONFIRMED'
-  | 'PROCESSING'
-  | 'READY_FOR_PICKUP'
-  | 'OUT_FOR_DELIVERY'
-  | 'SHIPPED'
-  | 'COMPLETED'
-  | 'CANCELLED';
+export type OrderStatus = SharedOrderStatus;
 
 export const ORDER_STATUS_OPTIONS: OrderStatus[] = [
+  'AWAITING_STAFF_CONFIRMATION',
   'CONFIRMED',
   'PROCESSING',
   'READY_FOR_PICKUP',
@@ -39,6 +35,8 @@ export const ORDER_STATUS_OPTIONS: OrderStatus[] = [
 
 export function formatOrderStatusLabel(status: OrderStatus): string {
   switch (status) {
+    case 'AWAITING_STAFF_CONFIRMATION':
+      return 'AWAITING STAFF CONFIRMATION';
     case 'CONFIRMED':
       return 'CONFIRMED';
     case 'PROCESSING':
@@ -219,11 +217,13 @@ export function emailToMemberKey(email: string): string {
 }
 
 export function validateTeamMemberInput(
-  input: NewTeamMemberInput
+  input: NewTeamMemberInput,
+  rootAdminEmailHint?: string
 ): { isValid: boolean; errors: TeamMemberFormErrors } {
   const errors: TeamMemberFormErrors = {};
   const name = input.name.trim();
   const email = input.email.trim().toLowerCase();
+  const effectiveRoot = rootAdminEmailHint ?? (ADMIN_EMAIL || undefined);
 
   if (name.length < 1 || name.length > 80) {
     errors.name = 'Enter a team member name (1–80 characters).';
@@ -234,9 +234,9 @@ export function validateTeamMemberInput(
     email.length > 120 ||
     !SIMPLE_EMAIL_PATTERN.test(email)
   ) {
-    errors.email = 'Enter a valid Google email address.';
-  } else if (isAdminEmail(email)) {
-    errors.email = `${ADMIN_EMAIL} is already the primary root admin.`;
+    errors.email = 'Enter a valid email address.';
+  } else if (isAdminEmail(email, effectiveRoot)) {
+    errors.email = `${effectiveRoot || email} is already the primary root admin.`;
   }
 
   return {
@@ -394,6 +394,7 @@ export function parseOrderRecordDoc(
     .filter((item) => item.productId.length > 0);
 
   const status: OrderStatus =
+    data.status === 'AWAITING_STAFF_CONFIRMATION' ||
     data.status === 'PROCESSING' ||
     data.status === 'READY_FOR_PICKUP' ||
     data.status === 'OUT_FOR_DELIVERY' ||
@@ -416,21 +417,27 @@ export function parseOrderRecordDoc(
   const paymentMethod: PaymentMethod =
     data.paymentMethod === 'PAY_AT_PICKUP' ||
     data.paymentMethod === 'PAY_CARRIER_AT_ARRIVAL' ||
-    data.paymentMethod === 'PAYPAL_BRAINTREE'
+    data.paymentMethod === 'PAYPAL_BRAINTREE' ||
+    data.paymentMethod === 'CHAPA_TELEBIRR'
       ? data.paymentMethod
       : fulfillmentType === 'PICKUP'
-        ? 'PAY_AT_PICKUP'
+        ? 'PAYPAL_BRAINTREE'
         : 'PAY_CARRIER_AT_ARRIVAL';
 
   const paymentStatus: PaymentStatus =
     data.paymentStatus === 'PAID' ||
+    data.paymentStatus === 'REFUNDED' ||
+    data.paymentStatus === 'PENDING_PAYMENT' ||
     data.paymentStatus === 'PENDING_BRAINTREE' ||
+    data.paymentStatus === 'PENDING_CHAPA' ||
     data.paymentStatus === 'UNPAID_ON_ARRIVAL' ||
     data.paymentStatus === 'CANCELLED'
       ? data.paymentStatus
-      : paymentMethod === 'PAYPAL_BRAINTREE'
-        ? 'PENDING_BRAINTREE'
-        : 'UNPAID_ON_ARRIVAL';
+      : paymentMethod === 'CHAPA_TELEBIRR'
+        ? 'PENDING_CHAPA'
+        : paymentMethod === 'PAYPAL_BRAINTREE'
+          ? 'PENDING_BRAINTREE'
+          : 'UNPAID_ON_ARRIVAL';
 
   const braintreeTransactionId =
     typeof data.braintreeTransactionId === 'string' &&
@@ -545,12 +552,13 @@ export function generateVerificationCode(): string {
     const bytes = new Uint8Array(length);
     cryptoApi.getRandomValues(bytes);
     for (let i = 0; i < length; i++) {
-      suffix += VERIFICATION_CHARSET[bytes[i] % VERIFICATION_CHARSET.length];
+      const byteVal = bytes[i] ?? 0;
+      suffix += VERIFICATION_CHARSET.charAt(byteVal % VERIFICATION_CHARSET.length);
     }
   } else {
     for (let i = 0; i < length; i++) {
       const idx = Math.floor(Math.random() * VERIFICATION_CHARSET.length);
-      suffix += VERIFICATION_CHARSET[idx];
+      suffix += VERIFICATION_CHARSET.charAt(idx);
     }
   }
   return `BRN-${suffix}`;
