@@ -62,7 +62,7 @@ jobs:
         run: npm install -g firebase-tools
 
       - name: Run Dirty Dozen & RBAC Firestore Rules tests
-        run: firebase emulators:exec --only firestore --project demo-bernos-rules "npx tsx --test firestore.rules.test.ts"
+        run: firebase emulators:exec --only firestore --project demo-bernos-rules "bunx tsx --test firestore.rules.test.ts"
 
   e2e-storefront:
     name: Playwright Storefront E2E
@@ -84,7 +84,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Chromium browser for Playwright
-        run: npx playwright-core install chromium --with-deps
+        run: bunx playwright-core install chromium --with-deps
 
       - name: Start server and run storefront E2E checks
         env:
