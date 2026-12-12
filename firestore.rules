@@ -49,9 +49,29 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
-    function isRootAdmin() {
+    function hasRootClaim() {
       return isValidEmailToken()
-        && request.auth.token.email.lower() == 'kalebteshome94@gmail.com';
+        && (
+          request.auth.token.role == 'ROOT_ADMIN'
+          || request.auth.token.rootAdmin == true
+          || request.auth.token.email.lower() == 'kalebteshome94@gmail.com'
+        );
+    }
+
+    function hasAdminDoc() {
+      return isValidEmailToken()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isRootAdmin() {
+      return hasRootClaim()
+        || (
+          hasAdminDoc()
+          && (
+            !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
+            || get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'ROOT_ADMIN'
+          )
+        );
     }
 
     function memberKeyFromAuth() {
@@ -66,8 +86,8 @@ service cloud.firestore {
     }
 
     function isAdminManager() {
-      return isRootAdmin()
-        || (isValidEmailToken() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+      return hasRootClaim()
+        || hasAdminDoc()
         || (
           hasActiveTeamRecord()
           && get(/databases/$(database)/documents/teamMembers/$(memberKeyFromAuth())).data.role == 'ADMIN'
@@ -746,7 +766,7 @@ service cloud.firestore {
         || (isTeamMember() && (resource == null || recordBranchId(existing()) == callerBranchId()))
       );
       allow list: if isValidEmailToken() && (
-        request.auth.token.email.lower() == 'kalebteshome94@gmail.com'
+        isRootAdmin()
         || existing().email == request.auth.token.email.lower()
         || existing().addedBy == request.auth.uid
         || (isAdminManager() && 'branchId' in existing() && existing().branchId == callerBranchId())
@@ -754,7 +774,7 @@ service cloud.firestore {
       allow create: if isAdminManager()
         && isValidId(memberId)
         && isValidTeamMember(incoming(), memberId)
-        && incoming().email != 'kalebteshome94@gmail.com'
+        && !(isRootAdmin() && incoming().email == request.auth.token.email.lower())
         && 'branchId' in incoming()
         && (
           isRootAdmin()
@@ -790,7 +810,7 @@ service cloud.firestore {
         );
       allow delete: if isAdminManager()
         && isValidId(memberId)
-        && existing().email != 'kalebteshome94@gmail.com'
+        && !(isRootAdmin() && existing().email == request.auth.token.email.lower())
         && (
           isRootAdmin()
           || (existing().role == 'TEAM' && recordBranchId(existing()) == callerBranchId())
@@ -1095,7 +1115,7 @@ service cloud.firestore {
         || isVerifiedOwner(userId)
       );
       allow list: if isVerifiedAccount() && (
-        (isValidEmailToken() && request.auth.token.email.lower() == 'kalebteshome94@gmail.com')
+        isRootAdmin()
         || existing().userId == request.auth.uid
       );
       allow create: if isVerifiedOwner(userId)
@@ -1125,7 +1145,7 @@ service cloud.firestore {
         || isVerifiedOwner(userId)
       );
       allow list: if isVerifiedAccount() && (
-        (isValidEmailToken() && request.auth.token.email.lower() == 'kalebteshome94@gmail.com')
+        isRootAdmin()
         || existing().userId == request.auth.uid
       );
       allow create: if isVerifiedOwner(userId)

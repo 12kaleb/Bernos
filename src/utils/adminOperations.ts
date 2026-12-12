@@ -205,6 +205,8 @@ export interface StorefrontSummaryMetrics {
   perProductMetrics: ProductMetricRow[];
 }
 
+export type StorefrontSummary = StorefrontSummaryMetrics;
+
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function emailToMemberKey(email: string): string {
@@ -1080,44 +1082,104 @@ export function validateBagStock(
 }
 
 export const GUEST_PREVIEW_ORDERS_STORAGE_KEY = 'bernos_guest_orders_v1';
+export const GUEST_ORDER_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const DELIVERY_SELECTION_STORAGE_KEY = 'bernos_delivery_selection_v1';
 
-export function getLocalGuestOrders(): OrderRecordSummary[] {
+interface StoredGuestOrderRecord extends OrderRecordSummary {
+  savedAtMs?: number;
+}
+
+export function getLocalGuestOrders(nowMs: number = Date.now()): OrderRecordSummary[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(GUEST_PREVIEW_ORDERS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (entry): entry is OrderRecordSummary =>
-          Boolean(entry) &&
-          typeof entry === 'object' &&
-          typeof (entry as OrderRecordSummary).id === 'string' &&
-          typeof (entry as OrderRecordSummary).verificationCode === 'string'
-      )
-      .map((entry) => ({ ...entry, isLocalGuestPreview: true }));
-  } catch {
+    const validRecords: OrderRecordSummary[] = [];
+    let prunedExpired = false;
+
+    for (const entry of parsed) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        typeof (entry as StoredGuestOrderRecord).id !== 'string' ||
+        typeof (entry as StoredGuestOrderRecord).verificationCode !== 'string'
+      ) {
+        prunedExpired = true;
+        continue;
+      }
+      const typed = entry as StoredGuestOrderRecord;
+      const anchorMs =
+        typeof typed.savedAtMs === 'number' && Number.isFinite(typed.savedAtMs)
+          ? typed.savedAtMs
+          : typeof typed.createdAtMs === 'number' && Number.isFinite(typed.createdAtMs)
+            ? typed.createdAtMs
+            : 0;
+
+      if (anchorMs <= 0 || nowMs - anchorMs > GUEST_ORDER_TTL_MS) {
+        prunedExpired = true;
+        continue;
+      }
+      validRecords.push({ ...typed, isLocalGuestPreview: true });
+    }
+
+    if (prunedExpired) {
+      if (validRecords.length === 0) {
+        window.localStorage.removeItem(GUEST_PREVIEW_ORDERS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          GUEST_PREVIEW_ORDERS_STORAGE_KEY,
+          JSON.stringify(validRecords)
+        );
+      }
+    }
+    return validRecords;
+  } catch (err) {
+    console.warn('Could not read local guest orders:', err instanceof Error ? err.message : err);
     return [];
   }
 }
 
-export function saveLocalGuestOrder(order: OrderRecordSummary): void {
+export function saveLocalGuestOrder(
+  order: OrderRecordSummary,
+  nowMs: number = Date.now()
+): void {
   if (typeof window === 'undefined') return;
   try {
-    const existing = getLocalGuestOrders().filter(
+    const existing = getLocalGuestOrders(nowMs).filter(
       (item) => item.id !== order.id
     );
-    const next = [{ ...order, isLocalGuestPreview: true }, ...existing].slice(
-      0,
-      20
-    );
+    const stamped: StoredGuestOrderRecord = {
+      ...order,
+      savedAtMs: nowMs,
+      isLocalGuestPreview: true,
+    };
+    const next = [stamped, ...existing].slice(0, 20);
     window.localStorage.setItem(
       GUEST_PREVIEW_ORDERS_STORAGE_KEY,
       JSON.stringify(next)
     );
-  } catch {
-    // Ignore storage quota errors
+  } catch (err) {
+    console.warn('Could not save local guest order:', err instanceof Error ? err.message : err);
+  }
+}
+
+export function clearLocalGuestOrders(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(GUEST_PREVIEW_ORDERS_STORAGE_KEY);
+  } catch (err) {
+    console.warn('Could not clear local guest orders:', err instanceof Error ? err.message : err);
+  }
+}
+
+export function clearPersistedDeliverySelection(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(DELIVERY_SELECTION_STORAGE_KEY);
+  } catch (err) {
+    console.warn('Could not clear persisted delivery selection:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -1141,7 +1203,7 @@ export function updateLocalGuestOrderStatus(
       GUEST_PREVIEW_ORDERS_STORAGE_KEY,
       JSON.stringify(updated)
     );
-  } catch {
-    // Ignore storage quota errors
+  } catch (err) {
+    console.warn('Could not update local guest order status:', err instanceof Error ? err.message : err);
   }
 }

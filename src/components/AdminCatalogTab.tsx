@@ -350,11 +350,12 @@ export function AdminCatalogTab({
         maxDimension: MAX_CATALOG_IMAGE_DIMENSION,
         maxLength: MAX_CATALOG_IMAGE_DATA_LENGTH,
       });
-      handleFieldChange('image', dataUrl);
+      const uploaded = await uploadImageToBackend(dataUrl);
+      handleFieldChange('image', uploaded.url);
       setImportedFileName(file.name);
     } catch (error) {
       setImageImportError(
-        error instanceof Error ? error.message : 'Could not import image.'
+        error instanceof Error ? error.message : 'Could not upload image.'
       );
     } finally {
       setImageImportBusy(false);
@@ -902,19 +903,21 @@ export function AdminCatalogTab({
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>
                   {imageImportBusy
-                    ? 'IMPORTING...'
+                    ? 'UPLOADING...'
                     : isImageDragOver
                       ? 'DROP IMAGE HERE'
-                      : form.image.startsWith('data:image/')
-                        ? 'REPLACE IMPORTED IMAGE'
-                        : 'IMPORT IMAGE'}
+                      : form.image.startsWith('data:image/') ||
+                          form.image.startsWith('/api/uploads/')
+                        ? 'REPLACE UPLOADED IMAGE'
+                        : 'UPLOAD IMAGE'}
                 </span>
               </button>
 
-              {form.image.startsWith('data:image/') ? (
+              {form.image.startsWith('data:image/') ||
+              form.image.startsWith('/api/uploads/') ? (
                 <div className="flex items-center gap-2 border border-[#101010]/20 bg-white px-3 py-2">
                   <span className="font-body text-[11px] text-[#101010] truncate max-w-[200px]">
-                    {importedFileName || 'Imported photo ready'}
+                    {importedFileName || 'Uploaded photo ready'}
                   </span>
                   <button
                     type="button"

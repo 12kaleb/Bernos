@@ -1,147 +1,113 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Heart } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
-import { Navbar } from './components/Navbar';
-import { HeroSection } from './components/HeroSection';
-import { StatementBanner } from './components/StatementBanner';
-import { DropSection } from './components/DropSection';
+import type { AccountModalTab } from './components/AccountAuthModal';
+import { BagToast } from './components/BagToast';
 import { BestSellersSection } from './components/BestSellersSection';
-import { LookbookSection } from './components/LookbookSection';
+import { DropSection } from './components/DropSection';
 import { FitBuilderSection } from './components/FitBuilderSection';
-import { StorySection } from './components/StorySection';
+import { FlyToBagLayer } from './components/FlyToBagLayer';
 import { Footer } from './components/Footer';
-import { ExploreClothesModal } from './components/ExploreClothesModal';
-import { ProductDetailsModal } from './components/ProductDetailsModal';
-import { CartDrawer } from './components/CartDrawer';
-import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
-import { BagToast, type BagToastItem } from './components/BagToast';
-import { FlyToBagLayer, type ActiveFlyItem } from './components/FlyToBagLayer';
-import {
-  AccountAuthModal,
-  type AccountModalTab,
-} from './components/AccountAuthModal';
-import { AdminClothModal } from './components/AdminClothModal';
-import { OrderTrackingModal } from './components/OrderTrackingModal';
-import { TeamInviteAcceptModal } from './components/TeamInviteAcceptModal';
-import { auth } from './firebase';
-import { DEFAULT_USD_TO_ETB_RATE } from '../shared/money';
+import { HeroSection } from './components/HeroSection';
+import { LookbookSection } from './components/LookbookSection';
+import { Navbar } from './components/Navbar';
+import { StatementBanner } from './components/StatementBanner';
+import { StorySection } from './components/StorySection';
+import type { OrderRecordedResult } from './hooks/useCheckout';
+
+const AccountAuthModal = lazy(() =>
+  import('./components/AccountAuthModal').then((m) => ({
+    default: m.AccountAuthModal,
+  }))
+);
+const AdminClothModal = lazy(() =>
+  import('./components/AdminClothModal').then((m) => ({
+    default: m.AdminClothModal,
+  }))
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({
+    default: m.CartDrawer,
+  }))
+);
+const ExploreClothesModal = lazy(() =>
+  import('./components/ExploreClothesModal').then((m) => ({
+    default: m.ExploreClothesModal,
+  }))
+);
+const OrderTrackingModal = lazy(() =>
+  import('./components/OrderTrackingModal').then((m) => ({
+    default: m.OrderTrackingModal,
+  }))
+);
+const PrivacyPolicyModal = lazy(() =>
+  import('./components/PrivacyPolicyModal').then((m) => ({
+    default: m.PrivacyPolicyModal,
+  }))
+);
+const ProductDetailsModal = lazy(() =>
+  import('./components/ProductDetailsModal').then((m) => ({
+    default: m.ProductDetailsModal,
+  }))
+);
+const TeamInviteAcceptModal = lazy(() =>
+  import('./components/TeamInviteAcceptModal').then((m) => ({
+    default: m.TeamInviteAcceptModal,
+  }))
+);
 import type { DisplayCurrency } from '../shared/types';
-import { useProductRouting } from './hooks/useProductRouting';
-import {
-  ALL_CLOTHES,
-  FIT_PRESETS,
-  LOOKBOOK_SECTION,
-  type FitPreset,
-  type LookbookEntry,
-  type ModelGender,
-  type ProductItem,
+import type {
+  FitPreset,
+  ModelGender,
+  ProductItem,
 } from './data/collection';
-import {
-  DEFAULT_SHOP_LOCATION,
-  DEFAULT_SHOP_LOCATIONS,
-  resolveActiveShop,
-  type ShopLocation,
-} from './data/shops';
-import { isVerifiedFirebaseUser } from './utils/authVerification';
-import {
-  addTeamMemberOnBackend,
-  cancelOrderOnBackend,
-  deleteCustomShopOnBackend,
-  fetchBackendSession,
-  fetchLookbookFramesFromBackend,
-  fetchMyOrdersFromBackend,
-  fetchPaymentConfig,
-  fetchShopLocationsFromBackend,
-  lookupOrderByCodeOnBackend,
-  removeTeamMemberOnBackend,
-  restoreDefaultShopsOnBackend,
-  saveCustomShopOnBackend,
-  selectActiveShopOnBackend,
-  updateBackendOrderStatus,
-  updateTeamMemberOnBackend,
-  type BackendLookbookFrame,
-  type BackendOrderRecord,
-  type BackendSessionInfo,
-} from './utils/backendApi';
-import {
-  addFitBundleToBag,
-  addItemToBag,
-  calculateFitBundleQuote,
-  formatCurrency,
-  getBagCount,
-  getDetailedBagItems,
-  removeBagItem,
-  updateBagItemQuantity,
-  type BagEntry,
-  type FitSelectionMap,
-} from './utils/catalog';
-import { ensureUserProfile } from './utils/firebaseSavedFits';
-import {
-  isAdminEmail,
-  isAuthorizedAdmin,
-  mergeCatalogProducts,
-  type ClothDocumentUpdatePayload,
-  type ClothDocumentWritePayload,
-  type RemoteProductItem,
+import { useBagManager } from './hooks/useBagManager';
+import { useProductRouting } from './hooks/useProductRouting';
+import { useStorefrontSync } from './hooks/useStorefrontSync';
+import type {
+  ClothDocumentUpdatePayload,
+  ClothDocumentWritePayload,
 } from './utils/adminCatalog';
 import {
-  checkUserAdminRecord,
-  createRemoteCloth,
-  createRemoteStyledFit,
-  deleteRemoteCloth,
-  deleteRemoteStyledFit,
-  subscribeToRemoteClothes,
-  subscribeToRemoteStyledFits,
-  updateRemoteCloth,
-  updateRemoteStyledFit,
-} from './utils/firebaseCatalog';
-import {
-  fitPresetToSelectionMap,
-  mergeStyledFits,
-  type RemoteFitPreset,
-  type StyledFitUpdatePayload,
-  type StyledFitWritePayload,
-} from './utils/styledFits';
-import {
-  canAddFitBundleToBag,
-  canAddProductToBag,
   getEffectiveProductLikes,
   getEffectiveProductStock,
-  normalizeBranchId,
-  resolveBranchShortLabel,
   type OrderRecordSummary,
   type OrderStatus,
-  type ProductStatsRecord,
-  type TeamMemberRecord,
   type TeamMemberRole,
   type TeamMemberStatus,
   type TeamMemberWritePayload,
 } from './utils/adminOperations';
 import {
-  evaluateTopCustomerEligibility,
-  type CustomerStatsRecord,
-  type ExclusiveWaitlistEntry,
-  type WaitlistPreferredCategory,
-  type WaitlistStatus,
+  addTeamMemberOnBackend,
+  cancelOrderOnBackend,
+  fetchMyOrdersFromBackend,
+  lookupOrderByCodeOnBackend,
+  removeTeamMemberOnBackend,
+  updateBackendOrderStatus,
+  updateTeamMemberOnBackend,
+  type BackendOrderRecord,
+} from './utils/backendApi';
+import { getDetailedBagItems, type FitSelectionMap } from './utils/catalog';
+import type {
+  WaitlistPreferredCategory,
+  WaitlistStatus,
 } from './utils/exclusiveWaitlist';
 import {
+  createRemoteCloth,
+  createRemoteStyledFit,
+  deleteRemoteCloth,
+  deleteRemoteStyledFit,
+  updateRemoteCloth,
+  updateRemoteStyledFit,
+} from './utils/firebaseCatalog';
+import {
   cancelAndRestockOrderRemote,
-  checkOwnTeamMembership,
   deleteTeamMemberRemote,
   inviteAllWaitingTopCustomersRemote,
   joinExclusiveWaitlistRemote,
   leaveExclusiveWaitlistRemote,
   lookupOrderByVerificationCodeRemote,
   recordCheckoutOrderRemote,
-  subscribeToExclusiveWaitlistAdmin,
-  subscribeToOrders,
-  subscribeToOwnCustomerStats,
-  subscribeToOwnWaitlistEntry,
-  subscribeToProductStats,
-  subscribeToTeamRoster,
-  subscribeToUserOrders,
-  subscribeToUserProductLikes,
   toggleProductLikeRemote,
   updateOrderStatusRemote,
   updateProductSizeStockRemote,
@@ -155,17 +121,13 @@ import {
   scrollToSection,
   type ActiveSection,
 } from './utils/navigation';
-import {
-  computeFlyArcKeyframes,
-  findVisibleBagTargetElement,
-  toFlyRect,
-  type FlyOriginPayload,
-  type FlyTargetScope,
-} from './utils/flyToBag';
 import { extractInviteTokenFromSearch } from './utils/passwordPolicy';
+import {
+  fitPresetToSelectionMap,
+  type StyledFitUpdatePayload,
+  type StyledFitWritePayload,
+} from './utils/styledFits';
 
-const BAG_STORAGE_KEY = 'bernos_shopping_bag_v1';
-const GUEST_LIKES_STORAGE_KEY = 'bernos_guest_likes_v1';
 const DISPLAY_CURRENCY_STORAGE_KEY = 'bernos_display_currency_v1';
 
 const INITIAL_FIT_SELECTIONS: FitSelectionMap = {
@@ -185,59 +147,10 @@ function loadInitialDisplayCurrency(): DisplayCurrency {
   }
 }
 
-function loadInitialBag(): BagEntry[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(BAG_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (entry): entry is BagEntry =>
-          typeof entry?.productId === 'string' &&
-          typeof entry?.size === 'string' &&
-          typeof entry?.quantity === 'number' &&
-          entry.quantity > 0 &&
-          (entry.bundleId === undefined || typeof entry.bundleId === 'string')
-      )
-      .map((entry) =>
-        entry.bundleId
-          ? {
-              productId: entry.productId,
-              size: entry.size,
-              quantity: entry.quantity,
-              bundleId: entry.bundleId,
-            }
-          : {
-              productId: entry.productId,
-              size: entry.size,
-              quantity: entry.quantity,
-            }
-      );
-  } catch {
-    return [];
-  }
-}
-
-function loadInitialGuestLikes(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(GUEST_LIKES_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(
-      parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
-    );
-  } catch {
-    return new Set();
-  }
-}
-
 export default function App() {
   const [isExploreOpen, setIsExploreOpen] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [hasOpenedCart, setHasOpenedCart] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<AccountModalTab>('OVERVIEW');
   const [isTrackOrderOpen, setIsTrackOrderOpen] = useState(false);
@@ -255,293 +168,26 @@ export default function App() {
   const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>(
     loadInitialDisplayCurrency
   );
-  const [usdToEtbRate, setUsdToEtbRate] = useState<number>(
-    DEFAULT_USD_TO_ETB_RATE
-  );
   const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(
     null
   );
-  const [bag, setBag] = useState<BagEntry[]>(loadInitialBag);
   const [activeSection, setActiveSection] = useState<ActiveSection>('top');
   const [fitGender, setFitGender] = useState<ModelGender>('MEN');
   const [fitSelections, setFitSelections] = useState<FitSelectionMap>(
     INITIAL_FIT_SELECTIONS
   );
-  const [remoteClothes, setRemoteClothes] = useState<RemoteProductItem[]>([]);
-  const allClothes = useMemo(
-    () => mergeCatalogProducts(ALL_CLOTHES, remoteClothes),
-    [remoteClothes]
-  );
-  const [remoteStyledFits, setRemoteStyledFits] = useState<RemoteFitPreset[]>(
-    []
-  );
-  const allStyledFits = useMemo(
-    () => mergeStyledFits(FIT_PRESETS, remoteStyledFits),
-    [remoteStyledFits]
-  );
 
-  const [backendLookbook, setBackendLookbook] = useState<{
-    frames: BackendLookbookFrame[];
-    deletedDefaultIds: string[];
-  }>({ frames: [], deletedDefaultIds: [] });
-
-  const [shopLocations, setShopLocations] = useState<ShopLocation[]>(
-    DEFAULT_SHOP_LOCATIONS
-  );
-  const [activeShopId, setActiveShopId] = useState<string>(
-    DEFAULT_SHOP_LOCATION.id
-  );
-  const [deletedDefaultShopIds, setDeletedDefaultShopIds] = useState<string[]>([]);
-  const [shopsLoaded, setShopsLoaded] = useState(false);
-  const activeShop = useMemo(
-    () => resolveActiveShop(shopLocations, activeShopId),
-    [shopLocations, activeShopId]
-  );
-
-  const activeLookbookEntries = useMemo<LookbookEntry[]>(() => {
-    const deletedSet = new Set(backendLookbook.deletedDefaultIds);
-    const frameById = new Map(backendLookbook.frames.map((f) => [f.id, f]));
-    const defaultsRemaining = LOOKBOOK_SECTION.looks
-      .filter((def) => !deletedSet.has(def.id))
-      .map((def) => frameById.get(def.id) ?? def);
-    const extraFrames = backendLookbook.frames.filter(
-      (f) => !LOOKBOOK_SECTION.looks.some((def) => def.id === f.id)
-    );
-    return [...extraFrames, ...defaultsRemaining];
-  }, [backendLookbook]);
-
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [authRevision, setAuthRevision] = useState(0);
-  const [authReady, setAuthReady] = useState(false);
-  const [profileReadyUid, setProfileReadyUid] = useState<string | null>(null);
-  const [hasAdminRecord, setHasAdminRecord] = useState(false);
-  const [teamMembership, setTeamMembership] = useState<TeamMemberRecord | null>(
-    null
-  );
-  const [teamMembers, setTeamMembers] = useState<TeamMemberRecord[]>([]);
-  const [orders, setOrders] = useState<OrderRecordSummary[]>([]);
-  const [userOrders, setUserOrders] = useState<OrderRecordSummary[]>([]);
-  const [backendMyOrders, setBackendMyOrders] = useState<BackendOrderRecord[]>(
-    []
-  );
-  const [customerStats, setCustomerStats] = useState<CustomerStatsRecord | null>(
-    null
-  );
-  const [waitlistEntry, setWaitlistEntry] =
-    useState<ExclusiveWaitlistEntry | null>(null);
-  const [waitlistEntries, setWaitlistEntries] = useState<
-    ExclusiveWaitlistEntry[]
-  >([]);
-  const [statsMap, setStatsMap] = useState<Record<string, ProductStatsRecord>>(
-    {}
-  );
-  const [guestLikedIds, setGuestLikedIds] = useState<Set<string>>(
-    loadInitialGuestLikes
-  );
-  const [remoteLikedIds, setRemoteLikedIds] = useState<Set<string>>(
-    () => new Set()
-  );
-
-  const syncedLikesUidRef = useRef<string | null>(null);
   const lookedUpOrdersRef = useRef<Map<string, OrderRecordSummary>>(new Map());
-  const guestLikedIdsRef = useRef(guestLikedIds);
-  guestLikedIdsRef.current = guestLikedIds;
 
-  const [bagToast, setBagToast] = useState<BagToastItem | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-  const [flyingItems, setFlyingItems] = useState<ActiveFlyItem[]>([]);
-  const [bagPulseByScope, setBagPulseByScope] = useState<
-    Record<FlyTargetScope, number>
-  >({
-    navbar: 0,
-    explore: 0,
-    product: 0,
+  const sync = useStorefrontSync();
+  const bagManager = useBagManager({
+    allClothes: sync.allClothes,
+    statsMap: sync.statsMap,
+    hasExclusiveAccess: sync.hasExclusiveAccess,
   });
-  const flySequenceRef = useRef(0);
-  const flySafetyTimersRef = useRef<Map<number, number>>(new Map());
-
-  const [backendSession, setBackendSession] =
-    useState<BackendSessionInfo | null>(null);
-
-  const isVerifiedMember = useMemo(
-    () => isVerifiedFirebaseUser(authUser),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authUser, authRevision]
-  );
-
-  const isRootAdmin = Boolean(
-    backendSession?.user?.isRootAdmin || isAdminEmail(authUser?.email)
-  );
-  const isAdminManager = Boolean(
-    backendSession?.user?.isAdminManager ||
-      isAuthorizedAdmin(authUser, hasAdminRecord) ||
-      (teamMembership?.status === 'ACTIVE' && teamMembership.role === 'ADMIN')
-  );
-  const isTeamAuthorized = Boolean(
-    backendSession?.user?.isTeamAuthorized ||
-      isAdminManager ||
-      teamMembership?.status === 'ACTIVE'
-  );
-  const callerBranchId = isRootAdmin
-    ? 'ALL'
-    : normalizeBranchId(
-        backendSession?.user?.branchId || teamMembership?.branchId
-      );
-  const callerBranchName = isRootAdmin
-    ? 'ALL BRANCHES'
-    : backendSession?.user?.branchName ||
-      teamMembership?.branchName ||
-      resolveBranchShortLabel(callerBranchId, shopLocations);
-
-  const mergedUserOrders = useMemo<OrderRecordSummary[]>(() => {
-    const backendByOrderNo = new Map(
-      backendMyOrders.map((b) => [b.orderNumber, b])
-    );
-    const seenOrderNumbers = new Set<string>();
-    const combined: OrderRecordSummary[] = userOrders.map((order) => {
-      seenOrderNumbers.add(order.orderNumber);
-      const backendMatch = backendByOrderNo.get(order.orderNumber);
-      if (!backendMatch) return order;
-      const effectiveStatus =
-        backendMatch.status === 'CANCELLED' ||
-        order.status === 'CONFIRMED' ||
-        backendMatch.updatedAtMs > (order.createdAtMs ?? 0)
-          ? backendMatch.status
-          : order.status;
-      return {
-        ...order,
-        status: effectiveStatus,
-        paymentStatus: backendMatch.paymentStatus ?? order.paymentStatus,
-        braintreeTransactionId:
-          backendMatch.braintreeTransactionId ?? order.braintreeTransactionId,
-        branchId: backendMatch.branchId ?? order.branchId,
-        branchName: backendMatch.branchName ?? order.branchName,
-        customerPhone: order.customerPhone || backendMatch.customerPhone,
-        deliveryNote: order.deliveryNote || backendMatch.deliveryNote,
-      };
-    });
-
-    for (const bOrder of backendMyOrders) {
-      if (seenOrderNumbers.has(bOrder.orderNumber)) continue;
-      combined.push({
-        id: bOrder.id,
-        orderNumber: bOrder.orderNumber,
-        buyerUid: bOrder.buyerUid,
-        customerName: bOrder.customerName,
-        email: bOrder.email,
-        customerPhone: bOrder.customerPhone,
-        shippingAddress: bOrder.shippingAddress,
-        deliveryNote: bOrder.deliveryNote,
-        fulfillmentType: bOrder.fulfillmentType,
-        paymentMethod: bOrder.paymentMethod,
-        paymentStatus: bOrder.paymentStatus,
-        braintreeTransactionId: bOrder.braintreeTransactionId,
-        branchId: bOrder.branchId,
-        branchName: bOrder.branchName,
-        verificationCode: bOrder.verificationCode,
-        itemCount: bOrder.itemCount,
-        subtotal: bOrder.subtotal,
-        bundleDiscount: bOrder.bundleDiscount,
-        shipping: bOrder.shipping,
-        deliveryDistanceKm: bOrder.deliveryDistanceKm,
-        driverDeliveryFee: bOrder.driverDeliveryFee,
-        deliveryCoordinates: bOrder.deliveryCoordinates,
-        total: bOrder.total,
-        items: bOrder.items,
-        status: bOrder.status,
-        createdAtMs: bOrder.createdAtMs,
-      });
-    }
-
-    combined.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
-    return combined;
-  }, [userOrders, backendMyOrders]);
-
-  const topCustomerEval = useMemo(
-    () => evaluateTopCustomerEligibility(mergedUserOrders, customerStats),
-    [mergedUserOrders, customerStats]
-  );
-  const hasExclusiveAccess = topCustomerEval.isEligible || isTeamAuthorized;
-  const exclusiveClothesCount = useMemo(
-    () => allClothes.filter((item) => item.isExclusive).length,
-    [allClothes]
-  );
-
-  const refreshLookbookFrames = async () => {
-    try {
-      const data = await fetchLookbookFramesFromBackend();
-      setBackendLookbook(data);
-    } catch {
-      // Fall back to static default lookbook frames cleanly
-    }
-  };
-
-  const refreshShopLocations = async () => {
-    try {
-      const data = await fetchShopLocationsFromBackend();
-      if (Array.isArray(data.shops) && data.shops.length > 0) {
-        setShopLocations(data.shops);
-        setActiveShopId(data.activeShopId);
-        setDeletedDefaultShopIds(
-          Array.isArray(data.deletedDefaultIds) ? data.deletedDefaultIds : []
-        );
-      }
-    } catch {
-      // Fall back to default built-in shop locations cleanly
-    } finally {
-      setShopsLoaded(true);
-    }
-  };
-
-  const handleSelectActiveShop = async (shopId: string) => {
-    const data = await selectActiveShopOnBackend(shopId);
-    setShopLocations(data.shops);
-    setActiveShopId(data.activeShopId);
-    setDeletedDefaultShopIds(
-      Array.isArray(data.deletedDefaultIds) ? data.deletedDefaultIds : []
-    );
-  };
-
-  const handleSaveCustomShop = async (input: {
-    id?: string;
-    name: string;
-    shortLabel?: string;
-    address: string;
-    city: string;
-    country: string;
-    postalCode?: string;
-    phoneHint?: string;
-    coordinates: { lng: number; lat: number };
-    setActive?: boolean;
-  }) => {
-    const data = await saveCustomShopOnBackend(input);
-    setShopLocations(data.shops);
-    setActiveShopId(data.activeShopId);
-    setDeletedDefaultShopIds(
-      Array.isArray(data.deletedDefaultIds) ? data.deletedDefaultIds : []
-    );
-  };
-
-  const handleDeleteCustomShop = async (shopId: string) => {
-    const data = await deleteCustomShopOnBackend(shopId);
-    setShopLocations(data.shops);
-    setActiveShopId(data.activeShopId);
-    setDeletedDefaultShopIds(
-      Array.isArray(data.deletedDefaultIds) ? data.deletedDefaultIds : []
-    );
-  };
-
-  const handleRestoreDefaultShops = async () => {
-    const data = await restoreDefaultShopsOnBackend();
-    setShopLocations(data.shops);
-    setActiveShopId(data.activeShopId);
-    setDeletedDefaultShopIds(
-      Array.isArray(data.deletedDefaultIds) ? data.deletedDefaultIds : []
-    );
-  };
 
   useProductRouting({
-    products: allClothes,
+    products: sync.allClothes,
     selectedProduct,
     setSelectedProduct,
     isPrivacyOpen,
@@ -549,314 +195,24 @@ export default function App() {
   });
 
   useEffect(() => {
+    if (isCartOpen) {
+      setHasOpenedCart(true);
+    }
+  }, [isCartOpen]);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(
         DISPLAY_CURRENCY_STORAGE_KEY,
         displayCurrency
       );
-    } catch {
-      // Ignore storage quota errors
+    } catch (err) {
+      console.warn(
+        'Could not persist display currency:',
+        err instanceof Error ? err.message : err
+      );
     }
   }, [displayCurrency]);
-
-  useEffect(() => {
-    void refreshLookbookFrames();
-    void refreshShopLocations();
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void fetchPaymentConfig(activeShop.id)
-      .then((cfg) => {
-        if (
-          active &&
-          typeof cfg.usdToEtbRate === 'number' &&
-          Number.isFinite(cfg.usdToEtbRate) &&
-          cfg.usdToEtbRate > 0
-        ) {
-          setUsdToEtbRate(cfg.usdToEtbRate);
-        }
-      })
-      .catch(() => {
-        // Keep default USD/ETB rate
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeShop.id]);
-
-  useEffect(() => {
-    const unsubscribe = subscribeToRemoteClothes((items) => {
-      setRemoteClothes(items);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    const unsubscribe = subscribeToRemoteStyledFits((fits) => {
-      setRemoteStyledFits(fits);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    const unsubscribe = subscribeToProductStats((nextStats) => {
-      setStatsMap(nextStats);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        GUEST_LIKES_STORAGE_KEY,
-        JSON.stringify(Array.from(guestLikedIds))
-      );
-    } catch {
-      // Ignore storage quota errors cleanly
-    }
-  }, [guestLikedIds]);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setAuthUser(nextUser);
-      setAuthRevision((n) => n + 1);
-      setAuthReady(true);
-      if (!nextUser) {
-        setBackendSession(null);
-        setProfileReadyUid(null);
-        setHasAdminRecord(false);
-        setTeamMembership(null);
-        setTeamMembers([]);
-        setOrders([]);
-        setUserOrders([]);
-        setBackendMyOrders([]);
-        setCustomerStats(null);
-        setWaitlistEntry(null);
-        setWaitlistEntries([]);
-        setRemoteLikedIds(new Set());
-        syncedLikesUidRef.current = null;
-      }
-    });
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    if (!authReady || !authUser || !isVerifiedMember) {
-      setProfileReadyUid(null);
-      return;
-    }
-    let cancelled = false;
-    void ensureUserProfile(authUser)
-      .then(() => {
-        if (!cancelled) {
-          setProfileReadyUid(authUser.uid);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setProfileReadyUid(null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, authUser, isVerifiedMember]);
-
-  useEffect(() => {
-    if (!authReady || !authUser || !authUser.emailVerified) {
-      setHasAdminRecord(false);
-      setTeamMembership(null);
-      setBackendSession(null);
-      return;
-    }
-    let cancelled = false;
-    void Promise.all([
-      checkUserAdminRecord(authUser.uid).catch(() => false),
-      authUser.email
-        ? checkOwnTeamMembership(authUser.email).catch(() => null)
-        : Promise.resolve(null),
-      fetchBackendSession().catch(() => null),
-    ]).then(([exists, membership, sessionInfo]) => {
-      if (!cancelled) {
-        setHasAdminRecord(exists);
-        setTeamMembership(membership);
-        setBackendSession(sessionInfo);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, authUser, authRevision]);
-
-  useEffect(() => {
-    if (!authReady || !authUser || !isVerifiedMember) return;
-    const uid = authUser.uid;
-    const unsubscribe = subscribeToUserProductLikes(uid, (remoteSet) => {
-      setRemoteLikedIds(remoteSet);
-      if (syncedLikesUidRef.current !== uid) {
-        syncedLikesUidRef.current = uid;
-        const guestIds = Array.from(guestLikedIdsRef.current);
-        const toSync = guestIds.filter((id) => !remoteSet.has(id));
-        if (toSync.length > 0) {
-          void Promise.all(
-            toSync.map((productId) =>
-              toggleProductLikeRemote({
-                productId,
-                userId: uid,
-                shouldLike: true,
-              })
-            )
-          ).then(() => {
-            setGuestLikedIds((prev) => {
-              const next = new Set(prev);
-              for (const id of toSync) {
-                next.delete(id);
-              }
-              return next;
-            });
-          });
-        }
-      }
-    });
-    return () => unsubscribe();
-  }, [authReady, authUser, isVerifiedMember]);
-
-  useEffect(() => {
-    if (
-      !authReady ||
-      !authUser ||
-      !authUser.emailVerified ||
-      !authUser.email ||
-      !isAdminManager
-    ) {
-      setTeamMembers([]);
-      return;
-    }
-    const unsubscribe = subscribeToTeamRoster(
-      {
-        userEmail: authUser.email,
-        userUid: authUser.uid,
-        branchId: callerBranchId,
-        isRootAdmin,
-      },
-      (members) => setTeamMembers(members)
-    );
-    return () => unsubscribe();
-  }, [authReady, authUser, authRevision, isAdminManager, isRootAdmin, callerBranchId]);
-
-  useEffect(() => {
-    if (
-      !authReady ||
-      !authUser ||
-      !authUser.emailVerified ||
-      !authUser.email ||
-      !isAdminManager
-    ) {
-      setOrders([]);
-      return;
-    }
-    const unsubscribe = subscribeToOrders(
-      {
-        userEmail: authUser.email,
-        userUid: authUser.uid,
-        isRootAdmin,
-        isAdminManager,
-        branchId: callerBranchId,
-      },
-      (nextOrders) => setOrders(nextOrders)
-    );
-    return () => unsubscribe();
-  }, [authReady, authUser, authRevision, isAdminManager, isRootAdmin, callerBranchId]);
-
-  useEffect(() => {
-    if (!authReady || !authUser || !isVerifiedMember) {
-      setUserOrders([]);
-      setBackendMyOrders([]);
-      return;
-    }
-    const unsubscribe = subscribeToUserOrders(
-      authUser.uid,
-      (nextOrders) => setUserOrders(nextOrders),
-      () => setUserOrders([])
-    );
-    let cancelled = false;
-    void fetchMyOrdersFromBackend()
-      .then((mine) => {
-        if (!cancelled) {
-          setBackendMyOrders(mine);
-        }
-      })
-      .catch(() => {
-        // Offline/backend optional fallback
-      });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [authReady, authUser, isVerifiedMember]);
-
-  useEffect(() => {
-    if (!authReady || !authUser || !isVerifiedMember) {
-      setCustomerStats(null);
-      setWaitlistEntry(null);
-      return;
-    }
-    const unsubStats = subscribeToOwnCustomerStats(
-      authUser.uid,
-      (nextStats) => setCustomerStats(nextStats),
-      () => setCustomerStats(null)
-    );
-    const unsubWaitlist = subscribeToOwnWaitlistEntry(
-      authUser.uid,
-      (nextEntry) => setWaitlistEntry(nextEntry),
-      () => setWaitlistEntry(null)
-    );
-    return () => {
-      unsubStats();
-      unsubWaitlist();
-    };
-  }, [authReady, authUser, isVerifiedMember]);
-
-  useEffect(() => {
-    if (
-      !authReady ||
-      !authUser ||
-      !authUser.emailVerified ||
-      !authUser.email ||
-      !isAdminManager
-    ) {
-      setWaitlistEntries([]);
-      return;
-    }
-    const unsubscribe = subscribeToExclusiveWaitlistAdmin(
-      { userEmail: authUser.email, userUid: authUser.uid },
-      (entries) => setWaitlistEntries(entries),
-      () => setWaitlistEntries([])
-    );
-    return () => unsubscribe();
-  }, [authReady, authUser, authRevision, isAdminManager]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(BAG_STORAGE_KEY, JSON.stringify(bag));
-    } catch {
-      // Ignore storage quota errors cleanly
-    }
-  }, [bag]);
-
-  useEffect(() => {
-    const safetyTimers = flySafetyTimersRef.current;
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      for (const timer of safetyTimers.values()) {
-        window.clearTimeout(timer);
-      }
-      safetyTimers.clear();
-    };
-  }, []);
 
   useEffect(() => {
     const updateActiveSection = () => {
@@ -887,198 +243,6 @@ export default function App() {
     return () => window.removeEventListener('scroll', updateActiveSection);
   }, []);
 
-  const showToast = (nextToast: BagToastItem) => {
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setBagToast(nextToast);
-    toastTimerRef.current = window.setTimeout(() => {
-      setBagToast(null);
-    }, 3800);
-  };
-
-  const handleFlightComplete = (id: number, targetScope: FlyTargetScope) => {
-    const existingTimer = flySafetyTimersRef.current.get(id);
-    if (existingTimer !== undefined) {
-      window.clearTimeout(existingTimer);
-      flySafetyTimersRef.current.delete(id);
-    }
-    let removedAny = false;
-    setFlyingItems((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      removedAny = next.length !== prev.length;
-      return next;
-    });
-    if (removedAny) {
-      setBagPulseByScope((prev) => ({
-        ...prev,
-        [targetScope]: prev[targetScope] + 1,
-      }));
-    }
-  };
-
-  const triggerFlyToBag = (origin?: FlyOriginPayload) => {
-    if (!origin || typeof window === 'undefined') return;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      return;
-    }
-    const targetEl = findVisibleBagTargetElement(origin.preferredTarget);
-    if (!targetEl) return;
-
-    const targetRect = toFlyRect(targetEl.getBoundingClientRect());
-    const resolvedScope =
-      (targetEl.dataset.bagTarget as FlyTargetScope | undefined) ??
-      origin.preferredTarget ??
-      'navbar';
-    const arc = computeFlyArcKeyframes(origin.sourceRect, targetRect);
-
-    flySequenceRef.current += 1;
-    const flyId = flySequenceRef.current;
-    const nextItem: ActiveFlyItem = {
-      id: flyId,
-      imageSrc: origin.imageSrc,
-      alt: origin.alt,
-      badgeText: origin.badgeText,
-      arc,
-      targetScope: resolvedScope,
-    };
-
-    setFlyingItems((prev) => [...prev.slice(-5), nextItem]);
-
-    const safetyDelayMs = Math.round(arc.durationSec * 1000) + 300;
-    const timer = window.setTimeout(() => {
-      handleFlightComplete(flyId, resolvedScope);
-    }, safetyDelayMs);
-    flySafetyTimersRef.current.set(flyId, timer);
-  };
-
-  const handleAddToBag = (
-    productId: string,
-    size: string,
-    origin?: FlyOriginPayload
-  ) => {
-    const addedProduct = allClothes.find((item) => item.id === productId);
-    if (!addedProduct) return;
-
-    const eligibility = canAddProductToBag({
-      product: addedProduct,
-      size,
-      bag,
-      statsMap,
-      addQuantity: 1,
-      hasExclusiveAccess,
-    });
-    if (!eligibility.allowed) return;
-
-    setBag((prev) => {
-      const latestCheck = canAddProductToBag({
-        product: addedProduct,
-        size,
-        bag: prev,
-        statsMap,
-        addQuantity: 1,
-        hasExclusiveAccess,
-      });
-      if (!latestCheck.allowed) return prev;
-      return addItemToBag(prev, productId, size);
-    });
-
-    triggerFlyToBag(origin);
-
-    showToast({
-      id: Date.now(),
-      product: addedProduct,
-      size,
-    });
-  };
-
-  const handleAddFitToBag = (
-    selections: FitSelectionMap,
-    origin?: FlyOriginPayload
-  ) => {
-    const quote = calculateFitBundleQuote(selections, allClothes);
-    if (!quote.isEligible) return;
-
-    const bundleStock = canAddFitBundleToBag(
-      selections,
-      allClothes,
-      bag,
-      statsMap,
-      hasExclusiveAccess
-    );
-    if (!bundleStock.allowed) return;
-
-    const bundleId = `fit-${Date.now()}`;
-    setBag((prev) => {
-      const latestStock = canAddFitBundleToBag(
-        selections,
-        allClothes,
-        prev,
-        statsMap,
-        hasExclusiveAccess
-      );
-      if (!latestStock.allowed) return prev;
-      return addFitBundleToBag(prev, selections, allClothes, bundleId);
-    });
-
-    triggerFlyToBag(origin);
-
-    const leadChoice =
-      selections.OUTERWEAR ?? selections.TOPS ?? selections.BOTTOMS;
-    const leadProduct = leadChoice
-      ? allClothes.find((item) => item.id === leadChoice.productId)
-      : undefined;
-
-    if (leadProduct && leadChoice) {
-      showToast({
-        id: Date.now(),
-        product: leadProduct,
-        size: leadChoice.size,
-        bundleSummary: {
-          pieceCount: quote.pieceCount,
-          discountPercent: quote.discountPercent,
-          finalPrice: formatCurrency(quote.finalPrice),
-        },
-      });
-    }
-  };
-
-  const handleUpdateQuantity = (
-    productId: string,
-    size: string,
-    delta: number,
-    bundleId?: string
-  ) => {
-    setBag((prev) => {
-      if (delta > 0) {
-        const product = allClothes.find((item) => item.id === productId);
-        if (!product) return prev;
-        const eligibility = canAddProductToBag({
-          product,
-          size,
-          bag: prev,
-          statsMap,
-          addQuantity: delta,
-          hasExclusiveAccess,
-        });
-        if (!eligibility.allowed) return prev;
-      }
-      return updateBagItemQuantity(prev, productId, size, delta, bundleId);
-    });
-  };
-
-  const handleRemoveItem = (
-    productId: string,
-    size: string,
-    bundleId?: string
-  ) => {
-    setBag((prev) => removeBagItem(prev, productId, size, bundleId));
-  };
-
-  const handleClearBag = () => {
-    setBag([]);
-  };
-
   const handleOpenAuthModal = (tab: AccountModalTab = 'OVERVIEW') => {
     setAuthModalTab(tab);
     setIsAuthOpen(true);
@@ -1092,15 +256,9 @@ export default function App() {
     setIsTrackOrderOpen(true);
   };
 
-  const handleRefreshAuthUser = async () => {
-    if (!auth.currentUser) return;
-    await auth.currentUser.reload();
-    setAuthUser(auth.currentUser);
-    setAuthRevision((n) => n + 1);
-  };
-
   const handleCreateRemoteCloth = async (payload: ClothDocumentWritePayload) => {
     await createRemoteCloth(payload);
+    await sync.refreshRemoteCatalog();
   };
 
   const handleUpdateRemoteCloth = async (
@@ -1109,17 +267,20 @@ export default function App() {
     clearSizeStock = false
   ) => {
     await updateRemoteCloth(clothId, payload, clearSizeStock);
+    await sync.refreshRemoteCatalog();
   };
 
   const handleDeleteRemoteCloth = async (clothId: string) => {
     await deleteRemoteCloth(clothId);
     setSelectedProduct((prev) => (prev?.id === clothId ? null : prev));
+    await sync.refreshRemoteCatalog();
   };
 
   const handleCreateRemoteStyledFit = async (
     payload: StyledFitWritePayload
   ) => {
     await createRemoteStyledFit(payload);
+    await sync.refreshRemoteCatalog();
   };
 
   const handleUpdateRemoteStyledFit = async (
@@ -1128,14 +289,16 @@ export default function App() {
     clearImage = false
   ) => {
     await updateRemoteStyledFit(fitId, payload, clearImage);
+    await sync.refreshRemoteCatalog();
   };
 
   const handleDeleteRemoteStyledFit = async (fitId: string) => {
     await deleteRemoteStyledFit(fitId);
+    await sync.refreshRemoteCatalog();
   };
 
   const handlePreviewStyledFit = (preset: FitPreset) => {
-    setFitSelections(fitPresetToSelectionMap(preset, allClothes));
+    setFitSelections(fitPresetToSelectionMap(preset, sync.allClothes));
     setIsAdminOpen(false);
     window.setTimeout(() => {
       scrollToSection('fit-builder');
@@ -1143,11 +306,11 @@ export default function App() {
   };
 
   const handleToggleLike = (productId: string) => {
-    if (authUser && isVerifiedMember) {
+    if (sync.authUser && sync.isVerifiedMember) {
       const currentlyLiked =
-        remoteLikedIds.has(productId) || guestLikedIds.has(productId);
+        sync.remoteLikedIds.has(productId) || sync.guestLikedIds.has(productId);
       const nextLiked = !currentlyLiked;
-      setRemoteLikedIds((prev) => {
+      sync.setRemoteLikedIds((prev) => {
         const next = new Set(prev);
         if (nextLiked) {
           next.add(productId);
@@ -1156,8 +319,8 @@ export default function App() {
         }
         return next;
       });
-      if (guestLikedIds.has(productId)) {
-        setGuestLikedIds((prev) => {
+      if (sync.guestLikedIds.has(productId)) {
+        sync.setGuestLikedIds((prev) => {
           const next = new Set(prev);
           next.delete(productId);
           return next;
@@ -1165,13 +328,20 @@ export default function App() {
       }
       void toggleProductLikeRemote({
         productId,
-        userId: authUser.uid,
+        userId: sync.authUser.uid,
         shouldLike: nextLiked,
-      });
+      })
+        .then(() => sync.refreshProductStats())
+        .catch((err) => {
+          console.warn(
+            'Could not toggle remote product like:',
+            err instanceof Error ? err.message : err
+          );
+        });
       return;
     }
 
-    setGuestLikedIds((prev) => {
+    sync.setGuestLikedIds((prev) => {
       const next = new Set(prev);
       if (next.has(productId)) {
         next.delete(productId);
@@ -1186,8 +356,9 @@ export default function App() {
     await updateProductStockRemote({
       product,
       nextStock,
-      existingStats: statsMap[product.id],
+      existingStats: sync.statsMap[product.id],
     });
+    await sync.refreshProductStats();
   };
 
   const handleUpdateSizeStock = async (
@@ -1198,6 +369,7 @@ export default function App() {
       product,
       nextSizeStock,
     });
+    await sync.refreshProductStats();
   };
 
   const handleAddTeamMember = async (payload: TeamMemberWritePayload) => {
@@ -1227,7 +399,7 @@ export default function App() {
       branchName?: string;
     }
   ) => {
-    const memberEmail = teamMembers.find((m) => m.id === memberId)?.email;
+    const memberEmail = sync.teamMembers.find((m) => m.id === memberId)?.email;
     await updateTeamMemberRemote(memberId, patch);
     if (memberEmail) {
       await updateTeamMemberOnBackend(memberEmail, {
@@ -1239,7 +411,7 @@ export default function App() {
   };
 
   const handleRemoveTeamMember = async (memberId: string) => {
-    const memberEmail = teamMembers.find((m) => m.id === memberId)?.email;
+    const memberEmail = sync.teamMembers.find((m) => m.id === memberId)?.email;
     await deleteTeamMemberRemote(memberId);
     if (memberEmail) {
       await removeTeamMemberOnBackend(memberEmail).catch(() => undefined);
@@ -1251,7 +423,7 @@ export default function App() {
     status: OrderStatus
   ) => {
     const matchedOrder =
-      orders.find((o) => o.id === orderId) ??
+      sync.orders.find((o) => o.id === orderId) ??
       lookedUpOrdersRef.current.get(orderId);
     let firestoreUpdated = false;
     let firestoreError: unknown = null;
@@ -1285,43 +457,70 @@ export default function App() {
     await cancelAndRestockOrderRemote({
       orderId: order.id,
       order,
-      products: allClothes,
+      products: sync.allClothes,
     });
-    await cancelOrderOnBackend(order.orderNumber, 'Cancelled & restocked by studio').catch(
-      () => {
-        // Order may predate backend sync
-      }
-    );
+    await cancelOrderOnBackend(
+      order.orderNumber,
+      'Cancelled & restocked by studio'
+    ).catch((err) => {
+      console.warn(
+        'Backend order cancellation sync deferred:',
+        err instanceof Error ? err.message : err
+      );
+    });
+    void sync.refreshProductStats();
   };
 
   const handleCustomerCancelOrder = async (order: OrderRecordSummary) => {
     await cancelOrderOnBackend(order.orderNumber, 'Cancelled by customer');
-    if (isAdminManager) {
+    if (sync.isAdminManager) {
       await cancelAndRestockOrderRemote({
         orderId: order.id,
         order,
-        products: allClothes,
-      }).catch(() => {
-        // Ignore if Firestore doc wasn't created for this order
+        products: sync.allClothes,
+      }).catch((err) => {
+        console.warn(
+          'Firestore restock deferred on customer cancel:',
+          err instanceof Error ? err.message : err
+        );
       });
     }
-    const mine = await fetchMyOrdersFromBackend().catch(() => null);
+    const mine = await fetchMyOrdersFromBackend().catch((err) => {
+      console.warn(
+        'Could not refresh user orders after cancel:',
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    });
     if (mine) {
-      setBackendMyOrders(mine);
+      sync.setBackendMyOrders(mine);
     }
+    void sync.refreshProductStats();
   };
 
   const handleLookupOrderByCode = async (
     code: string
   ): Promise<OrderRecordSummary | null> => {
     const remoteMatch = await lookupOrderByVerificationCodeRemote(code).catch(
-      () => null
+      (err) => {
+        console.warn(
+          'Firestore order lookup failed:',
+          err instanceof Error ? err.message : err
+        );
+        return null;
+      }
     );
     if (remoteMatch) {
       lookedUpOrdersRef.current.set(remoteMatch.id, remoteMatch);
       return remoteMatch;
     }
-    const backendOrder = await lookupOrderByCodeOnBackend(code).catch(() => null);
+    const backendOrder = await lookupOrderByCodeOnBackend(code).catch((err) => {
+      console.warn(
+        'Backend order lookup failed:',
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    });
     if (!backendOrder) {
       return null;
     }
@@ -1357,8 +556,17 @@ export default function App() {
     return mapped;
   };
 
-  const handleOrderRecorded = async (serverOrder: BackendOrderRecord) => {
-    if (!authUser || !isVerifiedMember) return;
+  const handleOrderRecorded = async (
+    serverOrder: BackendOrderRecord
+  ): Promise<OrderRecordedResult> => {
+    if (!sync.authUser || !sync.isVerifiedMember) {
+      void sync.refreshProductStats();
+      return { syncedToCloud: false };
+    }
+
+    let syncedToCloud = false;
+    let syncError: string | undefined;
+
     if (
       serverOrder.status === 'CONFIRMED' &&
       serverOrder.paymentMethod !== 'CHAPA_TELEBIRR'
@@ -1369,73 +577,88 @@ export default function App() {
           size: line.size,
           quantity: line.quantity,
         })),
-        allClothes
+        sync.allClothes
       );
       if (detailedItems.length > 0) {
-        await recordCheckoutOrderRemote({
-          orderNumber: serverOrder.orderNumber,
-          buyerUid: authUser.uid,
-          customerName: serverOrder.customerName,
-          email: serverOrder.email,
-          customerPhone: serverOrder.customerPhone,
-          shippingAddress: serverOrder.shippingAddress,
-          deliveryNote: serverOrder.deliveryNote,
-          fulfillmentType: serverOrder.fulfillmentType,
-          branchId: serverOrder.branchId,
-          branchName: serverOrder.branchName,
-          paymentMethod: serverOrder.paymentMethod,
-          paymentStatus: serverOrder.paymentStatus,
-          braintreeTransactionId: serverOrder.braintreeTransactionId,
-          verificationCode: serverOrder.verificationCode,
-          detailedItems,
-          subtotal: Math.round(serverOrder.subtotal),
-          bundleDiscount: Math.round(serverOrder.bundleDiscount),
-          shipping: Math.round(serverOrder.shipping),
-          deliveryDistanceKm: serverOrder.deliveryDistanceKm,
-          driverDeliveryFee: serverOrder.driverDeliveryFee,
-          deliveryCoordinates: serverOrder.deliveryCoordinates,
-          total: Math.round(serverOrder.total),
-          products: allClothes,
-          statsMap,
-        }).catch(() => undefined);
+        try {
+          await recordCheckoutOrderRemote({
+            orderNumber: serverOrder.orderNumber,
+            buyerUid: sync.authUser.uid,
+            customerName: serverOrder.customerName,
+            email: serverOrder.email,
+            customerPhone: serverOrder.customerPhone,
+            shippingAddress: serverOrder.shippingAddress,
+            deliveryNote: serverOrder.deliveryNote,
+            fulfillmentType: serverOrder.fulfillmentType,
+            branchId: serverOrder.branchId,
+            branchName: serverOrder.branchName,
+            paymentMethod: serverOrder.paymentMethod,
+            paymentStatus: serverOrder.paymentStatus,
+            braintreeTransactionId: serverOrder.braintreeTransactionId,
+            verificationCode: serverOrder.verificationCode,
+            detailedItems,
+            subtotal: Math.round(serverOrder.subtotal),
+            bundleDiscount: Math.round(serverOrder.bundleDiscount),
+            shipping: Math.round(serverOrder.shipping),
+            deliveryDistanceKm: serverOrder.deliveryDistanceKm,
+            driverDeliveryFee: serverOrder.driverDeliveryFee,
+            deliveryCoordinates: serverOrder.deliveryCoordinates,
+            total: Math.round(serverOrder.total),
+            products: sync.allClothes,
+            statsMap: sync.statsMap,
+          });
+          syncedToCloud = true;
+        } catch (err) {
+          syncError = err instanceof Error ? err.message : 'Cloud sync failed';
+          console.warn('Firestore order sync deferred:', syncError);
+        }
       }
     }
-    const mine = await fetchMyOrdersFromBackend().catch(() => null);
+
+    const mine = await fetchMyOrdersFromBackend().catch((err) => {
+      console.warn(
+        'Could not refresh user orders after checkout:',
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    });
     if (mine) {
-      setBackendMyOrders(mine);
+      sync.setBackendMyOrders(mine);
     }
+    void sync.refreshProductStats();
+    return { syncedToCloud, ...(syncError ? { syncError } : {}) };
   };
 
   const handleJoinWaitlist = async (
     preferredCategory: WaitlistPreferredCategory,
     preferredSize: string
   ) => {
-    if (!authUser || !isVerifiedMember) {
+    if (!sync.authUser || !sync.isVerifiedMember) {
       throw new Error('Sign in with a verified Bernos member account first.');
     }
-    if (!topCustomerEval.isEligible) {
+    if (!sync.topCustomerEval.isEligible) {
       throw new Error('Top-customer purchase threshold not yet met.');
     }
     const waitlistEmail =
-      authUser.email?.trim() ||
-      `${authUser.uid.slice(0, 12).toLowerCase()}@phone.bernos.studio`;
+      sync.authUser.email?.trim() ||
+      `${sync.authUser.uid.slice(0, 12).toLowerCase()}@phone.bernos.studio`;
     await joinExclusiveWaitlistRemote({
-      userId: authUser.uid,
+      userId: sync.authUser.uid,
       customerName:
-        authUser.displayName?.trim() ||
-        authUser.phoneNumber?.trim() ||
+        sync.authUser.displayName?.trim() ||
+        sync.authUser.phoneNumber?.trim() ||
         waitlistEmail.split('@')[0] ||
         'VIP',
       email: waitlistEmail,
       preferredCategory,
       preferredSize,
-      evaluation: topCustomerEval,
+      evaluation: sync.topCustomerEval,
     });
   };
 
   const handleLeaveWaitlist = async () => {
-    if (!authUser || !isVerifiedMember) return;
-    await leaveExclusiveWaitlistRemote(authUser.uid);
+    if (!sync.authUser || !sync.isVerifiedMember) return;
+    await leaveExclusiveWaitlistRemote(sync.authUser.uid);
   };
 
   const handleUpdateWaitlistStatus = async (
@@ -1446,30 +669,8 @@ export default function App() {
   };
 
   const handleInviteAllWaiting = async (): Promise<number> => {
-    return inviteAllWaitingTopCustomersRemote(waitlistEntries);
+    return inviteAllWaitingTopCustomersRemote(sync.waitlistEntries);
   };
-
-  const likedProductIds = useMemo(() => {
-    if (!authUser || !isVerifiedMember) return guestLikedIds;
-    const combined = new Set(remoteLikedIds);
-    for (const id of guestLikedIds) {
-      combined.add(id);
-    }
-    return combined;
-  }, [authUser, isVerifiedMember, remoteLikedIds, guestLikedIds]);
-
-  const unsyncedLikedIds = useMemo(() => {
-    if (!authUser || !isVerifiedMember) return guestLikedIds;
-    const unsynced = new Set<string>();
-    for (const id of guestLikedIds) {
-      if (!remoteLikedIds.has(id)) {
-        unsynced.add(id);
-      }
-    }
-    return unsynced;
-  }, [authUser, isVerifiedMember, remoteLikedIds, guestLikedIds]);
-
-  const bagCount = getBagCount(bag);
 
   return (
     <MotionConfig reducedMotion="user">
@@ -1481,12 +682,12 @@ export default function App() {
             onOpenCart={() => setIsCartOpen(true)}
             onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
             onOpenAdmin={() => setIsAdminOpen(true)}
-            user={authUser}
-            isAdmin={isTeamAuthorized}
-            isAdminManager={isAdminManager}
-            isRootAdmin={isRootAdmin}
-            bagCount={bagCount}
-            bagPulseKey={bagPulseByScope.navbar}
+            user={sync.authUser}
+            isAdmin={sync.isTeamAuthorized}
+            isAdminManager={sync.isAdminManager}
+            isRootAdmin={sync.isRootAdmin}
+            bagCount={bagManager.bagCount}
+            bagPulseKey={bagManager.bagPulseByScope.navbar}
             activeSection={activeSection}
             displayCurrency={displayCurrency}
             onChangeDisplayCurrency={setDisplayCurrency}
@@ -1498,15 +699,15 @@ export default function App() {
           <StatementBanner />
           <DropSection
             onSelectProduct={setSelectedProduct}
-            statsMap={statsMap}
-            likedProductIds={likedProductIds}
-            unsyncedLikedIds={unsyncedLikedIds}
+            statsMap={sync.statsMap}
+            likedProductIds={sync.likedProductIds}
+            unsyncedLikedIds={sync.unsyncedLikedIds}
             onToggleLike={handleToggleLike}
             displayCurrency={displayCurrency}
-            usdToEtbRate={usdToEtbRate}
+            usdToEtbRate={sync.usdToEtbRate}
           />
 
-          {remoteClothes.length > 0 && (
+          {sync.remoteClothes.length > 0 && (
             <section
               aria-labelledby="studio-releases-heading"
               className="w-full bg-[#F1F0EA] border-t border-[#101010]/15 px-5 sm:px-8 py-12 sm:py-16"
@@ -1529,21 +730,21 @@ export default function App() {
                     onClick={() => setIsExploreOpen(true)}
                     className="self-start sm:self-auto border border-[#101010] bg-transparent hover:bg-[#101010] hover:text-[#C1FF00] text-[#101010] px-3.5 py-2 font-body text-[11px] sm:text-[12px] tracking-[0.03em] transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    VIEW FULL ARCHIVE ({allClothes.length})
+                    VIEW FULL ARCHIVE ({sync.allClothes.length})
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8 lg:gap-5">
-                  {remoteClothes.map((product) => {
-                    const liked = likedProductIds.has(product.id);
+                  {sync.remoteClothes.map((product) => {
+                    const liked = sync.likedProductIds.has(product.id);
                     const likesCount = getEffectiveProductLikes(
                       product.id,
-                      statsMap,
-                      unsyncedLikedIds
+                      sync.statsMap,
+                      sync.unsyncedLikedIds
                     );
                     const stockCount = getEffectiveProductStock(
                       product,
-                      statsMap
+                      sync.statsMap
                     );
 
                     return (
@@ -1587,7 +788,7 @@ export default function App() {
 
                         <div className="mt-3 pt-2.5 border-t border-[#101010]/10 flex items-center justify-between gap-2">
                           <span className="font-body text-[11px] tracking-[0.03em] text-[#101010]/65 tabular-nums">
-                            {product.isExclusive && !hasExclusiveAccess
+                            {product.isExclusive && !sync.hasExclusiveAccess
                               ? 'TOP CUSTOMERS ONLY · '
                               : ''}
                             {stockCount <= 0
@@ -1625,35 +826,35 @@ export default function App() {
           <BestSellersSection
             onSelectProduct={setSelectedProduct}
             onExploreClothes={() => setIsExploreOpen(true)}
-            statsMap={statsMap}
-            likedProductIds={likedProductIds}
-            unsyncedLikedIds={unsyncedLikedIds}
+            statsMap={sync.statsMap}
+            likedProductIds={sync.likedProductIds}
+            unsyncedLikedIds={sync.unsyncedLikedIds}
             onToggleLike={handleToggleLike}
             displayCurrency={displayCurrency}
-            usdToEtbRate={usdToEtbRate}
+            usdToEtbRate={sync.usdToEtbRate}
           />
           <LookbookSection
-            products={allClothes}
-            looks={activeLookbookEntries}
+            products={sync.allClothes}
+            looks={sync.activeLookbookEntries}
             onSelectProduct={setSelectedProduct}
             onExploreClothes={() => setIsExploreOpen(true)}
             displayCurrency={displayCurrency}
-            usdToEtbRate={usdToEtbRate}
+            usdToEtbRate={sync.usdToEtbRate}
           />
           <FitBuilderSection
-            products={allClothes}
-            presets={allStyledFits}
+            products={sync.allClothes}
+            presets={sync.allStyledFits}
             gender={fitGender}
             onChangeGender={setFitGender}
             selections={fitSelections}
             onChangeSelections={setFitSelections}
-            onAddFitToBag={handleAddFitToBag}
+            onAddFitToBag={bagManager.handleAddFitToBag}
             onSelectProduct={setSelectedProduct}
-            statsMap={statsMap}
-            bag={bag}
-            hasExclusiveAccess={hasExclusiveAccess}
+            statsMap={sync.statsMap}
+            bag={bagManager.bag}
+            hasExclusiveAccess={sync.hasExclusiveAccess}
             displayCurrency={displayCurrency}
-            usdToEtbRate={usdToEtbRate}
+            usdToEtbRate={sync.usdToEtbRate}
           />
           <StorySection />
         </main>
@@ -1666,249 +867,264 @@ export default function App() {
           onOpenPrivacy={() => setIsPrivacyOpen(true)}
           displayCurrency={displayCurrency}
           onChangeDisplayCurrency={setDisplayCurrency}
-          isAdminManager={isAdminManager}
-          isTeamAuthorized={isTeamAuthorized}
-          isRootAdmin={isRootAdmin}
-          bagCount={bagCount}
-          user={authUser}
-          topCustomerEval={topCustomerEval}
-          waitlistEntry={waitlistEntry}
-          exclusiveClothesCount={exclusiveClothesCount}
+          isAdminManager={sync.isAdminManager}
+          isTeamAuthorized={sync.isTeamAuthorized}
+          isRootAdmin={sync.isRootAdmin}
+          bagCount={bagManager.bagCount}
+          user={sync.authUser}
+          topCustomerEval={sync.topCustomerEval}
+          waitlistEntry={sync.waitlistEntry}
+          exclusiveClothesCount={sync.exclusiveClothesCount}
           onSignIn={() => handleOpenAuthModal('OVERVIEW')}
           onJoinWaitlist={handleJoinWaitlist}
           onLeaveWaitlist={handleLeaveWaitlist}
         />
 
-        <ExploreClothesModal
-          isOpen={isExploreOpen}
-          onClose={() => setIsExploreOpen(false)}
-          products={allClothes}
-          onAddToBag={handleAddToBag}
-          onSelectProduct={setSelectedProduct}
-          onOpenCart={() => setIsCartOpen(true)}
-          bag={bag}
-          bagCount={bagCount}
-          bagPulseKey={bagPulseByScope.explore}
-          statsMap={statsMap}
-          likedProductIds={likedProductIds}
-          unsyncedLikedIds={unsyncedLikedIds}
-          hasExclusiveAccess={hasExclusiveAccess}
-          onToggleLike={handleToggleLike}
-          displayCurrency={displayCurrency}
-          usdToEtbRate={usdToEtbRate}
-          disableEscape={
-            Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
-          }
-        />
+        <Suspense fallback={null}>
+          {isExploreOpen && (
+            <ExploreClothesModal
+              isOpen={isExploreOpen}
+              onClose={() => setIsExploreOpen(false)}
+              products={sync.allClothes}
+              onAddToBag={bagManager.handleAddToBag}
+              onSelectProduct={setSelectedProduct}
+              onOpenCart={() => setIsCartOpen(true)}
+              bag={bagManager.bag}
+              bagCount={bagManager.bagCount}
+              bagPulseKey={bagManager.bagPulseByScope.explore}
+              statsMap={sync.statsMap}
+              likedProductIds={sync.likedProductIds}
+              unsyncedLikedIds={sync.unsyncedLikedIds}
+              hasExclusiveAccess={sync.hasExclusiveAccess}
+              onToggleLike={handleToggleLike}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={sync.usdToEtbRate}
+              disableEscape={
+                Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
+              }
+            />
+          )}
 
-        <AccountAuthModal
-          isOpen={isAuthOpen}
-          onClose={() => setIsAuthOpen(false)}
-          user={authUser}
-          isAdmin={isTeamAuthorized}
-          isAdminManager={isAdminManager}
-          isRootAdmin={isRootAdmin}
-          branchLabel={callerBranchName}
-          orders={mergedUserOrders}
-          products={allClothes}
-          initialTab={authModalTab}
-          topCustomerEval={topCustomerEval}
-          waitlistEntry={waitlistEntry}
-          displayCurrency={displayCurrency}
-          usdToEtbRate={usdToEtbRate}
-          onGoToWaitlist={() => scrollToSection('contact')}
-          onOpenAdmin={() => setIsAdminOpen(true)}
-          onRefreshUser={handleRefreshAuthUser}
-          onCancelOrder={handleCustomerCancelOrder}
-          onSelectProductForReview={setSelectedProduct}
-          onExploreClothes={() => setIsExploreOpen(true)}
-          onTrackOrder={(orderNumber, verificationCode) =>
-            handleOpenTrackOrder(orderNumber, verificationCode)
-          }
-          onAccountDeleted={() => {
-            setUserOrders([]);
-            setBackendMyOrders([]);
-          }}
-          disableEscape={
-            Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
-          }
-        />
+          {isAuthOpen && (
+            <AccountAuthModal
+              isOpen={isAuthOpen}
+              onClose={() => setIsAuthOpen(false)}
+              user={sync.authUser}
+              isAdmin={sync.isTeamAuthorized}
+              isAdminManager={sync.isAdminManager}
+              isRootAdmin={sync.isRootAdmin}
+              branchLabel={sync.callerBranchName}
+              orders={sync.mergedUserOrders}
+              products={sync.allClothes}
+              initialTab={authModalTab}
+              topCustomerEval={sync.topCustomerEval}
+              waitlistEntry={sync.waitlistEntry}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={sync.usdToEtbRate}
+              onGoToWaitlist={() => scrollToSection('contact')}
+              onOpenAdmin={() => setIsAdminOpen(true)}
+              onRefreshUser={sync.handleRefreshAuthUser}
+              onCancelOrder={handleCustomerCancelOrder}
+              onSelectProductForReview={setSelectedProduct}
+              onExploreClothes={() => setIsExploreOpen(true)}
+              onTrackOrder={(orderNumber, verificationCode) =>
+                handleOpenTrackOrder(orderNumber, verificationCode)
+              }
+              onAccountDeleted={() => {
+                sync.setUserOrders([]);
+                sync.setBackendMyOrders([]);
+              }}
+              disableEscape={
+                Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
+              }
+            />
+          )}
 
-        <AdminClothModal
-          isOpen={isAdminOpen}
-          onClose={() => setIsAdminOpen(false)}
-          user={authUser}
-          isTeamAuthorized={isTeamAuthorized}
-          isAdminManager={isAdminManager}
-          isRootAdmin={isRootAdmin}
-          teamMembership={teamMembership}
-          allProducts={allClothes}
-          remoteProducts={remoteClothes}
-          styledFits={allStyledFits}
-          remoteStyledFits={remoteStyledFits}
-          statsMap={statsMap}
-          unsyncedLikedIds={unsyncedLikedIds}
-          teamMembers={teamMembers}
-          orders={orders}
-          waitlistEntries={waitlistEntries}
-          lookbookFrames={activeLookbookEntries}
-          deletedDefaultLookbookIds={backendLookbook.deletedDefaultIds}
-          onCreateCloth={handleCreateRemoteCloth}
-          onUpdateCloth={handleUpdateRemoteCloth}
-          onDeleteCloth={handleDeleteRemoteCloth}
-          onCreateStyledFit={handleCreateRemoteStyledFit}
-          onUpdateStyledFit={handleUpdateRemoteStyledFit}
-          onDeleteStyledFit={handleDeleteRemoteStyledFit}
-          onPreviewStyledFit={handlePreviewStyledFit}
-          onUpdateStock={handleUpdateStock}
-          onUpdateSizeStock={handleUpdateSizeStock}
-          onAddTeamMember={handleAddTeamMember}
-          onUpdateTeamMember={handleUpdateTeamMember}
-          onRemoveTeamMember={handleRemoveTeamMember}
-          onUpdateOrderStatus={handleUpdateOrderStatus}
-          onCancelOrder={handleAdminCancelOrder}
-          onRefreshLookbook={refreshLookbookFrames}
-          onUpdateWaitlistStatus={handleUpdateWaitlistStatus}
-          onInviteAllWaiting={handleInviteAllWaiting}
-          onLookupOrderByCode={handleLookupOrderByCode}
-          shops={shopLocations}
-          activeShop={activeShop}
-          deletedDefaultShopIds={deletedDefaultShopIds}
-          onSelectActiveShop={handleSelectActiveShop}
-          onSaveCustomShop={handleSaveCustomShop}
-          onDeleteCustomShop={handleDeleteCustomShop}
-          onRestoreDefaultShops={handleRestoreDefaultShops}
-          onSelectProduct={setSelectedProduct}
-          onOpenArchive={() => setIsExploreOpen(true)}
-          disableEscape={
-            Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
-          }
-        />
+          {isAdminOpen && (
+            <AdminClothModal
+              isOpen={isAdminOpen}
+              onClose={() => setIsAdminOpen(false)}
+              user={sync.authUser}
+              isTeamAuthorized={sync.isTeamAuthorized}
+              isAdminManager={sync.isAdminManager}
+              isRootAdmin={sync.isRootAdmin}
+              teamMembership={sync.teamMembership}
+              allProducts={sync.allClothes}
+              remoteProducts={sync.remoteClothes}
+              styledFits={sync.allStyledFits}
+              remoteStyledFits={sync.remoteStyledFits}
+              statsMap={sync.statsMap}
+              unsyncedLikedIds={sync.unsyncedLikedIds}
+              teamMembers={sync.teamMembers}
+              orders={sync.orders}
+              waitlistEntries={sync.waitlistEntries}
+              lookbookFrames={sync.activeLookbookEntries}
+              deletedDefaultLookbookIds={sync.backendLookbook.deletedDefaultIds}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={sync.usdToEtbRate}
+              onCreateCloth={handleCreateRemoteCloth}
+              onUpdateCloth={handleUpdateRemoteCloth}
+              onDeleteCloth={handleDeleteRemoteCloth}
+              onCreateStyledFit={handleCreateRemoteStyledFit}
+              onUpdateStyledFit={handleUpdateRemoteStyledFit}
+              onDeleteStyledFit={handleDeleteRemoteStyledFit}
+              onPreviewStyledFit={handlePreviewStyledFit}
+              onUpdateStock={handleUpdateStock}
+              onUpdateSizeStock={handleUpdateSizeStock}
+              onAddTeamMember={handleAddTeamMember}
+              onUpdateTeamMember={handleUpdateTeamMember}
+              onRemoveTeamMember={handleRemoveTeamMember}
+              onUpdateOrderStatus={handleUpdateOrderStatus}
+              onCancelOrder={handleAdminCancelOrder}
+              onRefreshLookbook={sync.refreshLookbookFrames}
+              onUpdateWaitlistStatus={handleUpdateWaitlistStatus}
+              onInviteAllWaiting={handleInviteAllWaiting}
+              onLookupOrderByCode={handleLookupOrderByCode}
+              shops={sync.shopLocations}
+              activeShop={sync.activeShop}
+              deletedDefaultShopIds={sync.deletedDefaultShopIds}
+              onSelectActiveShop={sync.handleSelectActiveShop}
+              onSaveCustomShop={sync.handleSaveCustomShop}
+              onDeleteCustomShop={sync.handleDeleteCustomShop}
+              onRestoreDefaultShops={sync.handleRestoreDefaultShops}
+              onSelectProduct={setSelectedProduct}
+              onOpenArchive={() => setIsExploreOpen(true)}
+              disableEscape={
+                Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
+              }
+            />
+          )}
 
-        <ProductDetailsModal
-          product={selectedProduct}
-          products={allClothes}
-          onClose={() => setSelectedProduct(null)}
-          onSelectProduct={setSelectedProduct}
-          onAddToBag={handleAddToBag}
-          onOpenCart={() => setIsCartOpen(true)}
-          bag={bag}
-          bagCount={bagCount}
-          bagPulseKey={bagPulseByScope.product}
-          statsMap={statsMap}
-          user={authUser}
-          userOrders={mergedUserOrders}
-          liked={selectedProduct ? likedProductIds.has(selectedProduct.id) : false}
-          likesCount={
-            selectedProduct
-              ? getEffectiveProductLikes(
-                  selectedProduct.id,
-                  statsMap,
-                  unsyncedLikedIds
-                )
-              : 0
-          }
-          stockCount={
-            selectedProduct
-              ? getEffectiveProductStock(selectedProduct, statsMap)
-              : undefined
-          }
-          hasExclusiveAccess={hasExclusiveAccess}
-          topCustomerEval={topCustomerEval}
-          onOpenAuth={() => {
-            setSelectedProduct(null);
-            handleOpenAuthModal('OVERVIEW');
-          }}
-          onToggleLike={handleToggleLike}
-          displayCurrency={displayCurrency}
-          usdToEtbRate={usdToEtbRate}
-          disableEscape={isCartOpen || isTrackOrderOpen}
-        />
+          {selectedProduct && (
+            <ProductDetailsModal
+              product={selectedProduct}
+              products={sync.allClothes}
+              onClose={() => setSelectedProduct(null)}
+              onSelectProduct={setSelectedProduct}
+              onAddToBag={bagManager.handleAddToBag}
+              onOpenCart={() => setIsCartOpen(true)}
+              bag={bagManager.bag}
+              bagCount={bagManager.bagCount}
+              bagPulseKey={bagManager.bagPulseByScope.product}
+              statsMap={sync.statsMap}
+              user={sync.authUser}
+              userOrders={sync.mergedUserOrders}
+              liked={sync.likedProductIds.has(selectedProduct.id)}
+              likesCount={getEffectiveProductLikes(
+                selectedProduct.id,
+                sync.statsMap,
+                sync.unsyncedLikedIds
+              )}
+              stockCount={getEffectiveProductStock(
+                selectedProduct,
+                sync.statsMap
+              )}
+              hasExclusiveAccess={sync.hasExclusiveAccess}
+              topCustomerEval={sync.topCustomerEval}
+              onOpenAuth={() => {
+                setSelectedProduct(null);
+                handleOpenAuthModal('OVERVIEW');
+              }}
+              onToggleLike={handleToggleLike}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={sync.usdToEtbRate}
+              disableEscape={isCartOpen || isTrackOrderOpen}
+            />
+          )}
 
-        <CartDrawer
-          isOpen={isCartOpen}
-          onClose={() => setIsCartOpen(false)}
-          activeShop={activeShop}
-          shopsLoaded={shopsLoaded}
-          products={allClothes}
-          bag={bag}
-          authUser={authUser}
-          statsMap={statsMap}
-          hasExclusiveAccess={hasExclusiveAccess}
-          ordersCount={mergedUserOrders.length}
-          displayCurrency={displayCurrency}
-          usdToEtbRate={usdToEtbRate}
-          onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
-          onOpenOrderHistory={() => handleOpenAuthModal('ORDERS')}
-          onTrackOrder={(orderNumber, verificationCode) =>
-            handleOpenTrackOrder(orderNumber, verificationCode)
-          }
-          onOrderRecorded={handleOrderRecorded}
-          onUpdateQuantity={handleUpdateQuantity}
-          onRemoveItem={handleRemoveItem}
-          onClearBag={handleClearBag}
-          onExploreClothes={() => setIsExploreOpen(true)}
-          onSelectProduct={setSelectedProduct}
-        />
+          {hasOpenedCart && (
+            <CartDrawer
+              isOpen={isCartOpen}
+              onClose={() => setIsCartOpen(false)}
+              activeShop={sync.activeShop}
+              shopsLoaded={sync.shopsLoaded}
+              products={sync.allClothes}
+              bag={bagManager.bag}
+              authUser={sync.authUser}
+              statsMap={sync.statsMap}
+              hasExclusiveAccess={sync.hasExclusiveAccess}
+              ordersCount={sync.mergedUserOrders.length}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={sync.usdToEtbRate}
+              onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
+              onOpenOrderHistory={() => handleOpenAuthModal('ORDERS')}
+              onTrackOrder={(orderNumber, verificationCode) =>
+                handleOpenTrackOrder(orderNumber, verificationCode)
+              }
+              onOrderRecorded={handleOrderRecorded}
+              onUpdateQuantity={bagManager.handleUpdateQuantity}
+              onRemoveItem={bagManager.handleRemoveItem}
+              onClearBag={bagManager.handleClearBag}
+              onExploreClothes={() => setIsExploreOpen(true)}
+              onSelectProduct={setSelectedProduct}
+            />
+          )}
 
-        <OrderTrackingModal
-          isOpen={isTrackOrderOpen}
-          onClose={() => setIsTrackOrderOpen(false)}
-          orders={mergedUserOrders}
-          isSignedIn={Boolean(authUser)}
-          displayCurrency={displayCurrency}
-          usdToEtbRate={usdToEtbRate}
-          onOpenAuth={() => {
-            setIsTrackOrderOpen(false);
-            handleOpenAuthModal('OVERVIEW');
-          }}
-          initialOrderNumber={trackOrderPrefill.orderNumber}
-          initialVerificationCode={trackOrderPrefill.verificationCode}
-        />
+          {isTrackOrderOpen && (
+            <OrderTrackingModal
+              isOpen={isTrackOrderOpen}
+              onClose={() => setIsTrackOrderOpen(false)}
+              orders={sync.mergedUserOrders}
+              isSignedIn={Boolean(sync.authUser)}
+              displayCurrency={displayCurrency}
+              usdToEtbRate={sync.usdToEtbRate}
+              onOpenAuth={() => {
+                setIsTrackOrderOpen(false);
+                handleOpenAuthModal('OVERVIEW');
+              }}
+              initialOrderNumber={trackOrderPrefill.orderNumber}
+              initialVerificationCode={trackOrderPrefill.verificationCode}
+            />
+          )}
 
-        <PrivacyPolicyModal
-          isOpen={isPrivacyOpen}
-          onClose={() => setIsPrivacyOpen(false)}
-          isSignedIn={Boolean(authUser && isVerifiedMember)}
-          onOpenAccountDeletion={() => {
-            setIsPrivacyOpen(false);
-            handleOpenAuthModal('OVERVIEW');
-          }}
-        />
+          {isPrivacyOpen && (
+            <PrivacyPolicyModal
+              isOpen={isPrivacyOpen}
+              onClose={() => setIsPrivacyOpen(false)}
+              isSignedIn={Boolean(sync.authUser && sync.isVerifiedMember)}
+              onOpenAccountDeletion={() => {
+                setIsPrivacyOpen(false);
+                handleOpenAuthModal('OVERVIEW');
+              }}
+            />
+          )}
+
+          {pendingInviteToken && (
+            <TeamInviteAcceptModal
+              inviteToken={pendingInviteToken}
+              onClose={() => {
+                setPendingInviteToken(null);
+                if (typeof window !== 'undefined') {
+                  const url = new URL(window.location.href);
+                  if (url.searchParams.has('invite')) {
+                    url.searchParams.delete('invite');
+                    window.history.replaceState(
+                      {},
+                      '',
+                      url.pathname + (url.search ? url.search : '') + url.hash
+                    );
+                  }
+                }
+              }}
+              onRefreshUser={sync.handleRefreshAuthUser}
+              onOpenAuthSignIn={() => handleOpenAuthModal('OVERVIEW')}
+              onOpenStudio={() => setIsAdminOpen(true)}
+            />
+          )}
+        </Suspense>
 
         <BagToast
-          toast={isCartOpen ? null : bagToast}
-          onDismiss={() => setBagToast(null)}
+          toast={isCartOpen ? null : bagManager.bagToast}
+          onDismiss={() => bagManager.setBagToast(null)}
           onOpenCart={() => {
-            setBagToast(null);
+            bagManager.setBagToast(null);
             setIsCartOpen(true);
           }}
         />
 
         <FlyToBagLayer
-          items={flyingItems}
-          onFlightComplete={handleFlightComplete}
-        />
-
-        <TeamInviteAcceptModal
-          inviteToken={pendingInviteToken}
-          onClose={() => {
-            setPendingInviteToken(null);
-            if (typeof window !== 'undefined') {
-              const url = new URL(window.location.href);
-              if (url.searchParams.has('invite')) {
-                url.searchParams.delete('invite');
-                window.history.replaceState(
-                  {},
-                  '',
-                  url.pathname + (url.search ? url.search : '') + url.hash
-                );
-              }
-            }
-          }}
-          onRefreshUser={handleRefreshAuthUser}
-          onOpenAuthSignIn={() => handleOpenAuthModal('OVERVIEW')}
-          onOpenStudio={() => setIsAdminOpen(true)}
+          items={bagManager.flyingItems}
+          onFlightComplete={bagManager.handleFlightComplete}
         />
       </div>
     </MotionConfig>

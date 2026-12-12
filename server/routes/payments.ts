@@ -165,31 +165,40 @@ export function createPaymentsRouter(params: {
 
       const state = loadBackendState();
 
-      // Idempotency Replay Guard
+      // Idempotency Replay Guard: never execute gateway.transaction.sale twice for the same key
       if (rawIdempotencyKey) {
         const existingIdemp = state.idempotencyRecords.find(
           (rec) => rec.key === rawIdempotencyKey && rec.route === 'braintree'
         );
-        if (existingIdemp) {
-          const existingOrder = state.orders.find((o) => o.id === existingIdemp.orderId);
-          if (existingIdemp.status === 'COMPLETED' && existingOrder) {
-            res.status(200).json({
-              order: existingOrder,
-              transaction: {
-                id: existingOrder.braintreeTransactionId || '',
-                status: 'settled',
-                paymentInstrumentType: existingOrder.braintreePaymentInstrument || 'braintree',
-              },
-              idempotentReplay: true,
-            });
-            return;
-          }
-          if (existingIdemp.status === 'IN_PROGRESS') {
-            res.status(409).json({
-              error: 'Checkout for this idempotency key is already in progress.',
-            });
-            return;
-          }
+        const existingOrder =
+          (existingIdemp
+            ? state.orders.find((o) => o.id === existingIdemp.orderId)
+            : undefined) ??
+          state.orders.find(
+            (o) =>
+              o.idempotencyKey === rawIdempotencyKey &&
+              o.paymentMethod === 'PAYPAL_BRAINTREE'
+          );
+
+        if (existingOrder?.paymentStatus === 'PAID') {
+          res.status(200).json({
+            order: existingOrder,
+            transaction: {
+              id: existingOrder.braintreeTransactionId || '',
+              status: 'settled',
+              paymentInstrumentType: existingOrder.braintreePaymentInstrument || 'braintree',
+            },
+            idempotentReplay: true,
+          });
+          return;
+        }
+
+        if (existingIdemp?.status === 'IN_PROGRESS') {
+          res.status(409).json({
+            code: 'CHECKOUT_IN_PROGRESS',
+            error: 'Checkout for this order attempt is still being verified. Wait a moment and retry.',
+          });
+          return;
         }
       }
 

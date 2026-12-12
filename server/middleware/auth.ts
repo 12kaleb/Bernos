@@ -141,7 +141,11 @@ export function createAuthMiddleware(options?: {
     try {
       const decoded = await verifyFn(token);
       return decoded as DecodedIdToken & { role?: string; rootAdmin?: boolean };
-    } catch {
+    } catch (err) {
+      console.warn(
+        '[auth] Bearer token verification failed:',
+        err instanceof Error ? err.message : err
+      );
       return null;
     }
   }

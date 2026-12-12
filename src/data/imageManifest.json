@@ -1,0 +1,98 @@
+{
+  "/images/hero.png": {
+    "w480": "/images/opt/hero-480w.webp",
+    "w960": "/images/opt/hero-960w.webp",
+    "width": 960,
+    "height": 540
+  },
+  "/images/product-hoodie.png": {
+    "w480": "/images/opt/product-hoodie-480w.webp",
+    "w960": "/images/opt/product-hoodie-960w.webp",
+    "width": 960,
+    "height": 1440
+  },
+  "/images/product-tee.png": {
+    "w480": "/images/opt/product-tee-480w.webp",
+    "w960": "/images/opt/product-tee-960w.webp",
+    "width": 960,
+    "height": 1440
+  },
+  "/images/product-cargo.png": {
+    "w480": "/images/opt/product-cargo-480w.webp",
+    "w960": "/images/opt/product-cargo-960w.webp",
+    "width": 960,
+    "height": 1440
+  },
+  "/src/assets/images/lookbook_one_1795857741108.jpg": {
+    "w480": "/images/opt/lookbook-one-480w.webp",
+    "w960": "/images/opt/lookbook-one-960w.webp",
+    "width": 960,
+    "height": 717
+  },
+  "/src/assets/images/lookbook_two_1795857740946.jpg": {
+    "w480": "/images/opt/lookbook-two-480w.webp",
+    "w960": "/images/opt/lookbook-two-960w.webp",
+    "width": 960,
+    "height": 717
+  },
+  "/src/assets/images/model_men_concrete_1795860580222.jpg": {
+    "w480": "/images/opt/model-men-concrete-480w.webp",
+    "w960": "/images/opt/model-men-concrete-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/model_men_night_transit_1795860579093.jpg": {
+    "w480": "/images/opt/model-men-night-transit-480w.webp",
+    "w960": "/images/opt/model-men-night-transit-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/model_men_studio_duo_1795860578016.jpg": {
+    "w480": "/images/opt/model-men-studio-duo-480w.webp",
+    "w960": "/images/opt/model-men-studio-duo-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/model_women_concrete_1795860578773.jpg": {
+    "w480": "/images/opt/model-women-concrete-480w.webp",
+    "w960": "/images/opt/model-women-concrete-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/model_women_night_transit_1795860580644.jpg": {
+    "w480": "/images/opt/model-women-night-transit-480w.webp",
+    "w960": "/images/opt/model-women-night-transit-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/model_women_studio_duo_1795860579281.jpg": {
+    "w480": "/images/opt/model-women-studio-duo-480w.webp",
+    "w960": "/images/opt/model-women-studio-duo-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/product_zip_hoodie_1795791185661.jpg": {
+    "w480": "/images/opt/product-zip-hoodie-480w.webp",
+    "w960": "/images/opt/product-zip-hoodie-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/product_longsleeve_tee_1795791186037.jpg": {
+    "w480": "/images/opt/product-longsleeve-tee-480w.webp",
+    "w960": "/images/opt/product-longsleeve-tee-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/product_field_overshirt_1795791185857.jpg": {
+    "w480": "/images/opt/product-field-overshirt-480w.webp",
+    "w960": "/images/opt/product-field-overshirt-960w.webp",
+    "width": 960,
+    "height": 1286
+  },
+  "/src/assets/images/product_wide_sweatpant_1795791188588.jpg": {
+    "w480": "/images/opt/product-wide-sweatpant-480w.webp",
+    "w960": "/images/opt/product-wide-sweatpant-960w.webp",
+    "width": 960,
+    "height": 1286
+  }
+}

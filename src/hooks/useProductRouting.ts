@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ProductItem } from '../data/collection';
 import {
   buildProductJsonLd,
@@ -20,6 +20,7 @@ export function useProductRouting(params: {
     isPrivacyOpen,
     setIsPrivacyOpen,
   } = params;
+  const hasHydratedUrlRef = useRef(false);
 
   // Sync URL -> initial state + browser Back/Forward popstate
   useEffect(() => {
@@ -28,16 +29,21 @@ export function useProductRouting(params: {
       if (route.type === 'PRIVACY') {
         setSelectedProduct(null);
         setIsPrivacyOpen(true);
+        hasHydratedUrlRef.current = true;
         return;
       }
       if (route.type === 'PRODUCT' && route.productId) {
         const matched = products.find((p) => p.id === route.productId) ?? null;
         setIsPrivacyOpen(false);
         setSelectedProduct(matched);
+        if (matched || products.length > 0) {
+          hasHydratedUrlRef.current = true;
+        }
         return;
       }
       setIsPrivacyOpen(false);
       setSelectedProduct(null);
+      hasHydratedUrlRef.current = true;
     };
 
     syncFromUrl();
@@ -47,6 +53,9 @@ export function useProductRouting(params: {
 
   // Sync state -> URL, <title>, meta description, canonical, and Product JSON-LD
   useEffect(() => {
+    if (!hasHydratedUrlRef.current) {
+      return;
+    }
     const origin = window.location.origin;
     let targetPath = '/';
     let title = 'Bernos — Not made to fit in';

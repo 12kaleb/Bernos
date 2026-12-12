@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -173,13 +174,37 @@ export async function deleteTeamMemberRemote(memberId: string): Promise<void> {
   }
 }
 
+export async function fetchProductStatsOnce(): Promise<
+  Record<string, ProductStatsRecord>
+> {
+  const statsQuery = query(
+    collection(db, 'productStats'),
+    where('likesCount', '>=', 0),
+    limit(200)
+  );
+  try {
+    const snapshot = await getDocs(statsQuery);
+    const next: Record<string, ProductStatsRecord> = {};
+    for (const docSnap of snapshot.docs) {
+      const parsed = parseProductStatsDoc(docSnap.id, docSnap.data());
+      if (parsed) {
+        next[parsed.productId] = parsed;
+      }
+    }
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'productStats');
+  }
+}
+
 export function subscribeToProductStats(
   onData: (statsMap: Record<string, ProductStatsRecord>) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
   const statsQuery = query(
     collection(db, 'productStats'),
-    where('likesCount', '>=', 0)
+    where('likesCount', '>=', 0),
+    limit(200)
   );
 
   return onSnapshot(
@@ -859,7 +884,7 @@ export async function cancelAndRestockOrderRemote(params: {
               : 25;
         const nextStock = Math.min(100000, Math.max(0, baseStock + delta.units));
 
-        let nextSizeStock = parsed.sizeStock ? { ...parsed.sizeStock } : undefined;
+        const nextSizeStock = parsed.sizeStock ? { ...parsed.sizeStock } : undefined;
         if (nextSizeStock) {
           for (const [size, qty] of Object.entries(delta.sizeCounts)) {
             nextSizeStock[size] = Math.min(

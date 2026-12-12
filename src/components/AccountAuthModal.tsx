@@ -35,6 +35,8 @@ import type { DisplayCurrency } from '../../shared/types';
 import { DEFAULT_USD_TO_ETB_RATE } from '../../shared/money';
 import { auth, googleProvider } from '../firebase';
 import {
+  clearLocalGuestOrders,
+  clearPersistedDeliverySelection,
   formatOrderStatusLabel,
   type OrderRecordSummary,
 } from '../utils/adminOperations';
@@ -516,6 +518,8 @@ export function AccountAuthModal({
     setNoticeMessage(null);
     try {
       await signOut(auth);
+      clearLocalGuestOrders();
+      clearPersistedDeliverySelection();
       onClose();
     } catch {
       setErrorMessage('Could not sign out right now. Please try again.');

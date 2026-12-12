@@ -4,6 +4,8 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -26,13 +28,36 @@ import {
   type StyledFitWritePayload,
 } from './styledFits';
 
+export async function fetchRemoteClothesOnce(): Promise<RemoteProductItem[]> {
+  const clothesQuery = query(
+    collection(db, 'clothes'),
+    where('status', '==', 'PUBLISHED'),
+    limit(200)
+  );
+  try {
+    const snapshot = await getDocs(clothesQuery);
+    const parsed: RemoteProductItem[] = [];
+    for (const docSnap of snapshot.docs) {
+      const item = parseRemoteClothDoc(docSnap.id, docSnap.data());
+      if (item) {
+        parsed.push(item);
+      }
+    }
+    parsed.sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
+    return parsed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'clothes');
+  }
+}
+
 export function subscribeToRemoteClothes(
   onData: (items: RemoteProductItem[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
   const clothesQuery = query(
     collection(db, 'clothes'),
-    where('status', '==', 'PUBLISHED')
+    where('status', '==', 'PUBLISHED'),
+    limit(200)
   );
 
   return onSnapshot(
@@ -110,13 +135,40 @@ export async function deleteRemoteCloth(clothId: string): Promise<void> {
   }
 }
 
+export async function fetchRemoteStyledFitsOnce(): Promise<RemoteFitPreset[]> {
+  const fitsQuery = query(
+    collection(db, 'styledFits'),
+    where('status', '==', 'PUBLISHED'),
+    limit(200)
+  );
+  try {
+    const snapshot = await getDocs(fitsQuery);
+    const parsed: RemoteFitPreset[] = [];
+    for (const docSnap of snapshot.docs) {
+      const fit = parseRemoteStyledFitDoc(docSnap.id, docSnap.data());
+      if (fit) {
+        parsed.push(fit);
+      }
+    }
+    parsed.sort((a, b) => {
+      const timeDiff = (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0);
+      if (timeDiff !== 0) return timeDiff;
+      return a.code.localeCompare(b.code);
+    });
+    return parsed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'styledFits');
+  }
+}
+
 export function subscribeToRemoteStyledFits(
   onData: (fits: RemoteFitPreset[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
   const fitsQuery = query(
     collection(db, 'styledFits'),
-    where('status', '==', 'PUBLISHED')
+    where('status', '==', 'PUBLISHED'),
+    limit(200)
   );
 
   return onSnapshot(

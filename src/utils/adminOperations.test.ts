@@ -79,7 +79,7 @@ test('buildTeamMemberPayload creates lowercased active team record matching sche
   const payload = buildTeamMemberPayload(
     { name: '  Jordan Vance  ', email: 'JORDAN@BERNOS.CO', role: 'TEAM' },
     'uid-owner-1',
-    'kalebteshome94@gmail.com'
+    'root.owner@bernos.test'
   );
   assert.equal(payload.id, 'jordan_bernos_co');
   assert.equal(payload.email, 'jordan@bernos.co');
@@ -96,7 +96,7 @@ test('parseTeamMemberDoc, parseProductStatsDoc, and parseOrderRecordDoc hydrate 
     role: 'ADMIN',
     status: 'PAUSED',
     addedBy: 'uid-1',
-    addedByEmail: 'kalebteshome94@gmail.com',
+    addedByEmail: 'root.owner@bernos.test',
   });
   assert.ok(member);
   assert.equal(member.email, 'alex@gmail.com');
@@ -206,7 +206,7 @@ test('computeStorefrontSummary aggregates inventory, sales, likes, and active te
         role: 'TEAM',
         status: 'ACTIVE',
         addedBy: 'root',
-        addedByEmail: 'kalebteshome94@gmail.com',
+        addedByEmail: 'root.owner@bernos.test',
       },
       {
         id: 'm2',
@@ -215,7 +215,7 @@ test('computeStorefrontSummary aggregates inventory, sales, likes, and active te
         role: 'TEAM',
         status: 'PAUSED',
         addedBy: 'root',
-        addedByEmail: 'kalebteshome94@gmail.com',
+        addedByEmail: 'root.owner@bernos.test',
       },
     ],
     unsyncedLikedIds: new Set(['utility-cargo']),
@@ -721,7 +721,7 @@ test('branch attribution hydrates on team members/orders and isolates cross-bran
       branchName: 'LONDON STUDIO',
     },
     'uid-root',
-    'kalebteshome94@gmail.com'
+    'root.owner@bernos.test'
   );
   assert.equal(londonMember.branchId, 'london-shoreditch');
   assert.equal(londonMember.branchName, 'LONDON STUDIO');
@@ -788,5 +788,122 @@ test('branch attribution hydrates on team members/orders and isolates cross-bran
     'LONDON STUDIO'
   );
 });
+
+test('local guest orders enforce 24h TTL expiry and clear cleanly with delivery PII', async () => {
+  const {
+    clearLocalGuestOrders,
+    clearPersistedDeliverySelection,
+    DELIVERY_SELECTION_STORAGE_KEY,
+    getLocalGuestOrders,
+    GUEST_ORDER_TTL_MS,
+    GUEST_PREVIEW_ORDERS_STORAGE_KEY,
+    saveLocalGuestOrder,
+  } = await import('./adminOperations');
+
+  const backingStore = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => backingStore.get(key) ?? null,
+      setItem: (key: string, val: string) => backingStore.set(key, val),
+      removeItem: (key: string) => backingStore.delete(key),
+    },
+  };
+
+  try {
+    const t0 = 1_700_000_000_000;
+    const baseOrder: Parameters<typeof saveLocalGuestOrder>[0] = {
+      id: 'ord-guest-1',
+      orderNumber: 'BRN-112233',
+      buyerUid: 'guest-local',
+      customerName: 'Alex Guest',
+      email: 'alex@example.com',
+      customerPhone: '+15550001111',
+      shippingAddress: '10 Concrete St, London E2 8AA',
+      fulfillmentType: 'DELIVERY',
+      paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
+      verificationCode: 'BRN-9K2M4Q',
+      itemCount: 1,
+      subtotal: 95,
+      bundleDiscount: 0,
+      shipping: 0,
+      total: 95,
+      items: [],
+      status: 'AWAITING_STAFF_CONFIRMATION',
+      createdAtMs: t0,
+    };
+
+    saveLocalGuestOrder(baseOrder, t0);
+    // Within 24h TTL: present
+    const withinTtl = getLocalGuestOrders(t0 + GUEST_ORDER_TTL_MS - 1000);
+    assert.equal(withinTtl.length, 1);
+    assert.equal(withinTtl[0]?.orderNumber, 'BRN-112233');
+
+    // Past 24h TTL: pruned and key removed
+    const expired = getLocalGuestOrders(t0 + GUEST_ORDER_TTL_MS + 1000);
+    assert.equal(expired.length, 0);
+    assert.equal(backingStore.has(GUEST_PREVIEW_ORDERS_STORAGE_KEY), false);
+
+    // Clear helpers wipe both guest orders and delivery selection PII
+    saveLocalGuestOrder(baseOrder, t0);
+    backingStore.set(
+      DELIVERY_SELECTION_STORAGE_KEY,
+      JSON.stringify({ address: 'Secret Street 12', phone: '+15559998888' })
+    );
+    assert.equal(backingStore.has(GUEST_PREVIEW_ORDERS_STORAGE_KEY), true);
+    assert.equal(backingStore.has(DELIVERY_SELECTION_STORAGE_KEY), true);
+
+    clearLocalGuestOrders();
+    clearPersistedDeliverySelection();
+    assert.equal(backingStore.has(GUEST_PREVIEW_ORDERS_STORAGE_KEY), false);
+    assert.equal(backingStore.has(DELIVERY_SELECTION_STORAGE_KEY), false);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('ApiRequestError classifies transient vs explicit client checkout errors for idempotency preservation', async () => {
+  const { ApiRequestError } = await import('./backendApi');
+  const { shouldPreserveIdempotencyKeyOnError } = await import('../hooks/useCheckout');
+
+  assert.equal(
+    shouldPreserveIdempotencyKeyOnError(
+      new ApiRequestError('Request timed out', { status: 0, isTimeout: true })
+    ),
+    true
+  );
+  assert.equal(
+    shouldPreserveIdempotencyKeyOnError(
+      new ApiRequestError('Network offline', { status: 0, isNetworkError: true })
+    ),
+    true
+  );
+  assert.equal(
+    shouldPreserveIdempotencyKeyOnError(
+      new ApiRequestError('Gateway error', { status: 502 })
+    ),
+    true
+  );
+  assert.equal(
+    shouldPreserveIdempotencyKeyOnError(
+      new ApiRequestError('In progress', { status: 409, code: 'CHECKOUT_IN_PROGRESS' })
+    ),
+    true
+  );
+  // Explicit card decline (402) or validation error (400) rotates cleanly
+  assert.equal(
+    shouldPreserveIdempotencyKeyOnError(
+      new ApiRequestError('Card declined', { status: 402, code: 'BRAINTREE_DECLINED' })
+    ),
+    false
+  );
+  assert.equal(
+    shouldPreserveIdempotencyKeyOnError(
+      new ApiRequestError('Invalid bag', { status: 400 })
+    ),
+    false
+  );
+});
+
 
 

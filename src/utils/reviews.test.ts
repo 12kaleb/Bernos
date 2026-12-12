@@ -19,7 +19,7 @@ test('buildProductReviewId constructs deterministic valid Firestore IDs', () => 
 
 test('sanitizeReviewerName strips email domain and clamps length without leaking PII', () => {
   assert.equal(sanitizeReviewerName('Alex Mercer', 'alex@example.com'), 'Alex Mercer');
-  assert.equal(sanitizeReviewerName('', 'kalebteshome94@gmail.com'), 'kalebteshome94');
+  assert.equal(sanitizeReviewerName('', 'studio.member@bernos.test'), 'studio.member');
   assert.equal(sanitizeReviewerName(null, null), 'Bernos Member');
 });
 

@@ -124,6 +124,11 @@
           "minLength": 3,
           "maxLength": 120,
           "description": "Verified admin email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ROOT_ADMIN", "ADMIN"],
+          "description": "Optional admin tier: ROOT_ADMIN governs all branches globally; ADMIN is delegated branch admin."
         }
       },
       "required": ["uid", "email"]

@@ -84,7 +84,12 @@ export async function runPaymentReconciliation(
             outcome: 'SKIPPED',
           });
         }
-      } catch {
+      } catch (err) {
+        console.warn(
+          '[reconcile] Braintree transaction lookup failed for',
+          order.orderNumber,
+          err instanceof Error ? err.message : err
+        );
         details.push({
           orderNumber: order.orderNumber,
           gateway: 'PAYPAL_BRAINTREE',

@@ -26,6 +26,7 @@ import {
   type ProductItem,
 } from '../data/collection';
 import { MAX_CLOTH_IMAGE_URL_LENGTH } from '../utils/adminCatalog';
+import { uploadImageToBackend } from '../utils/backendApi';
 import {
   calculateFitBundleQuote,
   formatCurrency,
@@ -231,7 +232,8 @@ export function AdminStyledFitsTab({
         maxDimension: MAX_CATALOG_IMAGE_DIMENSION,
         maxLength: MAX_CATALOG_IMAGE_DATA_LENGTH,
       });
-      setForm((prev) => ({ ...prev, image: dataUrl }));
+      const uploaded = await uploadImageToBackend(dataUrl);
+      setForm((prev) => ({ ...prev, image: uploaded.url }));
       setWholeImageFileName(file.name);
       setErrors((prev) => ({ ...prev, image: undefined }));
       setPublishSuccess(null);
@@ -239,7 +241,7 @@ export function AdminStyledFitsTab({
       setWholeImageImportError(
         error instanceof Error
           ? error.message
-          : 'Could not import whole-fit image.'
+          : 'Could not upload whole-fit image.'
       );
     } finally {
       setWholeImageImportBusy(false);
@@ -599,19 +601,21 @@ export function AdminStyledFitsTab({
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>
                   {wholeImageImportBusy
-                    ? 'IMPORTING...'
+                    ? 'UPLOADING...'
                     : isWholeImageDragOver
                       ? 'DROP WHOLE IMAGE HERE'
-                      : (form.image ?? '').startsWith('data:image/')
+                      : (form.image ?? '').startsWith('data:image/') ||
+                          (form.image ?? '').startsWith('/api/uploads/')
                         ? 'REPLACE WHOLE IMAGE'
-                        : 'IMPORT WHOLE IMAGE'}
+                        : 'UPLOAD WHOLE IMAGE'}
                 </span>
               </button>
 
-              {(form.image ?? '').startsWith('data:image/') ? (
+              {(form.image ?? '').startsWith('data:image/') ||
+              (form.image ?? '').startsWith('/api/uploads/') ? (
                 <div className="flex items-center gap-2 border border-[#101010]/20 bg-white px-3 py-2">
                   <span className="font-body text-[11px] text-[#101010] truncate max-w-[200px]">
-                    {wholeImageFileName || 'Whole-fit photo ready'}
+                    {wholeImageFileName || 'Whole-fit photo uploaded'}
                   </span>
                   <button
                     type="button"
