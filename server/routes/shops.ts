@@ -56,8 +56,10 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
     const city = sanitizeShortText(body.city, 64);
     const country = sanitizeShortText(body.country, 64);
     const address = sanitizeShortText(body.address, 140);
-    const postalCode = sanitizeShortText(body.postalCode, 24) || '00000';
-    const phoneHint = sanitizeShortText(body.phoneHint, 32) || '+251 91 100 0000';
+    const postalCode = sanitizeShortText(body.postalCode, 24);
+    const phoneHint = sanitizeShortText(body.phoneHint, 32);
+    const phoneDigits = phoneHint.replace(/\D/g, '').length;
+    const isPlaceholderPostal = /^0+$/.test(postalCode.replace(/\s+/g, ''));
     const shortLabel =
       sanitizeShortText(body.shortLabel, 32).toUpperCase() ||
       `${city.toUpperCase().slice(0, 14)} STUDIO`;
@@ -71,6 +73,9 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       city.length < 2 ||
       country.length < 2 ||
       address.length < 3 ||
+      postalCode.length < 2 ||
+      isPlaceholderPostal ||
+      phoneDigits < 6 ||
       !Number.isFinite(lat) ||
       !Number.isFinite(lng) ||
       lat < -85 ||
@@ -80,7 +85,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
     ) {
       res.status(400).json({
         error:
-          'Provide a studio name, street address, city, country, and valid coordinates (lat -85..85, lng -180..180).',
+          'Provide studio name, street address, city, country, a valid postal code, a studio contact phone (6+ digits), and valid coordinates (lat -85..85, lng -180..180).',
       });
       return;
     }

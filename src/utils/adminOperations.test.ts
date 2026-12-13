@@ -144,7 +144,7 @@ test('parseTeamMemberDoc, parseProductStatsDoc, and parseOrderRecordDoc hydrate 
 
 test('getEffectiveProductStock prefers stockOverride over product stock default', () => {
   const hoodie = ALL_CLOTHES[0]!;
-  assert.equal(getEffectiveProductStock(hoodie, {}), hoodie.stock ?? 25);
+  assert.equal(getEffectiveProductStock(hoodie, {}), hoodie.stock ?? 0);
   assert.equal(
     getEffectiveProductStock(hoodie, {
       [hoodie.id]: {

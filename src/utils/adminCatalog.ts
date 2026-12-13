@@ -260,7 +260,7 @@ export function isValidImageSource(url: string): boolean {
   }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return parsed.protocol === 'https:';
   } catch {
     return false;
   }
@@ -546,12 +546,12 @@ export function buildClothDocumentPayload(
   const parsedStock =
     input.stockAmount && input.stockAmount.trim() !== ''
       ? Number(input.stockAmount.trim())
-      : 25;
+      : 0;
   const stock = normalizedSizeStock
     ? sumSizeStockMap(normalizedSizeStock)
     : Number.isInteger(parsedStock)
       ? Math.max(0, Math.min(100000, parsedStock))
-      : 25;
+      : 0;
 
   const galleryImages = sanitizeGalleryImages(input.galleryImages, image);
 
@@ -627,7 +627,7 @@ export function productToClothFormInput(
       ? overrideStock
       : typeof product.stock === 'number'
         ? product.stock
-        : 25;
+        : 0;
   const activeSizeStock = overrideSizeStock ?? product.sizeStock;
   return {
     name: product.name,
@@ -750,7 +750,7 @@ export function parseRemoteClothDoc(
       ? data.stock
       : sizeStock
         ? sumSizeStockMap(sizeStock)
-        : 25;
+        : 0;
 
   const galleryImages = sanitizeGalleryImages(data.galleryImages, data.image.trim());
 

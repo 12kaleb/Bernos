@@ -616,8 +616,8 @@ describe('Bernos Firestore Security Rules (Emulator Dirty Dozen + RBAC Matrix)',
     );
     await assertFails(getDoc(doc(londonAdminDb, 'orders', 'ord-u1-addis')));
 
-    // Addis Team member (email with '+' normalized via memberKeyFromAuth) can update own-branch order & stock, NOT London order
-    await assertSucceeds(
+    // Server-authoritative locks: neither Team nor verified buyers can mutate Firestore /orders, /orderCodes, or /productStats.stockOverride from the client
+    await assertFails(
       updateDoc(doc(addisTeamDb, 'orders', 'ord-u1-addis'), {
         status: 'PROCESSING',
       })
@@ -627,16 +627,16 @@ describe('Bernos Firestore Security Rules (Emulator Dirty Dozen + RBAC Matrix)',
         status: 'PROCESSING',
       })
     );
-    await assertSucceeds(
+    await assertFails(
       updateDoc(doc(addisTeamDb, 'productStats', 'signature-hoodie'), {
         stockOverride: 22,
         updatedAt: serverTimestamp(),
       })
     );
-    // Branch Admin cannot delete Root Admin's London branch admin peer
+    // Branch Admin cannot delete another branch's team member
     await assertFails(deleteDoc(doc(londonAdminDb, 'teamMembers', memberKey('addis-staff+shift@bernos.test'))));
 
-    // Verified buyer can atomically create an order + orderCode in a single batch
+    // Verified buyer CANNOT write /orders or /orderCodes directly from client (Express owns orders & paymentStatus)
     const batch = writeBatch(u1Db);
     batch.set(
       doc(u1Db, 'orders', 'ord-u1-atomic'),
@@ -649,6 +649,38 @@ describe('Bernos Firestore Security Rules (Emulator Dirty Dozen + RBAC Matrix)',
       buyerUid: 'u1',
       createdAt: serverTimestamp(),
     });
-    await assertSucceeds(batch.commit());
+    await assertFails(batch.commit());
+
+    // Verified buyer CAN atomically like a garment via productLikes + productStats.likesCount
+    const likeBatch = writeBatch(u1Db);
+    likeBatch.set(doc(u1Db, 'productLikes', 'signature-hoodie__u1'), {
+      id: 'signature-hoodie__u1',
+      productId: 'signature-hoodie',
+      userId: 'u1',
+      createdAt: serverTimestamp(),
+    });
+    likeBatch.update(doc(u1Db, 'productStats', 'signature-hoodie'), {
+      likesCount: 3,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(likeBatch.commit());
+
+    // Admin catalog rejects plain http:// URLs and accepts https:// URLs
+    await assertFails(
+      setDoc(
+        doc(rootDb, 'clothes', 'insecure-http-hoodie'),
+        validClothPayload('insecure-http-hoodie', 'root-uid', {
+          image: 'http://cdn.bernos.studio/insecure.jpg',
+        })
+      )
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(rootDb, 'clothes', 'secure-https-hoodie'),
+        validClothPayload('secure-https-hoodie', 'root-uid', {
+          image: 'https://cdn.bernos.studio/secure.jpg',
+        })
+      )
+    );
   });
 });

@@ -551,7 +551,7 @@ export async function recordCheckoutOrderRemote(params: {
           liveStock =
             cachedStats && typeof cachedStats.stockOverride === 'number'
               ? Math.max(0, cachedStats.stockOverride)
-              : 25;
+              : 0;
         }
 
         const garmentName = product?.name ?? delta.productId;
@@ -881,7 +881,7 @@ export async function cancelAndRestockOrderRemote(params: {
             ? parsed.stockOverride
             : typeof product?.stock === 'number'
               ? product.stock
-              : 25;
+              : 0;
         const nextStock = Math.min(100000, Math.max(0, baseStock + delta.units));
 
         const nextSizeStock = parsed.sizeStock ? { ...parsed.sizeStock } : undefined;

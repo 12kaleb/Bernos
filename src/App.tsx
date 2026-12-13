@@ -81,13 +81,18 @@ import {
   addTeamMemberOnBackend,
   cancelOrderOnBackend,
   fetchMyOrdersFromBackend,
+  inviteAllWaitingOnBackend,
+  joinWaitlistOnBackend,
+  leaveWaitlistOnBackend,
   lookupOrderByCodeOnBackend,
   removeTeamMemberOnBackend,
+  updateBackendCatalogStock,
   updateBackendOrderStatus,
   updateTeamMemberOnBackend,
+  updateWaitlistStatusOnBackend,
   type BackendOrderRecord,
 } from './utils/backendApi';
-import { getDetailedBagItems, type FitSelectionMap } from './utils/catalog';
+import { type FitSelectionMap } from './utils/catalog';
 import type {
   WaitlistPreferredCategory,
   WaitlistStatus,
@@ -101,19 +106,9 @@ import {
   updateRemoteStyledFit,
 } from './utils/firebaseCatalog';
 import {
-  cancelAndRestockOrderRemote,
   deleteTeamMemberRemote,
-  inviteAllWaitingTopCustomersRemote,
-  joinExclusiveWaitlistRemote,
-  leaveExclusiveWaitlistRemote,
-  lookupOrderByVerificationCodeRemote,
-  recordCheckoutOrderRemote,
   toggleProductLikeRemote,
-  updateOrderStatusRemote,
-  updateProductSizeStockRemote,
-  updateProductStockRemote,
   updateTeamMemberRemote,
-  updateWaitlistMemberStatusRemote,
   upsertTeamMemberRemote,
 } from './utils/firebaseTeamStats';
 import {
@@ -258,7 +253,11 @@ export default function App() {
 
   const handleCreateRemoteCloth = async (payload: ClothDocumentWritePayload) => {
     await createRemoteCloth(payload);
-    await sync.refreshRemoteCatalog();
+    await updateBackendCatalogStock(payload.id, {
+      stock: payload.stock,
+      ...(payload.sizeStock ? { sizeStock: payload.sizeStock } : {}),
+    }).catch(() => undefined);
+    await Promise.all([sync.refreshRemoteCatalog(), sync.refreshProductStats()]);
   };
 
   const handleUpdateRemoteCloth = async (
@@ -267,7 +266,15 @@ export default function App() {
     clearSizeStock = false
   ) => {
     await updateRemoteCloth(clothId, payload, clearSizeStock);
-    await sync.refreshRemoteCatalog();
+    if (clearSizeStock || payload.sizeStock !== undefined || payload.stock !== undefined) {
+      await updateBackendCatalogStock(clothId, {
+        ...(payload.stock !== undefined ? { stock: payload.stock } : {}),
+        ...(!clearSizeStock && payload.sizeStock
+          ? { sizeStock: payload.sizeStock }
+          : {}),
+      }).catch(() => undefined);
+    }
+    await Promise.all([sync.refreshRemoteCatalog(), sync.refreshProductStats()]);
   };
 
   const handleDeleteRemoteCloth = async (clothId: string) => {
@@ -353,11 +360,8 @@ export default function App() {
   };
 
   const handleUpdateStock = async (product: ProductItem, nextStock: number) => {
-    await updateProductStockRemote({
-      product,
-      nextStock,
-      existingStats: sync.statsMap[product.id],
-    });
+    const bounded = Math.max(0, Math.min(100000, Math.round(nextStock)));
+    await updateBackendCatalogStock(product.id, { stock: bounded });
     await sync.refreshProductStats();
   };
 
@@ -365,10 +369,14 @@ export default function App() {
     product: ProductItem,
     nextSizeStock: Record<string, number>
   ) => {
-    await updateProductSizeStockRemote({
-      product,
-      nextSizeStock,
-    });
+    const cleaned: Record<string, number> = {};
+    for (const size of product.sizes) {
+      const val = Number(nextSizeStock[size]);
+      cleaned[size] = Number.isFinite(val)
+        ? Math.max(0, Math.min(100000, Math.round(val)))
+        : 0;
+    }
+    await updateBackendCatalogStock(product.id, { sizeStock: cleaned });
     await sync.refreshProductStats();
   };
 
@@ -425,66 +433,20 @@ export default function App() {
     const matchedOrder =
       sync.orders.find((o) => o.id === orderId) ??
       lookedUpOrdersRef.current.get(orderId);
-    let firestoreUpdated = false;
-    let firestoreError: unknown = null;
-    try {
-      await updateOrderStatusRemote(orderId, status);
-      firestoreUpdated = true;
-    } catch (err) {
-      firestoreError = err;
-    }
-    let backendUpdated = false;
-    let backendError: unknown = null;
-    try {
-      await updateBackendOrderStatus(
-        matchedOrder?.orderNumber ?? orderId,
-        status
-      );
-      backendUpdated = true;
-    } catch (err) {
-      backendError = err;
-    }
-    if (!firestoreUpdated && !backendUpdated) {
-      throw (
-        firestoreError ??
-        backendError ??
-        new Error('Could not update order status.')
-      );
-    }
+    await updateBackendOrderStatus(matchedOrder?.orderNumber ?? orderId, status);
+    await sync.refreshAdminOrders();
   };
 
   const handleAdminCancelOrder = async (order: OrderRecordSummary) => {
-    await cancelAndRestockOrderRemote({
-      orderId: order.id,
-      order,
-      products: sync.allClothes,
-    });
     await cancelOrderOnBackend(
       order.orderNumber,
       'Cancelled & restocked by studio'
-    ).catch((err) => {
-      console.warn(
-        'Backend order cancellation sync deferred:',
-        err instanceof Error ? err.message : err
-      );
-    });
-    void sync.refreshProductStats();
+    );
+    await Promise.all([sync.refreshAdminOrders(), sync.refreshProductStats()]);
   };
 
   const handleCustomerCancelOrder = async (order: OrderRecordSummary) => {
     await cancelOrderOnBackend(order.orderNumber, 'Cancelled by customer');
-    if (sync.isAdminManager) {
-      await cancelAndRestockOrderRemote({
-        orderId: order.id,
-        order,
-        products: sync.allClothes,
-      }).catch((err) => {
-        console.warn(
-          'Firestore restock deferred on customer cancel:',
-          err instanceof Error ? err.message : err
-        );
-      });
-    }
     const mine = await fetchMyOrdersFromBackend().catch((err) => {
       console.warn(
         'Could not refresh user orders after cancel:',
@@ -495,25 +457,15 @@ export default function App() {
     if (mine) {
       sync.setBackendMyOrders(mine);
     }
-    void sync.refreshProductStats();
+    await Promise.all([
+      sync.refreshProductStats(),
+      ...(sync.isAdminManager ? [sync.refreshAdminOrders()] : []),
+    ]);
   };
 
   const handleLookupOrderByCode = async (
     code: string
   ): Promise<OrderRecordSummary | null> => {
-    const remoteMatch = await lookupOrderByVerificationCodeRemote(code).catch(
-      (err) => {
-        console.warn(
-          'Firestore order lookup failed:',
-          err instanceof Error ? err.message : err
-        );
-        return null;
-      }
-    );
-    if (remoteMatch) {
-      lookedUpOrdersRef.current.set(remoteMatch.id, remoteMatch);
-      return remoteMatch;
-    }
     const backendOrder = await lookupOrderByCodeOnBackend(code).catch((err) => {
       console.warn(
         'Backend order lookup failed:',
@@ -557,62 +509,11 @@ export default function App() {
   };
 
   const handleOrderRecorded = async (
-    serverOrder: BackendOrderRecord
+    _serverOrder: BackendOrderRecord
   ): Promise<OrderRecordedResult> => {
     if (!sync.authUser || !sync.isVerifiedMember) {
       void sync.refreshProductStats();
       return { syncedToCloud: false };
-    }
-
-    let syncedToCloud = false;
-    let syncError: string | undefined;
-
-    if (
-      serverOrder.status === 'CONFIRMED' &&
-      serverOrder.paymentMethod !== 'CHAPA_TELEBIRR'
-    ) {
-      const detailedItems = getDetailedBagItems(
-        serverOrder.items.map((line) => ({
-          productId: line.productId,
-          size: line.size,
-          quantity: line.quantity,
-        })),
-        sync.allClothes
-      );
-      if (detailedItems.length > 0) {
-        try {
-          await recordCheckoutOrderRemote({
-            orderNumber: serverOrder.orderNumber,
-            buyerUid: sync.authUser.uid,
-            customerName: serverOrder.customerName,
-            email: serverOrder.email,
-            customerPhone: serverOrder.customerPhone,
-            shippingAddress: serverOrder.shippingAddress,
-            deliveryNote: serverOrder.deliveryNote,
-            fulfillmentType: serverOrder.fulfillmentType,
-            branchId: serverOrder.branchId,
-            branchName: serverOrder.branchName,
-            paymentMethod: serverOrder.paymentMethod,
-            paymentStatus: serverOrder.paymentStatus,
-            braintreeTransactionId: serverOrder.braintreeTransactionId,
-            verificationCode: serverOrder.verificationCode,
-            detailedItems,
-            subtotal: Math.round(serverOrder.subtotal),
-            bundleDiscount: Math.round(serverOrder.bundleDiscount),
-            shipping: Math.round(serverOrder.shipping),
-            deliveryDistanceKm: serverOrder.deliveryDistanceKm,
-            driverDeliveryFee: serverOrder.driverDeliveryFee,
-            deliveryCoordinates: serverOrder.deliveryCoordinates,
-            total: Math.round(serverOrder.total),
-            products: sync.allClothes,
-            statsMap: sync.statsMap,
-          });
-          syncedToCloud = true;
-        } catch (err) {
-          syncError = err instanceof Error ? err.message : 'Cloud sync failed';
-          console.warn('Firestore order sync deferred:', syncError);
-        }
-      }
     }
 
     const mine = await fetchMyOrdersFromBackend().catch((err) => {
@@ -626,7 +527,10 @@ export default function App() {
       sync.setBackendMyOrders(mine);
     }
     void sync.refreshProductStats();
-    return { syncedToCloud, ...(syncError ? { syncError } : {}) };
+    if (sync.isAdminManager) {
+      void sync.refreshAdminOrders();
+    }
+    return { syncedToCloud: Boolean(mine) };
   };
 
   const handleJoinWaitlist = async (
@@ -636,40 +540,40 @@ export default function App() {
     if (!sync.authUser || !sync.isVerifiedMember) {
       throw new Error('Sign in with a verified Bernos member account first.');
     }
-    if (!sync.topCustomerEval.isEligible) {
-      throw new Error('Top-customer purchase threshold not yet met.');
-    }
     const waitlistEmail =
       sync.authUser.email?.trim() ||
       `${sync.authUser.uid.slice(0, 12).toLowerCase()}@phone.bernos.studio`;
-    await joinExclusiveWaitlistRemote({
-      userId: sync.authUser.uid,
+    await joinWaitlistOnBackend({
+      preferredCategory,
+      preferredSize,
       customerName:
         sync.authUser.displayName?.trim() ||
         sync.authUser.phoneNumber?.trim() ||
         waitlistEmail.split('@')[0] ||
         'VIP',
       email: waitlistEmail,
-      preferredCategory,
-      preferredSize,
-      evaluation: sync.topCustomerEval,
     });
+    await sync.refreshWaitlist();
   };
 
   const handleLeaveWaitlist = async () => {
     if (!sync.authUser || !sync.isVerifiedMember) return;
-    await leaveExclusiveWaitlistRemote(sync.authUser.uid);
+    await leaveWaitlistOnBackend();
+    await sync.refreshWaitlist();
   };
 
   const handleUpdateWaitlistStatus = async (
     userId: string,
     status: WaitlistStatus
   ) => {
-    await updateWaitlistMemberStatusRemote(userId, status);
+    await updateWaitlistStatusOnBackend(userId, status);
+    await sync.refreshWaitlist();
   };
 
   const handleInviteAllWaiting = async (): Promise<number> => {
-    return inviteAllWaitingTopCustomersRemote(sync.waitlistEntries);
+    const result = await inviteAllWaitingOnBackend();
+    await sync.refreshWaitlist();
+    return result.invitedCount;
   };
 
   return (

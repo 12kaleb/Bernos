@@ -154,10 +154,21 @@ export function getBraintreeGateway(): braintree.BraintreeGateway | null {
   return cachedGateway;
 }
 
+const MAX_CART_LINE_ITEMS = 20;
+const MAX_LINE_QUANTITY = 20;
+const MAX_CART_TOTAL_UNITS = 50;
+
 export function computeAuthoritativeCartPricing(
   rawItems: unknown[],
   extraCatalogProducts: ProductItem[] = []
 ): AuthoritativePricingResult {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new Error('EMPTY_CART');
+  }
+  if (rawItems.length > MAX_CART_LINE_ITEMS) {
+    throw new Error('CART_TOO_MANY_LINES');
+  }
+
   const productById = new Map<string, ProductItem>();
   for (const product of ALL_CLOTHES) {
     productById.set(product.id, product);
@@ -169,24 +180,34 @@ export function computeAuthoritativeCartPricing(
   }
 
   const normalizedEntries: BagEntry[] = [];
-  for (const raw of rawItems.slice(0, 30)) {
-    if (!raw || typeof raw !== 'object') continue;
+  let runningTotalUnits = 0;
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('INVALID_CART_ITEM');
+    }
     const rec = raw as Record<string, unknown>;
     const productId =
       typeof rec.productId === 'string' ? rec.productId.trim().slice(0, 80) : '';
-    const size =
-      typeof rec.size === 'string' && rec.size.trim()
-        ? rec.size.trim().slice(0, 12)
-        : 'M';
-    const quantity = Math.round(Number(rec.quantity));
-    const bundleId =
-      typeof rec.bundleId === 'string' && rec.bundleId.trim()
-        ? rec.bundleId.trim().slice(0, 64)
-        : undefined;
-
-    if (!productId || !Number.isFinite(quantity) || quantity < 1 || quantity > 100) {
-      continue;
+    if (!productId) {
+      throw new Error('INVALID_CART_ITEM');
     }
+
+    const size = typeof rec.size === 'string' ? rec.size.trim().slice(0, 12) : '';
+    if (!size) {
+      throw new Error(`MISSING_SIZE:${productId}`);
+    }
+
+    const rawQty = Number(rec.quantity);
+    if (
+      !Number.isFinite(rawQty) ||
+      !Number.isInteger(rawQty) ||
+      rawQty < 1 ||
+      rawQty > MAX_LINE_QUANTITY
+    ) {
+      throw new Error(`INVALID_QUANTITY:${productId}`);
+    }
+
     const product = productById.get(productId);
     if (!product) {
       throw new Error(`UNKNOWN_PRODUCT:${productId}`);
@@ -195,10 +216,20 @@ export function computeAuthoritativeCartPricing(
       throw new Error(`INVALID_SIZE:${productId}:${size}`);
     }
 
+    runningTotalUnits += rawQty;
+    if (runningTotalUnits > MAX_CART_TOTAL_UNITS) {
+      throw new Error('CART_MAX_QUANTITY_EXCEEDED');
+    }
+
+    const bundleId =
+      typeof rec.bundleId === 'string' && rec.bundleId.trim()
+        ? rec.bundleId.trim().slice(0, 64)
+        : undefined;
+
     normalizedEntries.push(
       bundleId
-        ? { productId, size, quantity, bundleId }
-        : { productId, size, quantity }
+        ? { productId, size, quantity: rawQty, bundleId }
+        : { productId, size, quantity: rawQty }
     );
   }
 

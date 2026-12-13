@@ -71,11 +71,15 @@ test('admin authorization requires verified email matching admin or admin record
   );
 });
 
-test('image URL validator allows https/http/local paths and safe raster data URLs, blocking unsafe schemes', () => {
+test('image URL validator allows https/local paths and safe raster data URLs, blocking plain http and unsafe schemes', () => {
   assert.equal(isValidImageSource('/images/product-hoodie.png'), true);
   assert.equal(
     isValidImageSource('https://cdn.bernos.studio/drops/jacket.jpg'),
     true
+  );
+  assert.equal(
+    isValidImageSource('http://insecure.example.com/drops/jacket.jpg'),
+    false
   );
   assert.equal(
     isValidImageSource(
@@ -195,7 +199,7 @@ test('parseRemoteClothDoc hydrates valid Firestore data and rejects invalid payl
   assert.ok(hydrated);
   assert.equal(hydrated.isRemote, true);
   assert.equal(hydrated.name, 'COACH JACKET');
-  assert.equal(hydrated.stock, 25);
+  assert.equal(hydrated.stock, 0);
   assert.equal(hydrated.isExclusive, true);
 
   const invalid = parseRemoteClothDoc('bad', {

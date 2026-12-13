@@ -13,6 +13,20 @@ function getCatalogProductMap(extraProducts: ProductItem[] = []): Map<string, Pr
   return map;
 }
 
+function resolveCatalogDefaultStock(catalog?: ProductItem): number {
+  if (!catalog) return 0;
+  if (typeof catalog.stock === 'number' && Number.isFinite(catalog.stock)) {
+    return Math.max(0, Math.round(catalog.stock));
+  }
+  if (catalog.sizeStock && Object.keys(catalog.sizeStock).length > 0) {
+    return Object.values(catalog.sizeStock).reduce(
+      (sum, val) => sum + (Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0),
+      0
+    );
+  }
+  return 0;
+}
+
 export function getOrInitProductStockEntry(
   state: BackendDatabaseState,
   productId: string,
@@ -23,10 +37,7 @@ export function getOrInitProductStockEntry(
     return existing;
   }
   const catalog = getCatalogProductMap(extraProducts).get(productId);
-  const initialStock =
-    typeof catalog?.stock === 'number' && Number.isFinite(catalog.stock)
-      ? Math.max(0, Math.round(catalog.stock))
-      : 25;
+  const initialStock = resolveCatalogDefaultStock(catalog);
   const entry: ProductStockEntry = {
     productId,
     stock: initialStock,
@@ -46,7 +57,7 @@ export function getAllProductStockSnapshot(
     const existing = state.productStock[item.id];
     snapshot[item.id] = existing ?? {
       productId: item.id,
-      stock: typeof item.stock === 'number' ? Math.max(0, Math.round(item.stock)) : 25,
+      stock: resolveCatalogDefaultStock(item),
       ...(item.sizeStock ? { sizeStock: { ...item.sizeStock } } : {}),
       updatedAtMs: 0,
     };

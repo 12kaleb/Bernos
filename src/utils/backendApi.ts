@@ -12,6 +12,11 @@ import type {
   TeamMemberStatus,
 } from '../../shared/types';
 import type { FulfillmentType } from './catalog';
+import type {
+  ExclusiveWaitlistEntry,
+  WaitlistPreferredCategory,
+  WaitlistStatus,
+} from './exclusiveWaitlist';
 import type { LngLatPoint } from './mapboxDelivery';
 
 export type BackendOrderStatus = OrderStatus;
@@ -954,4 +959,89 @@ export async function downloadOrdersCsvFromBackend(
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+export interface BackendMyWaitlistResponse {
+  eligibility: {
+    isEligible: boolean;
+    ordersCount: number;
+    totalSpent: number;
+    totalUnitsBought: number;
+    proofOrderIds: string[];
+  };
+  entry: ExclusiveWaitlistEntry | null;
+}
+
+export async function fetchMyWaitlistFromBackend(): Promise<BackendMyWaitlistResponse> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout('/api/waitlist/me', { headers });
+  return parseJsonOrThrow<BackendMyWaitlistResponse>(res);
+}
+
+export async function joinWaitlistOnBackend(input: {
+  preferredCategory: WaitlistPreferredCategory;
+  preferredSize: string;
+  customerName?: string;
+  email?: string;
+}): Promise<ExclusiveWaitlistEntry> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/waitlist/join', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input),
+  });
+  const data = await parseJsonOrThrow<{ entry: ExclusiveWaitlistEntry }>(res);
+  return data.entry;
+}
+
+export async function leaveWaitlistOnBackend(): Promise<void> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout('/api/waitlist/me', {
+    method: 'DELETE',
+    headers,
+  });
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+export async function fetchAdminWaitlistFromBackend(): Promise<
+  ExclusiveWaitlistEntry[]
+> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/waitlist', { headers });
+  const data = await parseJsonOrThrow<{ entries: ExclusiveWaitlistEntry[] }>(
+    res
+  );
+  return data.entries;
+}
+
+export async function updateWaitlistStatusOnBackend(
+  userId: string,
+  status: WaitlistStatus
+): Promise<ExclusiveWaitlistEntry> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/waitlist/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ status }),
+    }
+  );
+  const data = await parseJsonOrThrow<{ entry: ExclusiveWaitlistEntry }>(res);
+  return data.entry;
+}
+
+export async function inviteAllWaitingOnBackend(): Promise<{
+  invitedCount: number;
+  entries: ExclusiveWaitlistEntry[];
+}> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/waitlist/invite-all', {
+    method: 'POST',
+    headers,
+  });
+  return parseJsonOrThrow<{
+    invitedCount: number;
+    entries: ExclusiveWaitlistEntry[];
+  }>(res);
 }

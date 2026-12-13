@@ -17,6 +17,7 @@ import { createPaymentsRouter } from './server/routes/payments.ts';
 import { createShopsRouter } from './server/routes/shops.ts';
 import { createTeamRouter } from './server/routes/team.ts';
 import { createUploadsRouter } from './server/routes/uploads.ts';
+import { createWaitlistRouter } from './server/routes/waitlist.ts';
 import { runPaymentReconciliation } from './server/services/reconciliation.ts';
 
 export interface BackendAppOptions {
@@ -65,7 +66,8 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
   app.use('/api', createHealthRouter());
   app.use('/api', createAccountRouter(auth));
   app.use('/api', createShopsRouter(auth.requireRootAdminAuth));
-  app.use('/api', createLookbookRouter(auth.requireAdminAuth));
+  app.use('/api', createLookbookRouter(auth.requireRootAdminAuth));
+  app.use('/api', createWaitlistRouter(auth));
   app.use(
     '/api',
     createTeamRouter({

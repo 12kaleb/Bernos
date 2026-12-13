@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import express, { Router, type RequestHandler } from 'express';
-import { calculateDeliveryFeeCents } from '../../shared/money.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   computeAuthoritativeCartPricing,
@@ -18,6 +17,7 @@ import {
   generateServerOrderId,
   generateServerOrderNumber,
   generateServerVerificationCode,
+  resolveServerDeliveryQuote,
 } from '../services/orderRules.ts';
 import { getResolvedShopsState, resolveBranchInfo } from '../services/shops.ts';
 import { reserveAndDecrementStock, restoreStockForLines } from '../services/stock.ts';
@@ -28,8 +28,6 @@ import {
   saveBackendState,
   type ServerOrderRecord,
 } from '../store.ts';
-
-const MAX_COURIER_DELIVERY_RADIUS_KM = 40;
 
 export function createPaymentsRouter(params: {
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>;
@@ -113,22 +111,6 @@ export function createPaymentsRouter(params: {
         sanitizeShortText(req.headers['idempotency-key'], 120) ||
         sanitizeShortText(body.idempotencyKey, 120);
 
-      const distanceRaw = Number(body.deliveryDistanceKm ?? 0);
-      const deliveryDistanceKm =
-        fulfillmentType === 'PICKUP' || !Number.isFinite(distanceRaw) || distanceRaw < 0
-          ? 0
-          : Math.round(distanceRaw * 100) / 100;
-
-      if (
-        fulfillmentType === 'DELIVERY' &&
-        deliveryDistanceKm > MAX_COURIER_DELIVERY_RADIUS_KM
-      ) {
-        res.status(400).json({
-          error: `Delivery destination exceeds our ${MAX_COURIER_DELIVERY_RADIUS_KM} km courier delivery zone.`,
-        });
-        return;
-      }
-
       if (
         customerName.length < 2 ||
         !email.includes('@') ||
@@ -164,6 +146,20 @@ export function createPaymentsRouter(params: {
       }
 
       const state = loadBackendState();
+      const branchInfo = resolveBranchInfo(state, body.branchId, true);
+      const quote = resolveServerDeliveryQuote({
+        fulfillmentType,
+        shopCoordinates: branchInfo.coordinates,
+        deliveryCoordinates: body.deliveryCoordinates,
+        claimedDistanceKm: body.deliveryDistanceKm,
+      });
+      if (quote.ok === false) {
+        res.status(400).json({
+          code: quote.code,
+          error: quote.error,
+        });
+        return;
+      }
 
       // Idempotency Replay Guard: never execute gateway.transaction.sale twice for the same key
       if (rawIdempotencyKey) {
@@ -202,7 +198,20 @@ export function createPaymentsRouter(params: {
         }
       }
 
-      const extraProducts = await resolveExtraCatalogProducts(rawItems);
+      let extraProducts;
+      try {
+        extraProducts = await resolveExtraCatalogProducts(rawItems);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'CATALOG_UNAVAILABLE') {
+          res.status(503).json({
+            code: 'CATALOG_UNAVAILABLE',
+            error: 'Catalog verification service temporarily unavailable. Please retry in a moment.',
+          });
+          return;
+        }
+        throw err;
+      }
+
       let pricing;
       try {
         pricing = computeAuthoritativeCartPricing(rawItems, extraProducts);
@@ -211,9 +220,11 @@ export function createPaymentsRouter(params: {
         res.status(400).json({
           error: msg.startsWith('UNKNOWN_PRODUCT:')
             ? 'One or more garments could not be verified in the catalog.'
-            : msg.startsWith('INVALID_SIZE:')
-              ? 'One or more selected garment sizes are invalid.'
-              : 'Could not verify cart pricing for PayPal Braintree checkout.',
+            : msg.startsWith('INVALID_SIZE:') || msg.startsWith('MISSING_SIZE:')
+              ? 'One or more selected garment sizes are missing or invalid.'
+              : msg === 'CART_TOO_MANY_LINES' || msg === 'CART_MAX_QUANTITY_EXCEEDED' || msg.startsWith('INVALID_QUANTITY:')
+                ? 'Order quantities exceed allowed checkout limits.'
+                : 'Could not verify cart pricing for PayPal Braintree checkout.',
         });
         return;
       }
@@ -245,24 +256,10 @@ export function createPaymentsRouter(params: {
         return;
       }
 
-      const driverDeliveryFeeCents =
-        fulfillmentType === 'DELIVERY' ? calculateDeliveryFeeCents(deliveryDistanceKm) : 0;
-
-      const coordsRaw = body.deliveryCoordinates;
-      const deliveryCoordinates =
-        coordsRaw &&
-        typeof coordsRaw.lng === 'number' &&
-        typeof coordsRaw.lat === 'number' &&
-        Number.isFinite(coordsRaw.lng) &&
-        Number.isFinite(coordsRaw.lat)
-          ? { lng: coordsRaw.lng, lat: coordsRaw.lat }
-          : undefined;
-
       const caller = req.caller;
       const isVerifiedCaller = Boolean(caller?.isVerified);
       const buyerUid = isVerifiedCaller && caller ? caller.uid : 'guest-web';
       const now = Date.now();
-      const branchInfo = resolveBranchInfo(state, body.branchId, true);
 
       const pendingRecord: ServerOrderRecord = {
         id: orderId,
@@ -285,16 +282,16 @@ export function createPaymentsRouter(params: {
         subtotalCents: pricing.subtotalCents,
         bundleDiscountCents: pricing.bundleDiscountCents,
         shippingCents: 0,
-        driverDeliveryFeeCents,
+        driverDeliveryFeeCents: quote.driverDeliveryFeeCents,
         totalCents: pricing.totalCents,
         subtotal: pricing.subtotal,
         bundleDiscount: pricing.bundleDiscount,
         shipping: 0,
-        deliveryDistanceKm,
-        driverDeliveryFee: Math.round(driverDeliveryFeeCents) / 100,
+        deliveryDistanceKm: quote.distanceKm,
+        driverDeliveryFee: Math.round(quote.driverDeliveryFeeCents) / 100,
         total: pricing.total,
         currency: 'USD',
-        ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
+        ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
         items: pricing.items,
         status: 'CONFIRMED',
         createdAtMs: now,
@@ -475,21 +472,6 @@ export function createPaymentsRouter(params: {
       const shippingAddress = sanitizeShortText(body.shippingAddress, 240);
       const deliveryNote = sanitizeShortText(body.deliveryNote, 240);
       const fulfillmentType = body.fulfillmentType === 'PICKUP' ? 'PICKUP' : 'DELIVERY';
-      const distanceRaw = Number(body.deliveryDistanceKm ?? 0);
-      const deliveryDistanceKm =
-        fulfillmentType === 'PICKUP' || !Number.isFinite(distanceRaw) || distanceRaw < 0
-          ? 0
-          : Math.round(distanceRaw * 100) / 100;
-
-      if (
-        fulfillmentType === 'DELIVERY' &&
-        deliveryDistanceKm > MAX_COURIER_DELIVERY_RADIUS_KM
-      ) {
-        res.status(400).json({
-          error: `Delivery destination exceeds our ${MAX_COURIER_DELIVERY_RADIUS_KM} km courier delivery zone.`,
-        });
-        return;
-      }
 
       if (customerName.length < 2 || !email.includes('@') || shippingAddress.length < 5) {
         res.status(400).json({ error: 'Incomplete checkout details for Chapa payment.' });
@@ -503,7 +485,32 @@ export function createPaymentsRouter(params: {
       }
 
       const state = loadBackendState();
-      const extraProducts = await resolveExtraCatalogProducts(rawItems);
+      const branchInfo = resolveBranchInfo(state, body.branchId, true);
+      const quote = resolveServerDeliveryQuote({
+        fulfillmentType,
+        shopCoordinates: branchInfo.coordinates,
+        deliveryCoordinates: body.deliveryCoordinates,
+        claimedDistanceKm: body.deliveryDistanceKm,
+      });
+      if (quote.ok === false) {
+        res.status(400).json({ code: quote.code, error: quote.error });
+        return;
+      }
+
+      let extraProducts;
+      try {
+        extraProducts = await resolveExtraCatalogProducts(rawItems);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'CATALOG_UNAVAILABLE') {
+          res.status(503).json({
+            code: 'CATALOG_UNAVAILABLE',
+            error: 'Catalog verification service temporarily unavailable. Please retry in a moment.',
+          });
+          return;
+        }
+        throw err;
+      }
+
       let pricing;
       try {
         pricing = computeAuthoritativeCartPricing(rawItems, extraProducts);
@@ -532,9 +539,6 @@ export function createPaymentsRouter(params: {
       const verificationCode = generateServerVerificationCode(existingCodes);
       const txRef = `CHAPA-${orderNumber}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-      const driverDeliveryFeeCents =
-        fulfillmentType === 'DELIVERY' ? calculateDeliveryFeeCents(deliveryDistanceKm) : 0;
-      const branchInfo = resolveBranchInfo(state, body.branchId, true);
       const caller = req.caller;
       const isVerifiedCaller = Boolean(caller?.isVerified);
       const now = Date.now();
@@ -561,15 +565,16 @@ export function createPaymentsRouter(params: {
         subtotalCents: pricing.subtotalCents,
         bundleDiscountCents: pricing.bundleDiscountCents,
         shippingCents: 0,
-        driverDeliveryFeeCents,
+        driverDeliveryFeeCents: quote.driverDeliveryFeeCents,
         totalCents: pricing.totalCents,
         subtotal: pricing.subtotal,
         bundleDiscount: pricing.bundleDiscount,
         shipping: 0,
-        deliveryDistanceKm,
-        driverDeliveryFee: Math.round(driverDeliveryFeeCents) / 100,
+        deliveryDistanceKm: quote.distanceKm,
+        driverDeliveryFee: Math.round(quote.driverDeliveryFeeCents) / 100,
         total: pricing.total,
         currency: 'ETB',
+        ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
         items: pricing.items,
         status: 'CONFIRMED',
         createdAtMs: now,

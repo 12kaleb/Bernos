@@ -41,7 +41,12 @@ export function resolveBranchInfo(
   state: BackendDatabaseState,
   requestedBranchId?: unknown,
   fallbackToActiveShop = false
-): { branchId: string; branchName: string; country: string } {
+): {
+  branchId: string;
+  branchName: string;
+  country: string;
+  coordinates: { lng: number; lat: number };
+} {
   const resolved = getResolvedShopsState(state);
   const candidate = sanitizeBranchId(requestedBranchId);
   if (candidate) {
@@ -51,6 +56,7 @@ export function resolveBranchInfo(
         branchId: matched.id,
         branchName: (matched.shortLabel || matched.name || matched.id).toUpperCase(),
         country: matched.country,
+        coordinates: matched.coordinates,
       };
     }
   }
@@ -63,6 +69,7 @@ export function resolveBranchInfo(
         resolved.activeShop.id
       ).toUpperCase(),
       country: resolved.activeShop.country,
+      coordinates: resolved.activeShop.coordinates,
     };
   }
   const defaultShop =
@@ -76,6 +83,7 @@ export function resolveBranchInfo(
       defaultShop.id
     ).toUpperCase(),
     country: defaultShop.country,
+    coordinates: defaultShop.coordinates,
   };
 }
 

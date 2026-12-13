@@ -9,7 +9,7 @@ import {
 } from '../store.ts';
 
 export function createLookbookRouter(
-  requireAdminAuth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>['requireAdminAuth']
+  requireRootAdminAuth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>['requireRootAdminAuth']
 ) {
   const router = Router();
 
@@ -21,14 +21,14 @@ export function createLookbookRouter(
     });
   });
 
-  router.post('/lookbook', requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/lookbook', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
     const id =
       sanitizeShortText(req.body?.id, 80).replace(/[^a-zA-Z0-9_-]/g, '-') ||
       `look-${Date.now()}`;
     const number = sanitizeShortText(req.body?.number, 24).toUpperCase();
     const title = sanitizeShortText(req.body?.title, 80).toUpperCase();
     const location = sanitizeShortText(req.body?.location, 80).toUpperCase();
-    const image = sanitizeShortText(req.body?.image, 500000);
+    const image = sanitizeShortText(req.body?.image, 500);
     const alt = sanitizeShortText(req.body?.alt, 200) || `${title} studio lookbook`;
     const caption = sanitizeShortText(req.body?.caption, 320);
     const featuredProductIds = Array.isArray(req.body?.featuredProductIds)
@@ -39,7 +39,8 @@ export function createLookbookRouter(
 
     if (!number || !title || !location || !caption || !isValidSafeUrlOrAsset(image)) {
       res.status(400).json({
-        error: 'Provide look number, title, location, caption, and a valid lookbook image.',
+        error:
+          'Provide look number, title, location, caption, and an HTTPS or uploaded lookbook image path.',
       });
       return;
     }
@@ -81,7 +82,7 @@ export function createLookbookRouter(
     res.status(existingIndex >= 0 ? 200 : 201).json({ frame: nextFrame });
   });
 
-  router.delete('/lookbook/:id', requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.delete('/lookbook/:id', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
     const id = sanitizeShortText(req.params.id, 80);
     if (!id) {
       res.status(400).json({ error: 'Invalid lookbook frame ID.' });

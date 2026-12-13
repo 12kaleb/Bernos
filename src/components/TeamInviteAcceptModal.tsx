@@ -248,7 +248,7 @@ export function TeamInviteAcceptModal({
       if (code === 'auth/email-already-in-use') {
         setExistingAccountMode(true);
         setErrorMessage(
-          `A Firebase account already exists for ${inviteInfo.email}. Sign in with your password below or send a password reset link to set a new password.`
+          'Could not create a new credential for that email. If this email already has a Bernos login, sign in with your password below or send a password reset link.'
         );
       } else if (code === 'auth/weak-password') {
         setErrorMessage('Password is too weak. Satisfy all 7 security rules above.');

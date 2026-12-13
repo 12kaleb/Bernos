@@ -644,7 +644,7 @@ function resolveCatalogItemStock(
       0
     );
   }
-  return 25;
+  return 0;
 }
 
 export function queryCatalogProducts(

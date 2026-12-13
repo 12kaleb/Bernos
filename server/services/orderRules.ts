@@ -1,5 +1,7 @@
 import crypto from 'crypto';
+import { calculateDeliveryFeeCents } from '../../shared/money.ts';
 import type {
+  CoordinatesPoint,
   FulfillmentType,
   OrderStatus,
   PaymentStatus,
@@ -7,6 +9,134 @@ import type {
   SharedOrderRecord,
 } from '../../shared/types.ts';
 import { DEFAULT_BACKEND_SHOP_ID } from '../store.ts';
+
+export const MAX_COURIER_DELIVERY_RADIUS_KM = 40;
+
+function toRadians(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
+export function calculateHaversineKmServer(
+  a: CoordinatesPoint,
+  b: CoordinatesPoint
+): number {
+  const earthRadiusKm = 6371;
+  const dLat = toRadians(b.lat - a.lat);
+  const dLng = toRadians(b.lng - a.lng);
+  const lat1 = toRadians(a.lat);
+  const lat2 = toRadians(b.lat);
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h =
+    sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
+  return earthRadiusKm * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+export function parseDeliveryCoordinates(
+  raw: unknown
+): CoordinatesPoint | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const lng = Number(rec.lng);
+  const lat = Number(rec.lat);
+  if (
+    !Number.isFinite(lng) ||
+    !Number.isFinite(lat) ||
+    lng < -180 ||
+    lng > 180 ||
+    lat < -85 ||
+    lat > 85
+  ) {
+    return null;
+  }
+  return {
+    lng: Math.round(lng * 100000) / 100000,
+    lat: Math.round(lat * 100000) / 100000,
+  };
+}
+
+export function resolveServerDeliveryQuote(params: {
+  fulfillmentType: FulfillmentType;
+  shopCoordinates: CoordinatesPoint;
+  deliveryCoordinates?: unknown;
+  claimedDistanceKm?: unknown;
+}):
+  | {
+      ok: true;
+      distanceKm: number;
+      driverDeliveryFeeCents: number;
+      deliveryCoordinates?: CoordinatesPoint;
+    }
+  | {
+      ok: false;
+      code: 'DELIVERY_COORDINATES_REQUIRED' | 'DELIVERY_OUT_OF_ZONE';
+      error: string;
+    } {
+  if (params.fulfillmentType === 'PICKUP') {
+    return {
+      ok: true,
+      distanceKm: 0,
+      driverDeliveryFeeCents: 0,
+    };
+  }
+
+  const coords = parseDeliveryCoordinates(params.deliveryCoordinates);
+  if (!coords) {
+    return {
+      ok: false,
+      code: 'DELIVERY_COORDINATES_REQUIRED',
+      error:
+        'Pin your delivery destination on the map so the server can verify delivery distance and courier fee.',
+    };
+  }
+
+  const straightKm = calculateHaversineKmServer(params.shopCoordinates, coords);
+  const serverFloorKm =
+    straightKm < 0.05 ? 0.5 : Math.round(straightKm * 1.28 * 10) / 10;
+
+  if (
+    straightKm > MAX_COURIER_DELIVERY_RADIUS_KM ||
+    serverFloorKm > MAX_COURIER_DELIVERY_RADIUS_KM
+  ) {
+    return {
+      ok: false,
+      code: 'DELIVERY_OUT_OF_ZONE',
+      error: `Delivery destination exceeds our ${MAX_COURIER_DELIVERY_RADIUS_KM} km courier delivery zone.`,
+    };
+  }
+
+  const claimedNum = Number(params.claimedDistanceKm);
+  if (
+    Number.isFinite(claimedNum) &&
+    claimedNum > MAX_COURIER_DELIVERY_RADIUS_KM
+  ) {
+    return {
+      ok: false,
+      code: 'DELIVERY_OUT_OF_ZONE',
+      error: `Delivery destination exceeds our ${MAX_COURIER_DELIVERY_RADIUS_KM} km courier delivery zone.`,
+    };
+  }
+
+  const minAllowedKm = Math.round(serverFloorKm * 0.9 * 10) / 10;
+  const maxReasonableKm = Math.min(
+    MAX_COURIER_DELIVERY_RADIUS_KM,
+    Math.round((serverFloorKm * 2.5 + 2) * 10) / 10
+  );
+
+  const distanceKm =
+    Number.isFinite(claimedNum) &&
+    claimedNum >= minAllowedKm &&
+    claimedNum <= maxReasonableKm
+      ? Math.round(claimedNum * 10) / 10
+      : serverFloorKm;
+
+  return {
+    ok: true,
+    distanceKm,
+    driverDeliveryFeeCents: calculateDeliveryFeeCents(distanceKm),
+    deliveryCoordinates: coords,
+  };
+}
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 

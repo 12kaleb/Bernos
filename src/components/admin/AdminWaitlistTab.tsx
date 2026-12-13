@@ -128,7 +128,7 @@ export function AdminWaitlistTab({
                 <span className="text-[#C1FF00] font-semibold">{piece.sku}</span>
                 <span>{piece.name}</span>
                 <span className="text-[#F1F0EA]/60 tabular-nums">
-                  ({statsMap[piece.id]?.stockOverride ?? piece.stock ?? 25} LEFT)
+                  ({statsMap[piece.id]?.stockOverride ?? piece.stock ?? 0} LEFT)
                 </span>
               </button>
             ))}

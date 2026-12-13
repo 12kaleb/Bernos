@@ -26,34 +26,45 @@ describe('Firestore security rules static policy & RBAC invariants', () => {
     );
   });
 
-  it('keeps server auth and security spec free of hardcoded personal Gmail addresses', () => {
+  it('keeps firestore.rules, server auth, and security spec free of hardcoded personal Gmail addresses', () => {
+    assert.equal(/kalebteshome|@gmail\.com/i.test(rulesText), false);
     assert.equal(/kalebteshome/i.test(specText), false);
-    assert.equal(/kalebteshome/i.test(authText), false);
-    assert.equal(/@gmail\.com/i.test(authText), false);
+    assert.equal(/kalebteshome|@gmail\.com/i.test(authText), false);
   });
 
-  it('authorizes Root Admin via email-verified custom claims, /admins/{uid}, or bootstrapped owner and Branch Admin via ACTIVE branch teamMembers', () => {
+  it('authorizes Root Admin via email-verified custom claims or /admins/{uid} and Branch Admin via ACTIVE branch teamMembers', () => {
     assert.match(rulesText, /function hasRootClaim\(\)\s*\{\s*return isValidEmailToken\(\)/);
     assert.match(rulesText, /request\.auth\.token\.role == 'ROOT_ADMIN'/);
     assert.match(rulesText, /function hasAdminDoc\(\)\s*\{\s*return isValidEmailToken\(\)\s*&& exists\(\/databases\/\$\(database\)\/documents\/admins\/\$\(request\.auth\.uid\)\);/);
     assert.match(rulesText, /function isRootAdmin\(\)[\s\S]*hasRootClaim\(\)[\s\S]*hasAdminDoc\(\)[\s\S]*ROOT_ADMIN/);
-    assert.match(rulesText, /function isAdminManager\(\)[\s\S]*hasRootClaim\(\)[\s\S]*hasAdminDoc\(\)[\s\S]*hasActiveTeamRecord\(\)[\s\S]*role == 'ADMIN'/);
+    assert.match(rulesText, /function isAdminManager\(\)[\s\S]*hasRootClaim\(\)[\s\S]*hasAdminDoc\(\)[\s\S]*(?:hasActiveTeamRecord|activeTeamDataFor)\([\s\S]*role == 'ADMIN'/);
     assert.match(rulesText, /match \/admins\/\{userId\}[\s\S]*allow list, create, update, delete: if false;/);
   });
 
-  it('requires email_verified == true and validates update affectedKeys across core collections', () => {
+  it('requires email_verified == true, HTTPS external image URLs, and server-only locks on orders, stock, and waitlist', () => {
     assert.match(rulesText, /request\.auth\.token\.email_verified == true/);
+    assert.equal(rulesText.includes('https?://'), false);
+    assert.ok(rulesText.includes('^https://.*'));
+
     for (const fieldCheck of [
       "affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])",
       "affectedKeys().hasOnly(['name', 'role', 'status', 'branchId', 'branchName', 'updatedAt'])",
       "affectedKeys().hasOnly(['name', 'status', 'updatedAt'])",
-      "affectedKeys().hasOnly(['stock', 'sizeStock', 'updatedAt'])",
-      "affectedKeys().hasOnly(['status', 'updatedAt'])",
+      "affectedKeys().hasOnly(['likesCount', 'updatedAt'])",
     ]) {
       assert.ok(
         rulesText.includes(fieldCheck),
         `Expected firestore.rules to enforce ${fieldCheck}`
       );
+    }
+
+    for (const lockedCollection of [
+      /match \/orders\/\{orderId\}[\s\S]*?allow create, update, delete: if false;/,
+      /match \/orderCodes\/\{codeId\}[\s\S]*?allow list, create, update, delete: if false;/,
+      /match \/customerStats\/\{userId\}[\s\S]*?allow create, update, delete: if false;/,
+      /match \/exclusiveWaitlist\/\{userId\}[\s\S]*?allow create, update, delete: if false;/,
+    ]) {
+      assert.match(rulesText, lockedCollection);
     }
   });
 

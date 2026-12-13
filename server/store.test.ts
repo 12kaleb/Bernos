@@ -11,6 +11,10 @@ import {
   getBraintreePaymentConfig,
 } from './payments.ts';
 import {
+  resetExtraCatalogCacheForTests,
+  resolveExtraCatalogProducts,
+} from './services/utils.ts';
+import {
   formatOrdersToCsv,
   resetBackendStateCacheForTests,
   resolveSafeUploadPath,
@@ -203,6 +207,52 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
         ]),
       /UNKNOWN_PRODUCT/
     );
+
+    assert.throws(
+      () =>
+        computeAuthoritativeCartPricing([
+          { productId: 'signature-hoodie', size: 'XXXL', quantity: 1 },
+        ]),
+      /INVALID_SIZE/
+    );
+
+    assert.throws(
+      () =>
+        computeAuthoritativeCartPricing([
+          { productId: 'signature-hoodie', size: '', quantity: 1 },
+        ]),
+      /MISSING_SIZE/
+    );
+
+    assert.throws(
+      () =>
+        computeAuthoritativeCartPricing([
+          { productId: 'signature-hoodie', size: 'L', quantity: 1.5 },
+        ]),
+      /INVALID_QUANTITY/
+    );
+
+    assert.throws(
+      () =>
+        computeAuthoritativeCartPricing(
+          Array.from({ length: 21 }, () => ({
+            productId: 'signature-hoodie',
+            size: 'L',
+            quantity: 1,
+          }))
+        ),
+      /CART_TOO_MANY_LINES/
+    );
+
+    assert.throws(
+      () =>
+        computeAuthoritativeCartPricing([
+          { productId: 'signature-hoodie', size: 'S', quantity: 20 },
+          { productId: 'signature-hoodie', size: 'M', quantity: 20 },
+          { productId: 'signature-hoodie', size: 'L', quantity: 11 },
+        ]),
+      /CART_MAX_QUANTITY_EXCEEDED/
+    );
   });
 });
 
@@ -218,6 +268,15 @@ describe('Express custom backend routes', () => {
   });
 
   it('starts backend HTTP app on ephemeral port and enforces public vs protected endpoints', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+
     const app = createBernosBackendApp();
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
@@ -229,7 +288,8 @@ describe('Express custom backend routes', () => {
       });
     });
 
-    const healthRes = await fetch(`${baseUrl}/api/health`);
+    try {
+      const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
     const healthJson = (await healthRes.json()) as { ok: boolean };
     assert.equal(healthJson.ok, true);
@@ -291,7 +351,25 @@ describe('Express custom backend routes', () => {
     });
     assert.equal(uploadRes.status, 401);
 
-    // Reject deliveries beyond 40 km cap
+    // Reject DELIVERY orders missing pinned deliveryCoordinates
+    const missingCoordsRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerName: 'Alex Mercer',
+        email: 'alex@domain.com',
+        customerPhone: '+251 911 223344',
+        shippingAddress: '100 Bole St, Addis Ababa',
+        fulfillmentType: 'DELIVERY',
+        deliveryDistanceKm: 5,
+        items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+      }),
+    });
+    assert.equal(missingCoordsRes.status, 400);
+    const missingCoordsJson = (await missingCoordsRes.json()) as { code?: string };
+    assert.equal(missingCoordsJson.code, 'DELIVERY_COORDINATES_REQUIRED');
+
+    // Reject deliveries whose pinned coordinates are > 40 km from the studio even if client claims 5 km
     const farOrderRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -300,9 +378,11 @@ describe('Express custom backend routes', () => {
         verificationCode: 'BRN-FAR401',
         customerName: 'Alex Mercer',
         email: 'alex@domain.com',
-        shippingAddress: '100 Far Away Rd, London',
+        customerPhone: '+251 911 223344',
+        shippingAddress: '100 Far Away Rd, Adama',
         fulfillmentType: 'DELIVERY',
-        deliveryDistanceKm: 48,
+        deliveryCoordinates: { lng: 39.27, lat: 8.54 },
+        deliveryDistanceKm: 5,
         subtotal: 95,
         bundleDiscount: 0,
         total: 95,
@@ -319,6 +399,8 @@ describe('Express custom backend routes', () => {
       }),
     });
     assert.equal(farOrderRes.status, 400);
+    const farJson = (await farOrderRes.json()) as { code?: string };
+    assert.equal(farJson.code, 'DELIVERY_OUT_OF_ZONE');
 
     // Client claiming paymentStatus: PAID on plain COD /api/orders route is rejected with 400
     const paidSpoofRes = await fetch(`${baseUrl}/api/orders`, {
@@ -328,8 +410,9 @@ describe('Express custom backend routes', () => {
         customerName: 'Maya Lin',
         email: 'maya@domain.com',
         customerPhone: '+44 7700 900012',
-        shippingAddress: '24 Redchurch St, London E2 7DP',
+        shippingAddress: '24 Bole Atlas St, Addis Ababa',
         fulfillmentType: 'DELIVERY',
+        deliveryCoordinates: { lng: 38.7892, lat: 9.0394 },
         deliveryDistanceKm: 6,
         paymentStatus: 'PAID',
         items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
@@ -340,7 +423,7 @@ describe('Express custom backend routes', () => {
     // Valid guest COD order creation -> server ignores client totals/codes and returns server-generated values
     const tamperedCode = `BRN-T${String(Date.now()).slice(-5)}`;
     const guestPhone = `+44 7700 9${String(Date.now()).slice(-5)}`;
-    const uniqueStreet = `${24 + (Date.now() % 700)} Redchurch St, London E2 7DP`;
+    const uniqueStreet = `${24 + (Date.now() % 700)} Bole Atlas St, Addis Ababa`;
     const createRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -353,6 +436,7 @@ describe('Express custom backend routes', () => {
         shippingAddress: uniqueStreet,
         deliveryNote: 'Buzz 4B',
         fulfillmentType: 'DELIVERY',
+        deliveryCoordinates: { lng: 38.7892, lat: 9.0394 },
         deliveryDistanceKm: 6,
         subtotal: 1,
         bundleDiscount: 0,
@@ -472,6 +556,7 @@ describe('Express custom backend routes', () => {
             email: 'maya@domain.com',
             shippingAddress: '24 Redchurch St, London E2 7DP',
             fulfillmentType: 'DELIVERY',
+            deliveryCoordinates: { lng: -0.0754, lat: 51.5245 },
             deliveryDistanceKm: 6,
             paymentMethodNonce: 'fake-valid-nonce',
             items: [
@@ -508,6 +593,14 @@ describe('Express custom backend routes', () => {
 
     const pickupFallback = formatBraintreeDeclineMessage(undefined, 'live', 'PICKUP');
     assert.doesNotMatch(pickupFallback, /Pay on Arrival/i);
+    } finally {
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+    }
   });
 
   it('strictly separates TEAM operational permissions from ADMIN routes', async () => {
@@ -661,6 +754,7 @@ describe('Express custom backend routes', () => {
           customerPhone: '+251 911 554433',
           shippingAddress: 'Bole Medhanialem, Addis Ababa',
           fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.815, lat: 9.01 },
           deliveryDistanceKm: 4,
           items: [
             {
@@ -1274,6 +1368,136 @@ describe('Express custom backend routes', () => {
       });
       assert.equal(rootSwitchShop.status, 200);
 
+      // 2b. Lookbook editing is Root-Admin-only and rejects plain http:// and base64 URLs
+      const londonLookbookRes = await fetch(`${hBaseUrl}/api/lookbook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-london-admin',
+        },
+        body: JSON.stringify({
+          number: 'LOOK 90',
+          title: 'BRANCH UNAUTHORIZED',
+          location: 'LONDON',
+          image: 'https://cdn.bernos.studio/look-90.jpg',
+          caption: 'Should be blocked for branch admin',
+        }),
+      });
+      assert.equal(londonLookbookRes.status, 403);
+
+      const londonLookbookDelete = await fetch(`${hBaseUrl}/api/lookbook/look-01`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer token-london-admin' },
+      });
+      assert.equal(londonLookbookDelete.status, 403);
+
+      const rootHttpLookbook = await fetch(`${hBaseUrl}/api/lookbook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          number: 'LOOK 91',
+          title: 'INSECURE HTTP',
+          location: 'ADDIS',
+          image: 'http://cdn.bernos.studio/look-91.jpg',
+          caption: 'Plain HTTP must be rejected',
+        }),
+      });
+      assert.equal(rootHttpLookbook.status, 400);
+
+      const rootBase64Lookbook = await fetch(`${hBaseUrl}/api/lookbook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          number: 'LOOK 92',
+          title: 'INLINE BASE64',
+          location: 'ADDIS',
+          image: TINY_PNG_DATA_URL,
+          caption: 'Inline data URI must be rejected',
+        }),
+      });
+      assert.equal(rootBase64Lookbook.status, 400);
+
+      const rootHttpsLookbook = await fetch(`${hBaseUrl}/api/lookbook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          number: 'LOOK 93',
+          title: 'HTTPS EDITORIAL',
+          location: 'LONDON',
+          image: 'https://cdn.bernos.studio/look-93.jpg',
+          caption: 'Verified HTTPS editorial lookbook frame',
+        }),
+      });
+      assert.equal(rootHttpsLookbook.status, 201);
+
+      // 2c. Shop creation rejects blank/placeholder postal codes and missing phone hints
+      const badPostalShop = await fetch(`${hBaseUrl}/api/shops`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          name: 'BERNOS NAIROBI STUDIO',
+          address: 'Riverside Dr 14',
+          city: 'Nairobi',
+          country: 'Kenya',
+          postalCode: '00000',
+          phoneHint: '+254 711 223344',
+          coordinates: { lng: 36.8035, lat: -1.2674 },
+        }),
+      });
+      assert.equal(badPostalShop.status, 400);
+
+      const badPhoneShop = await fetch(`${hBaseUrl}/api/shops`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          name: 'BERNOS NAIROBI STUDIO',
+          address: 'Riverside Dr 14',
+          city: 'Nairobi',
+          country: 'Kenya',
+          postalCode: '00100',
+          phoneHint: '123',
+          coordinates: { lng: 36.8035, lat: -1.2674 },
+        }),
+      });
+      assert.equal(badPhoneShop.status, 400);
+
+      const validCustomShop = await fetch(`${hBaseUrl}/api/shops`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          name: 'BERNOS NAIROBI STUDIO',
+          address: 'Riverside Dr 14',
+          city: 'Nairobi',
+          country: 'Kenya',
+          postalCode: '00100',
+          phoneHint: '+254 711 223344',
+          coordinates: { lng: 36.8035, lat: -1.2674 },
+        }),
+      });
+      assert.equal(validCustomShop.status, 201);
+
+      // Verify state is saved in compact single-line JSON (not pretty-printed)
+      const savedRaw = fs.readFileSync(dbFilePath, 'utf8');
+      assert.equal(savedRaw.includes('\n  '), false);
+
       // 3. Branch Admin CANNOT invite ADMINs or invite TEAM to another branch, CAN invite TEAM to own branch
       const londonInviteAdmin = await fetch(`${hBaseUrl}/api/team/invites`, {
         method: 'POST',
@@ -1351,6 +1575,7 @@ describe('Express custom backend routes', () => {
           customerPhone: '+44 7700 900111',
           shippingAddress: '12 Shoreditch High St, London',
           fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: -0.095, lat: 51.53 },
           deliveryDistanceKm: 3,
           branchId: 'london-shoreditch',
           items: [
@@ -1380,6 +1605,7 @@ describe('Express custom backend routes', () => {
           customerPhone: '+251 911 223344',
           shippingAddress: 'Cape Verde St, Addis Ababa',
           fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.815, lat: 9.01 },
           deliveryDistanceKm: 5,
           branchId: 'addis-bole',
           items: [
@@ -1487,6 +1713,237 @@ describe('Express custom backend routes', () => {
       await new Promise<void>((resolve) =>
         hierarchyServer.close(() => resolve())
       );
+    }
+  });
+
+  it('enforces server Haversine distance floor, pre-order stock reservation & restock, and cached Firestore catalog lookup', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+    resetExtraCatalogCacheForTests();
+
+    const stockApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      verifyToken: async (token: string) => {
+        if (token === 'token-root') {
+          return {
+            uid: 'uid-root',
+            email: 'root@bernos.test',
+            email_verified: true,
+            firebase: { sign_in_provider: 'google.com' },
+          };
+        }
+        if (token === 'token-buyer') {
+          return {
+            uid: 'uid-buyer',
+            email: 'buyer@bernos.test',
+            email_verified: true,
+            firebase: { sign_in_provider: 'password' },
+          };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+    });
+
+    const stockServer = stockApp.listen(0, '127.0.0.1');
+    let sBaseUrl = '';
+    await new Promise<void>((resolve) => {
+      stockServer.once('listening', () => {
+        const addr = stockServer.address();
+        if (addr && typeof addr === 'object') {
+          sBaseUrl = `http://127.0.0.1:${addr.port}`;
+        }
+        resolve();
+      });
+    });
+
+    const originalFetch = globalThis.fetch;
+
+    try {
+      // 1. Set explicit stock of 2 units for signature-hoodie via PATCH /api/catalog/stock/:id
+      const setStockRes = await fetch(`${sBaseUrl}/api/catalog/stock/signature-hoodie`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({ stock: 2 }),
+      });
+      assert.equal(setStockRes.status, 200);
+
+      // Attempting to buy 3 units fails with 409 Insufficient stock BEFORE creating any order
+      const overStockRes = await fetch(`${sBaseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({
+          customerName: 'Lina Tadesse',
+          email: 'buyer@bernos.test',
+          customerPhone: '+251 911 667788',
+          shippingAddress: 'CMC Road, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.7892, lat: 9.1 }, // ~11.4 km north -> serverFloor ~ 14.6 km
+          deliveryDistanceKm: 0.5, // spoofed tiny distance ignored
+          driverDeliveryFee: 0.25, // spoofed fee ignored
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 3 }],
+        }),
+      });
+      assert.equal(overStockRes.status, 409);
+
+      // Valid purchase of 2 units succeeds and overrides spoofed distance/fee with Haversine floor
+      const validOrderRes = await fetch(`${sBaseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({
+          customerName: 'Lina Tadesse',
+          email: 'buyer@bernos.test',
+          customerPhone: '+251 911 667788',
+          shippingAddress: 'CMC Road, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.7892, lat: 9.1 }, // ~11.4 km north -> serverFloor ~ 14.6 km
+          deliveryDistanceKm: 0.5, // spoofed tiny distance must be overridden
+          driverDeliveryFee: 0.25, // spoofed fee must be overridden
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 2 }],
+        }),
+      });
+      assert.equal(validOrderRes.status, 201);
+      const created = (await validOrderRes.json()) as {
+        order: { id: string; deliveryDistanceKm: number; driverDeliveryFee: number };
+      };
+      assert.ok(created.order.deliveryDistanceKm >= 14);
+      assert.ok(created.order.driverDeliveryFee >= 12);
+
+      // Stock snapshot should now report 0
+      const snapAfterOrder = (await (
+        await fetch(`${sBaseUrl}/api/catalog/stock`)
+      ).json()) as { stock: Record<string, { stock: number }> };
+      assert.equal(snapAfterOrder.stock['signature-hoodie']?.stock, 0);
+
+      // Cancelling restores the 2 units cleanly
+      const cancelRes = await fetch(`${sBaseUrl}/api/orders/${created.order.id}/cancel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({ reason: 'Wrong size' }),
+      });
+      assert.equal(cancelRes.status, 200);
+      const snapAfterCancel = (await (
+        await fetch(`${sBaseUrl}/api/catalog/stock`)
+      ).json()) as { stock: Record<string, { stock: number }> };
+      assert.equal(snapAfterCancel.stock['signature-hoodie']?.stock, 2);
+
+      // 2. resolveExtraCatalogProducts caches responses for 60s, parses full fields, and surfaces CATALOG_UNAVAILABLE on 5xx/network failure
+      let remoteCalls = 0;
+      let forceError = false;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const urlStr = typeof input === 'string' ? input : input.toString();
+        if (urlStr.includes('firestore.googleapis.com')) {
+          remoteCalls += 1;
+          if (forceError) {
+            return new Response('Upstream unavailable', { status: 503 });
+          }
+          return new Response(
+            JSON.stringify({
+              fields: {
+                status: { stringValue: 'PUBLISHED' },
+                price: { stringValue: '$180' },
+                name: { stringValue: 'CUSTOM ARCHIVE PARKA' },
+                sku: { stringValue: '099' },
+                category: { stringValue: 'OUTERWEAR' },
+                isExclusive: { booleanValue: true },
+                sizes: {
+                  arrayValue: {
+                    values: [{ stringValue: 'M' }, { stringValue: 'L' }],
+                  },
+                },
+                stock: { integerValue: '7' },
+                sizeStock: {
+                  mapValue: {
+                    fields: {
+                      M: { integerValue: '3' },
+                      L: { integerValue: '4' },
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return originalFetch(input, init);
+      }) as typeof fetch;
+
+      const firstExtra = await resolveExtraCatalogProducts([
+        { productId: 'custom-archive-parka', size: 'M', quantity: 1 },
+      ]);
+      assert.equal(firstExtra.length, 1);
+      assert.equal(firstExtra[0]?.sku, '099');
+      assert.deepEqual(firstExtra[0]?.sizes, ['M', 'L']);
+      assert.equal(firstExtra[0]?.stock, 7);
+      assert.deepEqual(firstExtra[0]?.sizeStock, { M: 3, L: 4 });
+      assert.equal(firstExtra[0]?.isExclusive, true);
+      assert.equal(remoteCalls, 1);
+
+      // Second call within TTL hits memory cache without another HTTP request
+      const secondExtra = await resolveExtraCatalogProducts([
+        { productId: 'custom-archive-parka', size: 'L', quantity: 1 },
+      ]);
+      assert.equal(secondExtra.length, 1);
+      assert.equal(remoteCalls, 1);
+
+      // Transient Firestore 503 for uncached product propagates CATALOG_UNAVAILABLE -> HTTP 503 on POST /api/orders
+      forceError = true;
+      await assert.rejects(
+        () =>
+          resolveExtraCatalogProducts([
+            { productId: 'transient-error-item', size: 'M', quantity: 1 },
+          ]),
+        /CATALOG_UNAVAILABLE/
+      );
+
+      const orderUnavailableRes = await originalFetch(`${sBaseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({
+          customerName: 'Lina Tadesse',
+          email: 'buyer@bernos.test',
+          customerPhone: '+251 911 667788',
+          shippingAddress: 'CMC Road, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.795, lat: 9.002 },
+          items: [{ productId: 'transient-error-item', size: 'M', quantity: 1 }],
+        }),
+      });
+      assert.equal(orderUnavailableRes.status, 503);
+      const unavailJson = (await orderUnavailableRes.json()) as { code?: string };
+      assert.equal(unavailJson.code, 'CATALOG_UNAVAILABLE');
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetExtraCatalogCacheForTests();
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      stockServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => stockServer.close(() => resolve()));
     }
   });
 });

@@ -637,7 +637,7 @@ export function getEffectiveProductStock(
   if (product.sizeStock && Object.keys(product.sizeStock).length > 0) {
     return sumSizeStockMap(product.sizeStock);
   }
-  return 25;
+  return 0;
 }
 
 export function getEffectiveStockForSize(

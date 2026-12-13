@@ -29,6 +29,7 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
     assert.equal(root.canManageBranchAdmins, true);
     assert.equal(root.canViewAllBranches, true);
     assert.equal(root.canManageCatalog, true);
+    assert.equal(root.canManageLookbook, true);
     assert.equal(root.canManageTeam, true);
     assert.deepEqual(root.allowedTabs, [
       'CATALOG',
@@ -59,7 +60,6 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
     // Allowed branch & merchandising capabilities
     assert.equal(branchAdmin.canManageCatalog, true);
     assert.equal(branchAdmin.canManageStyledFits, true);
-    assert.equal(branchAdmin.canManageLookbook, true);
     assert.equal(branchAdmin.canViewWaitlist, true);
     assert.equal(branchAdmin.canManageTeam, true);
     assert.equal(branchAdmin.canViewFinancialMetrics, true);
@@ -70,6 +70,7 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
     assert.equal(branchAdmin.canModifyFinalizedOrders, true);
 
     // Strictly Root-Admin-only capabilities denied to Branch Admins
+    assert.equal(branchAdmin.canManageLookbook, false);
     assert.equal(branchAdmin.canManageShops, false);
     assert.equal(branchAdmin.canManageBranchAdmins, false);
     assert.equal(branchAdmin.canViewAllBranches, false);

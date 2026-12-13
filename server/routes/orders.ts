@@ -1,5 +1,4 @@
 import { Router, type RequestHandler } from 'express';
-import { calculateDeliveryFeeCents } from '../../shared/money.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   computeAuthoritativeCartPricing,
@@ -13,6 +12,7 @@ import {
   generateServerOrderId,
   generateServerOrderNumber,
   generateServerVerificationCode,
+  resolveServerDeliveryQuote,
 } from '../services/orderRules.ts';
 import { runPaymentReconciliation } from '../services/reconciliation.ts';
 import {
@@ -42,8 +42,6 @@ import {
   type ServerOrderRecord,
   type ServerOrderStatus,
 } from '../store.ts';
-
-const MAX_COURIER_DELIVERY_RADIUS_KM = 40;
 
 export function createOrdersRouter(params: {
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>;
@@ -137,19 +135,6 @@ export function createOrdersRouter(params: {
         return;
       }
 
-      const distanceRaw = Number(body.deliveryDistanceKm ?? 0);
-      const deliveryDistanceKm =
-        !Number.isFinite(distanceRaw) || distanceRaw < 0
-          ? 0
-          : Math.round(distanceRaw * 100) / 100;
-
-      if (deliveryDistanceKm > MAX_COURIER_DELIVERY_RADIUS_KM) {
-        res.status(400).json({
-          error: `Delivery destination exceeds our ${MAX_COURIER_DELIVERY_RADIUS_KM} km courier delivery zone.`,
-        });
-        return;
-      }
-
       const rawItems: unknown[] = Array.isArray(body.items) ? body.items : [];
       if (
         customerName.length < 2 ||
@@ -162,6 +147,20 @@ export function createOrdersRouter(params: {
       }
 
       const state = loadBackendState();
+      const branchInfo = resolveBranchInfo(state, body.branchId, true);
+      const quote = resolveServerDeliveryQuote({
+        fulfillmentType,
+        shopCoordinates: branchInfo.coordinates,
+        deliveryCoordinates: body.deliveryCoordinates,
+        claimedDistanceKm: body.deliveryDistanceKm,
+      });
+      if (quote.ok === false) {
+        res.status(400).json({
+          code: quote.code,
+          error: quote.error,
+        });
+        return;
+      }
 
       // Reject duplicate Idempotency-Key or duplicate explicit client id/verificationCode if supplied
       if (rawIdempotencyKey) {
@@ -198,7 +197,20 @@ export function createOrdersRouter(params: {
         }
       }
 
-      const extraProducts = await resolveExtraCatalogProducts(rawItems);
+      let extraProducts;
+      try {
+        extraProducts = await resolveExtraCatalogProducts(rawItems);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'CATALOG_UNAVAILABLE') {
+          res.status(503).json({
+            code: 'CATALOG_UNAVAILABLE',
+            error: 'Catalog verification service temporarily unavailable. Please retry in a moment.',
+          });
+          return;
+        }
+        throw err;
+      }
+
       let pricing;
       try {
         pricing = computeAuthoritativeCartPricing(rawItems, extraProducts);
@@ -207,9 +219,11 @@ export function createOrdersRouter(params: {
         res.status(400).json({
           error: msg.startsWith('UNKNOWN_PRODUCT:')
             ? 'One or more garments could not be verified in the catalog.'
-            : msg.startsWith('INVALID_SIZE:')
-              ? 'One or more selected garment sizes are invalid.'
-              : 'Could not verify cart pricing.',
+            : msg.startsWith('INVALID_SIZE:') || msg.startsWith('MISSING_SIZE:')
+              ? 'One or more selected garment sizes are missing or invalid.'
+              : msg === 'CART_TOO_MANY_LINES' || msg === 'CART_MAX_QUANTITY_EXCEEDED' || msg.startsWith('INVALID_QUANTITY:')
+                ? 'Order quantities exceed allowed checkout limits.'
+                : 'Could not verify cart pricing.',
         });
         return;
       }
@@ -233,19 +247,7 @@ export function createOrdersRouter(params: {
       const orderNumber = generateServerOrderNumber(existingNumbers);
       const verificationCode = generateServerVerificationCode(existingCodes);
 
-      const driverDeliveryFeeCents = calculateDeliveryFeeCents(deliveryDistanceKm);
-      const coordsRaw = body.deliveryCoordinates;
-      const deliveryCoordinates =
-        coordsRaw &&
-        typeof coordsRaw.lng === 'number' &&
-        typeof coordsRaw.lat === 'number' &&
-        Number.isFinite(coordsRaw.lng) &&
-        Number.isFinite(coordsRaw.lat)
-          ? { lng: coordsRaw.lng, lat: coordsRaw.lat }
-          : undefined;
-
       const now = Date.now();
-      const branchInfo = resolveBranchInfo(state, body.branchId, true);
       const initialStatus: ServerOrderStatus = isVerifiedCaller
         ? 'CONFIRMED'
         : 'AWAITING_STAFF_CONFIRMATION';
@@ -272,16 +274,16 @@ export function createOrdersRouter(params: {
         subtotalCents: pricing.subtotalCents,
         bundleDiscountCents: pricing.bundleDiscountCents,
         shippingCents: 0,
-        driverDeliveryFeeCents,
+        driverDeliveryFeeCents: quote.driverDeliveryFeeCents,
         totalCents: pricing.totalCents,
         subtotal: pricing.subtotal,
         bundleDiscount: pricing.bundleDiscount,
         shipping: 0,
-        deliveryDistanceKm,
-        driverDeliveryFee: Math.round(driverDeliveryFeeCents) / 100,
+        deliveryDistanceKm: quote.distanceKm,
+        driverDeliveryFee: Math.round(quote.driverDeliveryFeeCents) / 100,
         total: pricing.total,
         currency: branchInfo.country.toLowerCase() === 'ethiopia' ? 'ETB' : 'USD',
-        ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
+        ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
         items: pricing.items,
         status: initialStatus,
         createdAtMs: now,

@@ -67,7 +67,7 @@ function createInitialForm(
     name: '',
     sku: generateNextSku(products),
     priceAmount: '',
-    stockAmount: '25',
+    stockAmount: '0',
     category,
     sizes: category === 'BOTTOMS' ? ['28', '30', '32', '34'] : ['S', 'M', 'L', 'XL'],
     colorway: '',
@@ -205,7 +205,7 @@ export function AdminCatalogTab({
         }
         const totalStock = Math.max(
           0,
-          Math.round(Number(prevForm.stockAmount || '25') || 0)
+          Math.round(Number(prevForm.stockAmount || '0') || 0)
         );
         const count = Math.max(1, prevForm.sizes.length);
         const perSizeBase = Math.floor(totalStock / count);
@@ -485,7 +485,7 @@ export function AdminCatalogTab({
   );
   const previewStock = form.stockAmount?.trim()
     ? Math.max(0, Math.round(Number(form.stockAmount.trim()) || 0))
-    : 25;
+    : 0;
   const previewSpecs =
     form.specs?.trim() ||
     (form.colorway.trim() || form.fabric.trim()
@@ -582,7 +582,7 @@ export function AdminCatalogTab({
               max={100000}
               step={1}
               readOnly={useSizeStock}
-              value={form.stockAmount ?? '25'}
+              value={form.stockAmount ?? '0'}
               onChange={(e) => handleFieldChange('stockAmount', e.target.value)}
               placeholder="25"
               className={`w-full border border-[#101010]/25 focus:border-[#101010] px-3 py-2.5 font-body text-[13px] text-[#101010] tabular-nums focus:outline-none ${
@@ -1326,7 +1326,7 @@ export function AdminCatalogTab({
                           displayCurrency,
                           usdToEtbRate
                         )}{' '}
-                        · {statsMap[item.id]?.stockOverride ?? item.stock ?? 25} IN STOCK
+                        · {statsMap[item.id]?.stockOverride ?? item.stock ?? 0} IN STOCK
                       </p>
                     </div>
                   </div>

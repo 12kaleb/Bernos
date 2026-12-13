@@ -60,7 +60,11 @@ export type ServerAuditAction =
   | 'TEAM_MEMBER_REMOVED'
   | 'TEAM_INVITE_CREATED'
   | 'TEAM_INVITE_ACCEPTED'
-  | 'TEAM_INVITE_REVOKED';
+  | 'TEAM_INVITE_REVOKED'
+  | 'WAITLIST_JOINED'
+  | 'WAITLIST_LEFT'
+  | 'WAITLIST_STATUS_UPDATED'
+  | 'WAITLIST_INVITE_ALL';
 
 export interface ServerAuditEntry {
   id: string;
@@ -135,6 +139,22 @@ export interface IdempotencyRecord {
   errorMessage?: string;
 }
 
+export interface ServerWaitlistEntry {
+  id: string;
+  userId: string;
+  customerName: string;
+  email: string;
+  preferredCategory: 'ALL' | 'OUTERWEAR' | 'TOPS' | 'BOTTOMS';
+  preferredSize: string;
+  ordersCount: number;
+  totalSpent: number;
+  totalUnitsBought: number;
+  proofOrderIds: string[];
+  status: 'WAITING' | 'INVITED';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface BackendDatabaseState {
   orders: ServerOrderRecord[];
   lookbook: ServerLookbookFrame[];
@@ -147,6 +167,7 @@ export interface BackendDatabaseState {
   activeShopId: string;
   productStock: Record<string, ProductStockEntry>;
   idempotencyRecords: IdempotencyRecord[];
+  waitlist: ServerWaitlistEntry[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -194,6 +215,7 @@ function createEmptyState(): BackendDatabaseState {
     activeShopId: DEFAULT_BACKEND_SHOP_ID,
     productStock: {},
     idempotencyRecords: [],
+    waitlist: [],
   };
 }
 
@@ -302,6 +324,7 @@ export function loadBackendState(): BackendDatabaseState {
       idempotencyRecords: Array.isArray(parsed.idempotencyRecords)
         ? parsed.idempotencyRecords
         : [],
+      waitlist: Array.isArray(parsed.waitlist) ? parsed.waitlist : [],
     };
     return cachedState;
   } catch {
@@ -317,7 +340,7 @@ export function saveBackendState(state: BackendDatabaseState): void {
     DATA_DIR,
     `bernos-backend.${crypto.randomBytes(6).toString('hex')}.tmp`
   );
-  fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), 'utf8');
+  fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
   fs.renameSync(tempPath, DB_FILE);
 }
 

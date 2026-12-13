@@ -123,7 +123,7 @@ function getFriendlyAuthError(error: unknown): string {
     return 'Browser blocked the sign-in popup. Allow popups for this site and try again.';
   }
   if (code === 'auth/email-already-in-use') {
-    return 'An account already exists for that email. Switch to Sign In instead.';
+    return 'Could not complete registration with that email. If you already have a Bernos member account, switch to Sign In or reset your password.';
   }
   if (
     code === 'auth/invalid-credential' ||

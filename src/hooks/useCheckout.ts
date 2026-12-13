@@ -957,6 +957,18 @@ export function useCheckout({
       }
 
       const validation = validateCheckoutForm(state.form, state.fulfillmentType);
+      if (state.fulfillmentType === 'DELIVERY' && !state.selectedMapPoint) {
+        dispatch({
+          type: 'SET_ERRORS',
+          errors: {
+            ...validation.errors,
+            distanceKm:
+              validation.errors.distanceKm ||
+              'Pick your delivery location on the map to calculate distance.',
+          },
+        });
+        return;
+      }
       if (!validation.isValid) {
         dispatch({ type: 'SET_ERRORS', errors: validation.errors });
         return;

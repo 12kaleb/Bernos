@@ -173,7 +173,7 @@
           "type": "string",
           "minLength": 5,
           "maxLength": 500000,
-          "description": "Garment image URL, imported base64 raster data URL, or verified local asset path."
+          "description": "Garment HTTPS image URL, imported base64 raster data URL, or verified local asset path."
         },
         "alt": {
           "type": "string",
@@ -917,7 +917,7 @@
           "type": "string",
           "minLength": 5,
           "maxLength": 500000,
-          "description": "Optional full-outfit lookbook photo URL, imported base64 raster data URL, or verified local asset path."
+          "description": "Optional full-outfit HTTPS lookbook photo URL, imported base64 raster data URL, or verified local asset path."
         },
         "slots": {
           "type": "object",
@@ -1000,7 +1000,7 @@
       "schema": {
         "$ref": "#/entities/ProductStats"
       },
-      "description": "Per-product aggregate inventory stock, sales counts, revenue, and likes."
+      "description": "Per-product likes counters (authoritative inventory stock lives on Express /api/catalog/stock)."
     },
     "/productLikes/{likeId}": {
       "schema": {
@@ -1012,13 +1012,13 @@
       "schema": {
         "$ref": "#/entities/OrderRecord"
       },
-      "description": "Confirmed customer checkout orders for fulfillment and sales reporting."
+      "description": "Read-only historical customer orders (all new orders & updates are server-authoritative on Express)."
     },
     "/orderCodes/{codeId}": {
       "schema": {
         "$ref": "#/entities/OrderCode"
       },
-      "description": "Direct verification-code lookup records enabling team cross-checks without collection listing."
+      "description": "Read-only legacy verification-code lookup records (new lookups run via Express)."
     },
     "/productReviews/{reviewId}": {
       "schema": {
@@ -1030,13 +1030,13 @@
       "schema": {
         "$ref": "#/entities/CustomerStats"
       },
-      "description": "Transaction-verified cumulative customer order counts, units bought, and total spend."
+      "description": "Read-only legacy cumulative customer stats (writes locked to prevent client tampering)."
     },
     "/exclusiveWaitlist/{userId}": {
       "schema": {
         "$ref": "#/entities/ExclusiveWaitlist"
       },
-      "description": "VIP-gated waitlist entries restricted strictly to verified Top Customers."
+      "description": "Read-only legacy waitlist mirror (mutations and eligibility checks run on Express /api/waitlist)."
     },
     "/styledFits/{fitId}": {
       "schema": {

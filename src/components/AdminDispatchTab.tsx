@@ -53,7 +53,7 @@ import {
 interface AdminDispatchTabProps {
   allProducts: ProductItem[];
   lookbookFrames: LookbookEntry[];
-  isAdminManager?: boolean;
+  canManageLookbook?: boolean;
   branchFilter?: string;
   onRefreshLookbook?: () => Promise<void>;
   onUpdateOrderStatus?: (orderId: string, status: 'COMPLETED') => Promise<void>;
@@ -84,7 +84,7 @@ function createEmptyLookbookForm(nextIndex: number): LookbookFormState {
 export function AdminDispatchTab({
   allProducts,
   lookbookFrames,
-  isAdminManager = false,
+  canManageLookbook = false,
   branchFilter,
   onRefreshLookbook,
   onUpdateOrderStatus,
@@ -499,8 +499,8 @@ export function AdminDispatchTab({
         )}
       </section>
 
-      {/* Section 2: Lookbook Frame Studio (Admin Only) */}
-      {isAdminManager ? (
+      {/* Section 2: Lookbook Frame Studio (Root Admin Only) */}
+      {canManageLookbook ? (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <form
           onSubmit={handleSaveLookFrame}
@@ -788,10 +788,10 @@ export function AdminDispatchTab({
       ) : (
         <div className="bg-[#E8E7E0] border border-[#101010]/20 p-5 flex flex-col gap-1.5">
           <p className="font-body text-[11px] font-semibold tracking-[0.04em] text-[#101010]">
-            EDITORIAL LOOKBOOK CMS — ADMIN ONLY
+            EDITORIAL LOOKBOOK CMS — ROOT ADMIN ONLY
           </p>
           <p className="font-body text-[12px] leading-[1.5] text-[#101010]/75">
-            Adding, editing, and removing homepage lookbook frames is restricted to verified Administrator accounts. Use the Active Courier Dispatch Queue above to scan customer QR passes and settle deliveries.
+            Adding, editing, and removing homepage lookbook frames is restricted to the verified Root Administrator account. Use the Active Courier Dispatch Queue above to scan customer QR passes and settle deliveries.
           </p>
         </div>
       )}

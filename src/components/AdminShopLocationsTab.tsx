@@ -238,11 +238,17 @@ export function AdminShopLocationsTab({
 
     const lat = Number(latInput);
     const lng = Number(lngInput);
+    const cleanPostal = postalCode.trim();
+    const cleanPhone = phoneHint.trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '').length;
     if (
       name.trim().length < 2 ||
       address.trim().length < 3 ||
       city.trim().length < 2 ||
       country.trim().length < 2 ||
+      cleanPostal.length < 2 ||
+      /^0+$/.test(cleanPostal) ||
+      phoneDigits < 6 ||
       !Number.isFinite(lat) ||
       !Number.isFinite(lng) ||
       lat < -85 ||
@@ -251,7 +257,7 @@ export function AdminShopLocationsTab({
       lng > 180
     ) {
       setActionError(
-        'Enter studio name, street address, city, country, and valid coordinates (lat -85..85, lng -180..180).'
+        'Enter studio name, street address, city, country, non-placeholder postal code, contact phone (6+ digits), and valid coordinates (lat -85..85, lng -180..180).'
       );
       return;
     }
@@ -265,8 +271,8 @@ export function AdminShopLocationsTab({
         address: address.trim(),
         city: city.trim(),
         country: country.trim(),
-        postalCode: postalCode.trim() || '00000',
-        phoneHint: phoneHint.trim() || undefined,
+        postalCode: cleanPostal,
+        phoneHint: cleanPhone,
         coordinates: { lat, lng },
         setActive: activateOnSave,
       });
@@ -710,6 +716,7 @@ export function AdminShopLocationsTab({
                   <input
                     id="shop-postal-input"
                     type="text"
+                    required
                     value={postalCode}
                     onChange={(e) => setPostalCode(e.target.value)}
                     placeholder="00100"
@@ -721,11 +728,12 @@ export function AdminShopLocationsTab({
                     htmlFor="shop-phone-input"
                     className="block font-body text-[11px] tracking-[0.03em] text-[#101010]/80 mb-1"
                   >
-                    PHONE HINT (OPTIONAL)
+                    STUDIO PHONE
                   </label>
                   <input
                     id="shop-phone-input"
                     type="text"
+                    required
                     value={phoneHint}
                     onChange={(e) => setPhoneHint(e.target.value)}
                     placeholder="+254 700 000000"

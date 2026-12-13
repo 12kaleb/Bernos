@@ -1636,7 +1636,7 @@ export function AdminClothModal({
               <AdminDispatchTab
                 allProducts={allProducts}
                 lookbookFrames={lookbookFrames}
-                isAdminManager={isAdminManager}
+                canManageLookbook={roleCaps.canManageLookbook}
                 branchFilter={activeBranchFilter}
                 onRefreshLookbook={onRefreshLookbook}
                 onUpdateOrderStatus={(orderId, status) =>
