@@ -10,7 +10,7 @@ export default [
       'dist/**/*',
       '.data/**/*',
       'node_modules/**/*',
-      'public/**/*',
+      'frontend/public/**/*',
       '.playwright-cli/**/*',
       'playwright-report/**/*',
       'test-results/**/*',

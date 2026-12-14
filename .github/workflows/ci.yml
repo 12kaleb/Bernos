@@ -80,7 +80,7 @@ jobs:
         run: npm install -g firebase-tools
 
       - name: Run Dirty Dozen & RBAC Firestore Rules tests
-        run: firebase emulators:exec --only firestore --project demo-bernos-rules "npx tsx --test firestore.rules.test.ts"
+        run: firebase emulators:exec --only firestore --project demo-bernos-rules "npx tsx --test backend/firestore.rules.test.ts"
 
   e2e-storefront:
     name: Playwright Storefront E2E
@@ -117,7 +117,7 @@ jobs:
           PORT: '3000'
         run: |
           npm run build
-          npx tsx server.ts &
+          npx tsx backend/server.ts &
           SERVER_PID=$!
           trap "kill $SERVER_PID || true" EXIT
           for i in $(seq 1 30); do
