@@ -129,6 +129,14 @@ service cloud.firestore {
       return teamData != null && 'role' in teamData && teamData.role == 'ADMIN';
     }
 
+    function isCatalogAdmin() {
+      return isValidEmailToken() && (
+        hasRootClaimTokensOnly()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || isActiveTeamAdmin(activeTeamDataFor(request.auth.token.email.lower()))
+      );
+    }
+
     function isValidBranchId(id) {
       return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-z0-9_\\-]+$');
     }
@@ -322,125 +330,85 @@ service cloud.firestore {
     }
 
     function isValidVisualTone(tone) {
-      return tone is map
-        && tone.keys().hasAll(['base', 'shade', 'accent'])
-        && tone.keys().hasOnly(['base', 'shade', 'accent'])
-        && tone.base is string
-        && tone.base.size() >= 4
-        && tone.base.size() <= 20
-        && tone.shade is string
-        && tone.shade.size() >= 4
-        && tone.shade.size() <= 20
-        && tone.accent is string
-        && tone.accent.size() >= 4
-        && tone.accent.size() <= 20;
+      let t = tone;
+      return t is map
+        && t.size() == 3
+        && t.keys().hasAll(['base', 'shade', 'accent'])
+        && t.base is string
+        && t.base.size() >= 4
+        && t.base.size() <= 20
+        && t.shade is string
+        && t.shade.size() >= 4
+        && t.shade.size() <= 20
+        && t.accent is string
+        && t.accent.size() >= 4
+        && t.accent.size() <= 20;
+    }
+
+    function isValidStockQty(val) {
+      let n = val;
+      return n is int && n >= 0 && n <= 100000;
     }
 
     function isValidSizeStockValue(stockMap, sizeKey) {
-      return !(sizeKey in stockMap) || (stockMap[sizeKey] is int && stockMap[sizeKey] >= 0 && stockMap[sizeKey] <= 100000);
+      return !(sizeKey in stockMap) || isValidStockQty(stockMap[sizeKey]);
     }
 
     function isValidSizeStockMap(stockMap) {
-      return stockMap is map
-        && stockMap.size() >= 1
-        && stockMap.size() <= 8
-        && stockMap.keys().hasOnly(['S', 'M', 'L', 'XL', '28', '30', '32', '34'])
-        && isValidSizeStockValue(stockMap, 'S')
-        && isValidSizeStockValue(stockMap, 'M')
-        && isValidSizeStockValue(stockMap, 'L')
-        && isValidSizeStockValue(stockMap, 'XL')
-        && isValidSizeStockValue(stockMap, '28')
-        && isValidSizeStockValue(stockMap, '30')
-        && isValidSizeStockValue(stockMap, '32')
-        && isValidSizeStockValue(stockMap, '34');
+      let m = stockMap;
+      return m is map
+        && m.size() >= 1
+        && m.size() <= 8
+        && m.keys().hasOnly(['S', 'M', 'L', 'XL', '28', '30', '32', '34'])
+        && isValidSizeStockValue(m, 'S')
+        && isValidSizeStockValue(m, 'M')
+        && isValidSizeStockValue(m, 'L')
+        && isValidSizeStockValue(m, 'XL')
+        && isValidSizeStockValue(m, '28')
+        && isValidSizeStockValue(m, '30')
+        && isValidSizeStockValue(m, '32')
+        && isValidSizeStockValue(m, '34');
     }
 
     function isValidGalleryImageUri(uri) {
-      return uri is string
-        && uri.size() >= 5
-        && uri.size() <= 500
-        && (
-          (uri.matches('^/[a-zA-Z0-9_\\-./]+$') && !uri.matches('^//.*'))
-          || uri.matches('^https://.*')
-        );
+      let u = uri;
+      return u is string
+        && u.size() >= 5
+        && u.size() <= 500
+        && u.matches('^(https://.+|/[a-zA-Z0-9_.\\-]+(/[a-zA-Z0-9_.\\-]+)*)$');
+    }
+
+    function isValidGalleryImages(g) {
+      let items = g;
+      return items is list
+        && items.size() <= 3
+        && (items.size() < 1 || isValidGalleryImageUri(items[0]))
+        && (items.size() < 2 || isValidGalleryImageUri(items[1]))
+        && (items.size() < 3 || isValidGalleryImageUri(items[2]));
     }
 
     function isValidClothItem(data, clothId) {
-      return data.keys().hasAll([
+      let d = data;
+      let keys = d.keys();
+      return keys.hasAll([
           'id', 'sku', 'name', 'price', 'specs', 'image', 'alt',
           'category', 'sizes', 'description', 'fabric', 'fit',
           'fitProfile', 'modelNote', 'craftDetails', 'colorway',
           'care', 'silhouette', 'visualTone', 'status',
           'createdBy', 'createdAt', 'updatedAt'
         ])
-        && data.keys().hasOnly([
+        && keys.hasOnly([
           'id', 'sku', 'name', 'price', 'specs', 'image', 'alt',
           'category', 'sizes', 'description', 'fabric', 'fit',
           'fitProfile', 'modelNote', 'craftDetails', 'colorway',
           'care', 'silhouette', 'stock', 'sizeStock', 'isExclusive', 'visualTone', 'galleryImages', 'status',
           'createdBy', 'createdAt', 'updatedAt'
         ])
-        && data.id is string
-        && data.id == clothId
-        && isValidId(data.id)
-        && data.sku is string
-        && data.sku.size() >= 1
-        && data.sku.size() <= 16
-        && data.name is string
-        && data.name.size() >= 2
-        && data.name.size() <= 80
-        && data.price is string
-        && data.price.size() >= 2
-        && data.price.size() <= 16
-        && data.price.matches('^\\$[0-9]{1,5}$')
-        && data.specs is string
-        && data.specs.size() >= 2
-        && data.specs.size() <= 100
-        && data.image is string
-        && data.image.size() >= 5
-        && data.image.size() <= 500000
-        && (
-          (data.image.size() <= 500 && data.image.matches('^/[a-zA-Z0-9_\\-./]+$') && !data.image.matches('^//.*'))
-          || (data.image.size() <= 500 && data.image.matches('^https://.*'))
-          || data.image.matches('^data:image/(png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$')
-        )
-        && data.alt is string
-        && data.alt.size() >= 2
-        && data.alt.size() <= 180
-        && data.category is string
-        && data.category in ['OUTERWEAR', 'TOPS', 'BOTTOMS']
-        && data.sizes is list
-        && data.sizes.size() >= 1
-        && data.sizes.size() <= 6
-        && data.sizes.hasOnly(['S', 'M', 'L', 'XL', '28', '30', '32', '34'])
-        && data.description is string
-        && data.description.size() >= 10
-        && data.description.size() <= 500
-        && data.fabric is string
-        && data.fabric.size() >= 3
-        && data.fabric.size() <= 120
-        && data.fit is string
-        && data.fit.size() >= 3
-        && data.fit.size() <= 120
-        && data.fitProfile is string
-        && data.fitProfile in ['REGULAR', 'RELAXED', 'BOXY', 'OVERSIZED']
-        && data.modelNote is string
-        && data.modelNote.size() >= 5
-        && data.modelNote.size() <= 200
-        && data.craftDetails is list
-        && data.craftDetails.size() >= 1
-        && data.craftDetails.size() <= 6
-        && data.craftDetails[0] is string
-        && data.craftDetails[0].size() >= 1
-        && data.craftDetails[0].size() <= 160
-        && data.colorway is string
-        && data.colorway.size() >= 2
-        && data.colorway.size() <= 60
-        && data.care is string
-        && data.care.size() >= 3
-        && data.care.size() <= 120
-        && data.silhouette is string
-        && data.silhouette in [
+        && d.id == clothId
+        && d.status == 'PUBLISHED'
+        && d.category in ['OUTERWEAR', 'TOPS', 'BOTTOMS']
+        && d.fitProfile in ['REGULAR', 'RELAXED', 'BOXY', 'OVERSIZED']
+        && d.silhouette in [
           'pullover-hoodie',
           'zip-hoodie',
           'overshirt',
@@ -449,23 +417,95 @@ service cloud.firestore {
           'cargo',
           'sweatpant'
         ]
-        && (!('stock' in data) || (data.stock is int && data.stock >= 0 && data.stock <= 100000))
-        && (!('sizeStock' in data) || isValidSizeStockMap(data.sizeStock))
-        && (!('isExclusive' in data) || data.isExclusive is bool)
-        && (!('galleryImages' in data) || (
-          data.galleryImages is list
-          && data.galleryImages.size() <= 3
-          && (data.galleryImages.size() < 1 || isValidGalleryImageUri(data.galleryImages[0]))
-          && (data.galleryImages.size() < 2 || isValidGalleryImageUri(data.galleryImages[1]))
-          && (data.galleryImages.size() < 3 || isValidGalleryImageUri(data.galleryImages[2]))
-        ))
-        && isValidVisualTone(data.visualTone)
-        && data.status is string
-        && data.status == 'PUBLISHED'
-        && data.createdBy is string
-        && isValidId(data.createdBy)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && d.sku is string
+        && d.sku.size() >= 1
+        && d.sku.size() <= 16
+        && d.name is string
+        && d.name.size() >= 2
+        && d.name.size() <= 80
+        && d.price is string
+        && d.price.size() >= 2
+        && d.price.size() <= 16
+        && d.price.matches('^\\$[0-9]{1,5}$')
+        && d.specs is string
+        && d.specs.size() >= 2
+        && d.specs.size() <= 100
+        && (
+          isValidGalleryImageUri(d.image)
+          || (
+            d.image is string
+            && d.image.size() >= 20
+            && d.image.size() <= 500000
+            && d.image.matches('^data:image/(png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$')
+          )
+        )
+        && d.alt is string
+        && d.alt.size() >= 2
+        && d.alt.size() <= 180
+        && d.sizes is list
+        && d.sizes.size() >= 1
+        && d.sizes.size() <= 6
+        && d.sizes.hasOnly(['S', 'M', 'L', 'XL', '28', '30', '32', '34'])
+        && d.description is string
+        && d.description.size() >= 10
+        && d.description.size() <= 500
+        && d.fabric is string
+        && d.fabric.size() >= 3
+        && d.fabric.size() <= 120
+        && d.fit is string
+        && d.fit.size() >= 3
+        && d.fit.size() <= 120
+        && d.modelNote is string
+        && d.modelNote.size() >= 5
+        && d.modelNote.size() <= 200
+        && d.craftDetails is list
+        && d.craftDetails.size() >= 1
+        && d.craftDetails.size() <= 6
+        && d.craftDetails[0] is string
+        && d.craftDetails[0].size() >= 1
+        && d.craftDetails[0].size() <= 160
+        && d.colorway is string
+        && d.colorway.size() >= 2
+        && d.colorway.size() <= 60
+        && d.care is string
+        && d.care.size() >= 3
+        && d.care.size() <= 120
+        && (!('stock' in d) || isValidStockQty(d.stock))
+        && (!('sizeStock' in d) || isValidSizeStockMap(d.sizeStock))
+        && (!('isExclusive' in d) || d.isExclusive is bool)
+        && (!('galleryImages' in d) || isValidGalleryImages(d.galleryImages))
+        && isValidVisualTone(d.visualTone)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function canCreateCloth(clothId) {
+      let data = request.resource.data;
+      return isCatalogAdmin()
+        && isValidId(clothId)
+        && data.createdBy == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && isValidClothItem(data, clothId);
+    }
+
+    function canUpdateCloth(clothId) {
+      let data = request.resource.data;
+      let prev = resource.data;
+      return isValidId(clothId)
+        && isCatalogAdmin()
+        && data.id == prev.id
+        && data.createdBy == prev.createdBy
+        && data.createdAt == prev.createdAt
+        && data.updatedAt == request.time
+        && data.diff(prev).affectedKeys().hasOnly([
+          'sku', 'name', 'price', 'specs', 'image', 'alt',
+          'category', 'sizes', 'description', 'fabric', 'fit',
+          'fitProfile', 'modelNote', 'craftDetails', 'colorway',
+          'care', 'silhouette', 'stock', 'sizeStock', 'isExclusive', 'visualTone', 'galleryImages', 'status', 'updatedAt'
+        ])
+        && isValidClothItem(data, clothId);
     }
 
     function isValidTeamMember(data, memberId) {
@@ -714,26 +754,9 @@ service cloud.firestore {
     match /clothes/{clothId} {
       allow get: if isValidId(clothId);
       allow list: if existing().status == 'PUBLISHED';
-      allow create: if isAdminManager()
-        && isValidId(clothId)
-        && isValidClothItem(incoming(), clothId)
-        && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(clothId)
-        && isAdminManager()
-        && isValidClothItem(incoming(), clothId)
-        && incoming().id == existing().id
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'sku', 'name', 'price', 'specs', 'image', 'alt',
-          'category', 'sizes', 'description', 'fabric', 'fit',
-          'fitProfile', 'modelNote', 'craftDetails', 'colorway',
-          'care', 'silhouette', 'stock', 'sizeStock', 'isExclusive', 'visualTone', 'galleryImages', 'status', 'updatedAt'
-        ]);
-      allow delete: if isAdminManager()
+      allow create: if canCreateCloth(clothId);
+      allow update: if canUpdateCloth(clothId);
+      allow delete: if isCatalogAdmin()
         && isValidId(clothId);
     }
 
