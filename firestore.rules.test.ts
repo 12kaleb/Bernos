@@ -679,6 +679,37 @@ describe('Bernos Firestore Security Rules (Emulator Dirty Dozen + RBAC Matrix)',
         doc(rootDb, 'clothes', 'secure-https-hoodie'),
         validClothPayload('secure-https-hoodie', 'root-uid', {
           image: 'https://cdn.bernos.studio/secure.jpg',
+          galleryImages: [
+            'https://cdn.bernos.studio/angle-1.jpg',
+            '/images/product-tee.png',
+            'https://cdn.bernos.studio/angle-3.jpg',
+          ],
+        })
+      )
+    );
+
+    // Rejects more than 3 extra galleryImages (4 total photos max) and non-https URLs in later slots
+    await assertFails(
+      setDoc(
+        doc(rootDb, 'clothes', 'too-many-photos-hoodie'),
+        validClothPayload('too-many-photos-hoodie', 'root-uid', {
+          galleryImages: [
+            'https://cdn.bernos.studio/1.jpg',
+            'https://cdn.bernos.studio/2.jpg',
+            'https://cdn.bernos.studio/3.jpg',
+            'https://cdn.bernos.studio/4.jpg',
+          ],
+        })
+      )
+    );
+    await assertFails(
+      setDoc(
+        doc(rootDb, 'clothes', 'insecure-gallery-slot-hoodie'),
+        validClothPayload('insecure-gallery-slot-hoodie', 'root-uid', {
+          galleryImages: [
+            'https://cdn.bernos.studio/1.jpg',
+            'http://cdn.bernos.studio/insecure-slot-2.jpg',
+          ],
         })
       )
     );

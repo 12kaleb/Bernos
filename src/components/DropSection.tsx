@@ -8,6 +8,7 @@ import {
   type MotionValue,
 } from 'motion/react';
 import { DROP_SECTION, type ProductItem } from '../data/collection';
+import { getProductGalleryPhotos } from '../utils/adminCatalog';
 import {
   getEffectiveProductLikes,
   getEffectiveProductStock,
@@ -75,6 +76,9 @@ function DropCard({
   const y = !useDesktopReveal || index === 0 ? 0 : rawY;
   const scale = !useDesktopReveal || index === 0 ? 1 : rawScale;
 
+  const galleryPhotos = getProductGalleryPhotos(product);
+  const secondaryImage = galleryPhotos[1];
+
   const renderCardBody = (isMobileReveal: boolean) => {
     return (
       <>
@@ -96,7 +100,7 @@ function DropCard({
                   whileInView={{ scale: 1 }}
                   viewport={{ once: false, amount: 0.18 }}
                   transition={{ duration: 0.8, ease: EASE }}
-                  className="w-full h-full"
+                  className="relative w-full h-full"
                 >
                   <ResponsiveImage
                     src={product.image}
@@ -105,9 +109,17 @@ function DropCard({
                     onError={() => setImageError(true)}
                     className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                   />
+                  {secondaryImage && (
+                    <ResponsiveImage
+                      src={secondaryImage}
+                      alt={`${product.alt} — alternate view`}
+                      sizes="(max-width: 767px) 92vw, 31vw"
+                      className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 ease-out"
+                    />
+                  )}
                 </motion.div>
               ) : (
-                <motion.div style={{ scale }} className="w-full h-full">
+                <motion.div style={{ scale }} className="relative w-full h-full">
                   <ResponsiveImage
                     src={product.image}
                     alt={product.alt}
@@ -115,6 +127,14 @@ function DropCard({
                     onError={() => setImageError(true)}
                     className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                   />
+                  {secondaryImage && (
+                    <ResponsiveImage
+                      src={secondaryImage}
+                      alt={`${product.alt} — alternate view`}
+                      sizes="(max-width: 767px) 92vw, 31vw"
+                      className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 ease-out"
+                    />
+                  )}
                 </motion.div>
               )
             ) : (
@@ -130,6 +150,11 @@ function DropCard({
             {isSoldOut && (
               <span className="pointer-events-none absolute top-3 left-3 bg-[#101010] text-[#F1F0EA] px-2.5 py-1 font-body text-[10px] tracking-[0.04em]">
                 SOLD OUT
+              </span>
+            )}
+            {galleryPhotos.length > 1 && (
+              <span className="pointer-events-none absolute bottom-2.5 right-2.5 bg-[#101010]/85 text-[#F1F0EA] px-2 py-0.5 font-body text-[9.5px] tracking-[0.04em] tabular-nums">
+                {galleryPhotos.length} PHOTOS
               </span>
             )}
           </div>

@@ -355,6 +355,16 @@ service cloud.firestore {
         && isValidSizeStockValue(stockMap, '34');
     }
 
+    function isValidGalleryImageUri(uri) {
+      return uri is string
+        && uri.size() >= 5
+        && uri.size() <= 500
+        && (
+          (uri.matches('^/[a-zA-Z0-9_\\-./]+$') && !uri.matches('^//.*'))
+          || uri.matches('^https://.*')
+        );
+    }
+
     function isValidClothItem(data, clothId) {
       return data.keys().hasAll([
           'id', 'sku', 'name', 'price', 'specs', 'image', 'alt',
@@ -444,19 +454,10 @@ service cloud.firestore {
         && (!('isExclusive' in data) || data.isExclusive is bool)
         && (!('galleryImages' in data) || (
           data.galleryImages is list
-          && data.galleryImages.size() <= 6
-          && (
-            data.galleryImages.size() == 0
-            || (
-              data.galleryImages[0] is string
-              && data.galleryImages[0].size() >= 5
-              && data.galleryImages[0].size() <= 500
-              && (
-                (data.galleryImages[0].matches('^/[a-zA-Z0-9_\\-./]+$') && !data.galleryImages[0].matches('^//.*'))
-                || data.galleryImages[0].matches('^https://.*')
-              )
-            )
-          )
+          && data.galleryImages.size() <= 3
+          && (data.galleryImages.size() < 1 || isValidGalleryImageUri(data.galleryImages[0]))
+          && (data.galleryImages.size() < 2 || isValidGalleryImageUri(data.galleryImages[1]))
+          && (data.galleryImages.size() < 3 || isValidGalleryImageUri(data.galleryImages[2]))
         ))
         && isValidVisualTone(data.visualTone)
         && data.status is string

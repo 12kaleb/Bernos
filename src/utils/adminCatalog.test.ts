@@ -4,11 +4,15 @@ import { ALL_CLOTHES } from '../data/collection';
 import {
   buildClothDocumentPayload,
   generateNextSku,
+  getProductGalleryPhotos,
   isAdminEmail,
   isAuthorizedAdmin,
   isValidImageSource,
+  MAX_CLOTH_EXTRA_GALLERY_IMAGES,
+  MAX_CLOTH_TOTAL_IMAGES,
   mergeCatalogProducts,
   parseRemoteClothDoc,
+  promoteGalleryImageToPrimary,
   slugifyClothId,
   validateNewClothInput,
   type NewClothFormInput,
@@ -225,7 +229,10 @@ test('mergeCatalogProducts appends new remote items without duplicating base cat
   assert.equal(merged[merged.length - 1]?.id, 'archive-knit-crew');
 });
 
-test('galleryImages filters duplicates/data URIs, caps at 6, and hydrates cleanly', () => {
+test('galleryImages filters duplicates/data URIs, caps at 3 extra (4 total), and hydrates cleanly', () => {
+  assert.equal(MAX_CLOTH_TOTAL_IMAGES, 4);
+  assert.equal(MAX_CLOTH_EXTRA_GALLERY_IMAGES, 3);
+
   const payload = buildClothDocumentPayload(
     {
       ...VALID_INPUT,
@@ -235,6 +242,8 @@ test('galleryImages filters duplicates/data URIs, caps at 6, and hydrates cleanl
         '/api/uploads/angle-1.png',
         '/api/uploads/angle-2.png',
         '/api/uploads/angle-2.png', // duplicate in gallery skipped
+        '/api/uploads/angle-3.png',
+        '/api/uploads/angle-4.png', // 4th extra exceeds cap of 3 extra (4 total)
       ],
     },
     'admin-uid-123',
@@ -243,6 +252,7 @@ test('galleryImages filters duplicates/data URIs, caps at 6, and hydrates cleanl
   assert.deepEqual(payload.galleryImages, [
     '/api/uploads/angle-1.png',
     '/api/uploads/angle-2.png',
+    '/api/uploads/angle-3.png',
   ]);
 
   const hydrated = parseRemoteClothDoc('coach-jacket', {
@@ -253,6 +263,70 @@ test('galleryImages filters duplicates/data URIs, caps at 6, and hydrates cleanl
   assert.deepEqual(hydrated.galleryImages, [
     '/api/uploads/angle-1.png',
     '/api/uploads/angle-2.png',
+    '/api/uploads/angle-3.png',
+  ]);
+
+  const viewerPhotos = getProductGalleryPhotos({
+    image: hydrated.image,
+    galleryImages: [
+      '/api/uploads/angle-1.png',
+      '/api/uploads/angle-2.png',
+      '/api/uploads/angle-3.png',
+      '/api/uploads/angle-4.png',
+    ],
+  });
+  assert.equal(viewerPhotos.length, 4);
+  assert.deepEqual(viewerPhotos, [
+    hydrated.image,
+    '/api/uploads/angle-1.png',
+    '/api/uploads/angle-2.png',
+    '/api/uploads/angle-3.png',
+  ]);
+});
+
+test('validateNewClothInput rejects more than 3 extra gallery images or invalid gallery URLs', () => {
+  const tooMany = validateNewClothInput({
+    ...VALID_INPUT,
+    galleryImages: [
+      '/api/uploads/1.png',
+      '/api/uploads/2.png',
+      '/api/uploads/3.png',
+      '/api/uploads/4.png',
+    ],
+  });
+  assert.equal(tooMany.isValid, false);
+  assert.ok(tooMany.errors.galleryImages);
+
+  const badUrl = validateNewClothInput({
+    ...VALID_INPUT,
+    galleryImages: ['http://insecure.example.com/1.png'],
+  });
+  assert.equal(badUrl.isValid, false);
+  assert.ok(badUrl.errors.galleryImages);
+
+  const threeExtra = validateNewClothInput({
+    ...VALID_INPUT,
+    galleryImages: [
+      '/api/uploads/1.png',
+      '/api/uploads/2.png',
+      '/api/uploads/3.png',
+    ],
+  });
+  assert.equal(threeExtra.isValid, true);
+  assert.deepEqual(threeExtra.errors, {});
+});
+
+test('promoteGalleryImageToPrimary swaps selected angle into primary slot within max-4 limit', () => {
+  const promoted = promoteGalleryImageToPrimary(
+    '/images/main.png',
+    ['/api/uploads/angle-1.png', '/api/uploads/angle-2.png', '/api/uploads/angle-3.png'],
+    1
+  );
+  assert.equal(promoted.image, '/api/uploads/angle-2.png');
+  assert.deepEqual(promoted.galleryImages, [
+    '/images/main.png',
+    '/api/uploads/angle-1.png',
+    '/api/uploads/angle-3.png',
   ]);
 });
 

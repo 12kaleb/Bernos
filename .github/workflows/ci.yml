@@ -57,7 +57,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Setup Java 17 for Firebase Emulator
+      - name: Setup Java 25 for Firebase Emulator
         uses: actions/setup-java@v4
         with:
           distribution: temurin

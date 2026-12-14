@@ -7,6 +7,7 @@ import {
   type ClothingCategory,
   type ProductItem,
 } from '../data/collection';
+import { getProductGalleryPhotos } from '../utils/adminCatalog';
 import {
   getBagQuantityForProduct,
   getEffectiveProductLikes,
@@ -127,6 +128,9 @@ function CatalogCard({
     window.setTimeout(() => setJustAdded(false), 1200);
   };
 
+  const galleryPhotos = getProductGalleryPhotos(product);
+  const secondaryImage = galleryPhotos[1];
+
   return (
     <article className="flex flex-col">
       <button
@@ -140,13 +144,23 @@ function CatalogCard({
           className="relative w-full aspect-[427/460] bg-[#D8D7D2] overflow-hidden"
         >
           {!imageError ? (
-            <ResponsiveImage
-              src={product.image}
-              alt={product.alt}
-              sizes="(max-width: 639px) 92vw, (max-width: 1023px) 46vw, 31vw"
-              onError={() => setImageError(true)}
-              className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
-            />
+            <>
+              <ResponsiveImage
+                src={product.image}
+                alt={product.alt}
+                sizes="(max-width: 639px) 92vw, (max-width: 1023px) 46vw, 31vw"
+                onError={() => setImageError(true)}
+                className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+              />
+              {secondaryImage && (
+                <ResponsiveImage
+                  src={secondaryImage}
+                  alt={`${product.alt} — alternate view`}
+                  sizes="(max-width: 639px) 92vw, (max-width: 1023px) 46vw, 31vw"
+                  className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 ease-out"
+                />
+              )}
+            </>
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-b from-[#DFDED8] to-[#CECDC6] p-6 text-center">
               <span className="font-display font-black text-[18px] tracking-[-0.02em] text-[#101010]">
@@ -165,6 +179,11 @@ function CatalogCard({
           {product.isExclusive && (
             <span className="pointer-events-none absolute top-3 right-3 bg-[#C1FF00] text-[#101010] px-2.5 py-1 font-body text-[10px] font-semibold tracking-[0.04em]">
               VIP EXCLUSIVE
+            </span>
+          )}
+          {galleryPhotos.length > 1 && (
+            <span className="pointer-events-none absolute bottom-2.5 right-2.5 bg-[#101010]/85 text-[#F1F0EA] px-2 py-0.5 font-body text-[9.5px] tracking-[0.04em] tabular-nums">
+              {galleryPhotos.length} PHOTOS
             </span>
           )}
         </div>

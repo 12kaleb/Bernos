@@ -8,6 +8,7 @@ import {
   type MotionValue,
 } from 'motion/react';
 import { BEST_SELLERS_SECTION, type ProductItem } from '../data/collection';
+import { getProductGalleryPhotos } from '../utils/adminCatalog';
 import {
   getEffectiveProductLikes,
   getEffectiveProductStock,
@@ -75,6 +76,8 @@ function BestSellerCard({
   const opacity = !useDesktopReveal || index === 0 ? 1 : rawOpacity;
   const y = !useDesktopReveal || index === 0 ? 0 : rawY;
   const scale = !useDesktopReveal || index === 0 ? 1 : rawScale;
+  const galleryPhotos = getProductGalleryPhotos(product);
+  const secondaryImage = galleryPhotos[1];
 
   if (!isDesktop && !prefersReducedMotion) {
     return (
@@ -98,7 +101,7 @@ function BestSellerCard({
                 whileInView={{ scale: 1 }}
                 viewport={{ once: false, amount: 0.18 }}
                 transition={{ duration: 0.8, ease: EASE }}
-                className="w-full h-full"
+                className="relative w-full h-full"
               >
                 <ResponsiveImage
                   src={product.image}
@@ -107,6 +110,14 @@ function BestSellerCard({
                   onError={() => setImageError(true)}
                   className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                 />
+                {secondaryImage && (
+                  <ResponsiveImage
+                    src={secondaryImage}
+                    alt={`${product.alt} — alternate view`}
+                    sizes="(max-width: 767px) 92vw, 18vw"
+                    className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 ease-out"
+                  />
+                )}
               </motion.div>
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-b from-[#DFDED8] to-[#CECDC6] p-6 text-center">
@@ -121,6 +132,11 @@ function BestSellerCard({
             {isSoldOut && (
               <span className="pointer-events-none absolute top-2.5 left-2.5 bg-[#101010] text-[#F1F0EA] px-2 py-0.5 font-body text-[10px] tracking-[0.04em]">
                 SOLD OUT
+              </span>
+            )}
+            {galleryPhotos.length > 1 && (
+              <span className="pointer-events-none absolute bottom-2 right-2 bg-[#101010]/85 text-[#F1F0EA] px-1.5 py-0.5 font-body text-[9px] tracking-[0.04em] tabular-nums">
+                {galleryPhotos.length} PHOTOS
               </span>
             )}
           </div>
@@ -182,7 +198,7 @@ function BestSellerCard({
       >
         <div className="relative w-full aspect-[427/460] max-h-[44vh] bg-[#D8D7D2] overflow-hidden">
           {!imageError ? (
-            <motion.div style={{ scale }} className="w-full h-full">
+            <motion.div style={{ scale }} className="relative w-full h-full">
               <ResponsiveImage
                 src={product.image}
                 alt={product.alt}
@@ -190,6 +206,14 @@ function BestSellerCard({
                 onError={() => setImageError(true)}
                 className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
               />
+              {secondaryImage && (
+                <ResponsiveImage
+                  src={secondaryImage}
+                  alt={`${product.alt} — alternate view`}
+                  sizes="(max-width: 767px) 92vw, 18vw"
+                  className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-300 ease-out"
+                />
+              )}
             </motion.div>
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-b from-[#DFDED8] to-[#CECDC6] p-6 text-center">
@@ -204,6 +228,11 @@ function BestSellerCard({
           {isSoldOut && (
             <span className="pointer-events-none absolute top-2.5 left-2.5 bg-[#101010] text-[#F1F0EA] px-2 py-0.5 font-body text-[10px] tracking-[0.04em]">
               SOLD OUT
+            </span>
+          )}
+          {galleryPhotos.length > 1 && (
+            <span className="pointer-events-none absolute bottom-2 right-2 bg-[#101010]/85 text-[#F1F0EA] px-1.5 py-0.5 font-body text-[9px] tracking-[0.04em] tabular-nums">
+              {galleryPhotos.length} PHOTOS
             </span>
           )}
         </div>

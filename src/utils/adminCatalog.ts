@@ -24,6 +24,8 @@ function readConfiguredRootAdminEmail(): string {
 export const ADMIN_EMAIL = readConfiguredRootAdminEmail();
 export const MAX_CLOTH_IMAGE_URL_LENGTH = 500;
 export const MAX_CLOTH_DATA_IMAGE_LENGTH = 500_000;
+export const MAX_CLOTH_TOTAL_IMAGES = 4;
+export const MAX_CLOTH_EXTRA_GALLERY_IMAGES = MAX_CLOTH_TOTAL_IMAGES - 1;
 
 export const ALLOWED_CLOTH_SIZES = [
   'S',
@@ -149,6 +151,7 @@ export type NewClothFormErrors = Partial<
     | 'fabric'
     | 'fit'
     | 'image'
+    | 'galleryImages'
     | 'description'
     | 'craftDetailsText'
     | 'modelNote'
@@ -289,9 +292,56 @@ export function sanitizeGalleryImages(
     }
     seen.add(trimmed);
     cleaned.push(trimmed);
-    if (cleaned.length >= 6) break;
+    if (cleaned.length >= MAX_CLOTH_EXTRA_GALLERY_IMAGES) break;
   }
   return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function getProductGalleryPhotos(
+  product: Pick<ProductItem, 'image' | 'galleryImages'>,
+  max: number = MAX_CLOTH_TOTAL_IMAGES
+): string[] {
+  const limitCount = Math.max(1, max);
+  const combined = [product.image, ...(product.galleryImages ?? [])];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of combined) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+    if (unique.length >= limitCount) break;
+  }
+  return unique;
+}
+
+export function promoteGalleryImageToPrimary(
+  currentPrimary: string,
+  currentGallery: string[] | undefined,
+  galleryIndex: number
+): { image: string; galleryImages: string[] } {
+  const gallery = currentGallery ?? [];
+  const nextPrimary = gallery[galleryIndex]?.trim() ?? '';
+  if (!nextPrimary) {
+    return {
+      image: currentPrimary,
+      galleryImages: sanitizeGalleryImages(gallery, currentPrimary) ?? [],
+    };
+  }
+  const previousPrimary = currentPrimary.trim();
+  const remaining = gallery.filter((_, idx) => idx !== galleryIndex);
+  const reordered =
+    previousPrimary &&
+    !previousPrimary.startsWith('data:') &&
+    previousPrimary.length <= MAX_CLOTH_IMAGE_URL_LENGTH &&
+    isValidImageSource(previousPrimary)
+      ? [previousPrimary, ...remaining]
+      : remaining;
+  return {
+    image: nextPrimary,
+    galleryImages: sanitizeGalleryImages(reordered, nextPrimary) ?? [],
+  };
 }
 
 export function sanitizeSizeStockMap(
@@ -418,6 +468,26 @@ export function validateNewClothInput(
   if (!isValidImageSource(input.image)) {
     errors.image =
       'Import an image file or provide a valid https:// or /images/... path.';
+  }
+
+  if (input.galleryImages && input.galleryImages.length > 0) {
+    if (input.galleryImages.length > MAX_CLOTH_EXTRA_GALLERY_IMAGES) {
+      errors.galleryImages = `Select at most ${MAX_CLOTH_TOTAL_IMAGES} photos total (1 primary + ${MAX_CLOTH_EXTRA_GALLERY_IMAGES} extra angles).`;
+    } else {
+      const hasInvalidGalleryItem = input.galleryImages.some((item) => {
+        const trimmed = typeof item === 'string' ? item.trim() : '';
+        return (
+          !trimmed ||
+          trimmed.startsWith('data:') ||
+          trimmed.length > MAX_CLOTH_IMAGE_URL_LENGTH ||
+          !isValidImageSource(trimmed)
+        );
+      });
+      if (hasInvalidGalleryItem) {
+        errors.galleryImages =
+          'Each extra angle photo must use an uploaded path or valid https:// or /images/... URL (500 chars max).';
+      }
+    }
   }
 
   const description = input.description.trim();
@@ -641,7 +711,8 @@ export function productToClothFormInput(
     fit: product.fit,
     fitProfile: product.fitProfile,
     image: product.image,
-    galleryImages: product.galleryImages ? [...product.galleryImages] : [],
+    galleryImages:
+      sanitizeGalleryImages(product.galleryImages, product.image) ?? [],
     description: product.description,
     craftDetailsText: product.craftDetails.join('\n'),
     modelNote: product.modelNote,

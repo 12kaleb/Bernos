@@ -18,6 +18,10 @@ import {
 } from '../data/collection';
 import { auth, googleProvider } from '../firebase';
 import {
+  getProductGalleryPhotos,
+  MAX_CLOTH_TOTAL_IMAGES,
+} from '../utils/adminCatalog';
+import {
   getBagQuantityForProduct,
   getEffectiveProductStock,
   getEffectiveSizeStockMap,
@@ -88,6 +92,7 @@ interface ProductDetailsModalProps {
   disableEscape?: boolean;
   displayCurrency?: DisplayCurrency;
   usdToEtbRate?: number;
+  subscribeReviews?: typeof subscribeToProductReviews;
 }
 
 export function ProductDetailsModal({
@@ -113,6 +118,7 @@ export function ProductDetailsModal({
   disableEscape = false,
   displayCurrency = 'USD',
   usdToEtbRate = 128,
+  subscribeReviews = subscribeToProductReviews,
 }: ProductDetailsModalProps) {
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
@@ -152,7 +158,7 @@ export function ProductDetailsModal({
     setReviewNotice(null);
     setReviewSubmitError(null);
 
-    const unsubscribe = subscribeToProductReviews(
+    const unsubscribe = subscribeReviews(
       product.id,
       (nextReviews) => {
         setReviews(nextReviews);
@@ -162,7 +168,7 @@ export function ProductDetailsModal({
       }
     );
     return () => unsubscribe();
-  }, [product]);
+  }, [product, subscribeReviews]);
 
   const isVerifiedMember = isVerifiedFirebaseUser(user);
   const ownReview =
@@ -222,14 +228,23 @@ export function ProductDetailsModal({
     order.items.some((item) => item.productId === product.id)
   );
 
-  const galleryPhotos = Array.from(
-    new Set(
-      [product.image, ...(product.galleryImages ?? [])].filter(
-        (src) => typeof src === 'string' && src.trim().length > 0
-      )
-    )
-  );
-  const activePhotoSrc = galleryPhotos[activePhotoIndex] ?? product.image;
+  const galleryPhotos = getProductGalleryPhotos(product, MAX_CLOTH_TOTAL_IMAGES);
+  const boundedPhotoIndex =
+    galleryPhotos.length > 0
+      ? Math.min(activePhotoIndex, galleryPhotos.length - 1)
+      : 0;
+  const activePhotoSrc = galleryPhotos[boundedPhotoIndex] ?? product.image;
+
+  const handleCyclePhoto = (direction: 'prev' | 'next') => {
+    if (galleryPhotos.length <= 1) return;
+    setImageError(false);
+    setActivePhotoIndex((prev) => {
+      const current = Math.min(prev, galleryPhotos.length - 1);
+      return direction === 'next'
+        ? (current + 1) % galleryPhotos.length
+        : (current - 1 + galleryPhotos.length) % galleryPhotos.length;
+    });
+  };
 
   const handleAdd = () => {
     if (isSoldOut || isStockLimitReached || isExclusiveLocked) return;
@@ -414,7 +429,7 @@ export function ProductDetailsModal({
                 {!imageError ? (
                   <ResponsiveImage
                     src={activePhotoSrc}
-                    alt={`${product.alt}${galleryPhotos.length > 1 ? ` — view ${activePhotoIndex + 1} of ${galleryPhotos.length}` : ''}`}
+                    alt={`${product.alt}${galleryPhotos.length > 1 ? ` — view ${boundedPhotoIndex + 1} of ${galleryPhotos.length}` : ''}`}
                     eager
                     sizes="(max-width: 1023px) 94vw, 56vw"
                     onError={() => setImageError(true)}
@@ -431,9 +446,29 @@ export function ProductDetailsModal({
                   </div>
                 )}
                 {galleryPhotos.length > 1 && (
-                  <span className="pointer-events-none absolute bottom-3 right-3 bg-[#101010]/90 text-[#C1FF00] px-2.5 py-1 font-body text-[10px] tracking-[0.04em] tabular-nums">
-                    ANGLE {activePhotoIndex + 1} / {galleryPhotos.length}
-                  </span>
+                  <>
+                    <div className="absolute bottom-3 left-3 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCyclePhoto('prev')}
+                        aria-label="Previous garment photo"
+                        className="w-8 h-8 bg-[#101010]/90 hover:bg-[#C1FF00] text-[#F1F0EA] hover:text-[#101010] border border-white/15 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCyclePhoto('next')}
+                        aria-label="Next garment photo"
+                        className="w-8 h-8 bg-[#101010]/90 hover:bg-[#C1FF00] text-[#F1F0EA] hover:text-[#101010] border border-white/15 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <span className="pointer-events-none absolute bottom-3 right-3 bg-[#101010]/90 text-[#C1FF00] px-2.5 py-1 font-body text-[10px] tracking-[0.04em] tabular-nums">
+                      PHOTO {boundedPhotoIndex + 1} / {galleryPhotos.length}
+                    </span>
+                  </>
                 )}
               </div>
 
@@ -441,10 +476,10 @@ export function ProductDetailsModal({
                 <div
                   role="group"
                   aria-label={`Select photo view for ${product.name}`}
-                  className="grid grid-cols-4 sm:grid-cols-6 gap-2"
+                  className="grid grid-cols-4 gap-2"
                 >
                   {galleryPhotos.map((src, idx) => {
-                    const isActive = idx === activePhotoIndex;
+                    const isActive = idx === boundedPhotoIndex;
                     return (
                       <button
                         key={`${src}-${idx}`}

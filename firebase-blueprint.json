@@ -266,7 +266,7 @@
         },
         "galleryImages": {
           "type": "array",
-          "description": "Optional list of up to 6 supplementary garment angle image URLs."
+          "description": "Optional list of up to 3 supplementary garment angle image URLs (4 total photos max including primary image)."
         },
         "status": {
           "type": "string",

@@ -30,9 +30,13 @@ import {
   buildClothUpdatePayload,
   CLOTH_SILHOUETTES_BY_CATEGORY,
   generateNextSku,
+  getProductGalleryPhotos,
   isValidImageSource,
+  MAX_CLOTH_EXTRA_GALLERY_IMAGES,
   MAX_CLOTH_IMAGE_URL_LENGTH,
+  MAX_CLOTH_TOTAL_IMAGES,
   productToClothFormInput,
+  promoteGalleryImageToPrimary,
   sumSizeStockMap,
   validateNewClothInput,
   type ClothDocumentUpdatePayload,
@@ -136,12 +140,15 @@ export function AdminCatalogTab({
   const imageFileInputRef = useRef<HTMLInputElement>(null);
   const galleryFileInputRef = useRef<HTMLInputElement>(null);
   const [galleryUploadBusy, setGalleryUploadBusy] = useState(false);
+  const [isGalleryDragOver, setIsGalleryDragOver] = useState(false);
   const [galleryUrlDraft, setGalleryUrlDraft] = useState('');
   const [galleryError, setGalleryError] = useState<string | null>(null);
+  const [previewPhotoIndex, setPreviewPhotoIndex] = useState(0);
 
   useEffect(() => {
     setPreviewImageError(false);
-  }, [form.image]);
+    setPreviewPhotoIndex(0);
+  }, [form.image, form.galleryImages?.length]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -265,6 +272,9 @@ export function AdminCatalogTab({
     onError(null);
     setImportedFileName(null);
     setImageImportError(null);
+    setGalleryError(null);
+    setGalleryUrlDraft('');
+    setPreviewPhotoIndex(0);
   };
 
   const handleCancelEditCloth = () => {
@@ -275,6 +285,9 @@ export function AdminCatalogTab({
     onError(null);
     setImportedFileName(null);
     setImageImportError(null);
+    setGalleryError(null);
+    setGalleryUrlDraft('');
+    setPreviewPhotoIndex(0);
   };
 
   const handleFieldChange = <K extends keyof NewClothFormInput>(
@@ -316,6 +329,9 @@ export function AdminCatalogTab({
         setErrors({});
         setImportedFileName(null);
         setImageImportError(null);
+        setGalleryError(null);
+        setGalleryUrlDraft('');
+        setPreviewPhotoIndex(0);
         setForm(createInitialForm(allProducts, updatePayload.category));
       } else {
         const payload = buildClothDocumentPayload(
@@ -328,6 +344,9 @@ export function AdminCatalogTab({
         setErrors({});
         setImportedFileName(null);
         setImageImportError(null);
+        setGalleryError(null);
+        setGalleryUrlDraft('');
+        setPreviewPhotoIndex(0);
         const refreshedProducts = [
           ...allProducts,
           { ...payload, sizes: payload.sizes },
@@ -392,42 +411,108 @@ export function AdminCatalogTab({
     setImageImportError(null);
   };
 
-  const handleGalleryFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    if ((form.galleryImages?.length ?? 0) >= 6) {
-      setGalleryError('Maximum of 6 extra gallery photos per garment.');
+  const handleImportGalleryFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const currentCount = form.galleryImages?.length ?? 0;
+    const remainingSlots = MAX_CLOTH_EXTRA_GALLERY_IMAGES - currentCount;
+    if (remainingSlots <= 0) {
+      setGalleryError(
+        `Maximum of ${MAX_CLOTH_TOTAL_IMAGES} photos total per garment (1 primary + ${MAX_CLOTH_EXTRA_GALLERY_IMAGES} extra angles).`
+      );
       return;
     }
+
+    const filesToUpload = files.slice(0, remainingSlots);
+    const truncatedByCap = files.length > remainingSlots;
+
     setGalleryUploadBusy(true);
     setGalleryError(null);
+    setErrors((prev) => ({ ...prev, galleryImages: undefined }));
+
+    const uploadedUrls: string[] = [];
+    let uploadErrorMsg: string | null = null;
+
     try {
-      const dataUrl = await readImportedImageFileAsDataUrl(file, {
-        maxDimension: MAX_CATALOG_IMAGE_DIMENSION,
-        maxLength: MAX_CATALOG_IMAGE_DATA_LENGTH,
-      });
-      const uploaded = await uploadImageToBackend(dataUrl);
-      setForm((prev) => ({
-        ...prev,
-        galleryImages: [...(prev.galleryImages ?? []), uploaded.url].slice(0, 6),
-      }));
-    } catch (err) {
-      setGalleryError(
-        err instanceof Error
-          ? err.message
-          : 'Could not upload gallery photo to server.'
-      );
+      for (const file of filesToUpload) {
+        try {
+          const dataUrl = await readImportedImageFileAsDataUrl(file, {
+            maxDimension: MAX_CATALOG_IMAGE_DIMENSION,
+            maxLength: MAX_CATALOG_IMAGE_DATA_LENGTH,
+          });
+          const uploaded = await uploadImageToBackend(dataUrl);
+          if (
+            uploaded.url &&
+            uploaded.url !== form.image.trim() &&
+            !form.galleryImages?.includes(uploaded.url) &&
+            !uploadedUrls.includes(uploaded.url)
+          ) {
+            uploadedUrls.push(uploaded.url);
+          }
+        } catch (err) {
+          uploadErrorMsg =
+            err instanceof Error
+              ? err.message
+              : 'Could not upload gallery photo to server.';
+        }
+      }
+
+      if (uploadedUrls.length > 0) {
+        setForm((prev) => ({
+          ...prev,
+          galleryImages: [...(prev.galleryImages ?? []), ...uploadedUrls].slice(
+            0,
+            MAX_CLOTH_EXTRA_GALLERY_IMAGES
+          ),
+        }));
+      }
+
+      if (uploadErrorMsg) {
+        setGalleryError(uploadErrorMsg);
+      } else if (truncatedByCap) {
+        setGalleryError(
+          `Uploaded ${uploadedUrls.length} photo${uploadedUrls.length === 1 ? '' : 's'}. Maximum is ${MAX_CLOTH_TOTAL_IMAGES} photos total (1 primary + ${MAX_CLOTH_EXTRA_GALLERY_IMAGES} extra).`
+        );
+      }
     } finally {
       setGalleryUploadBusy(false);
+    }
+  };
+
+  const handleGalleryFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    if (files.length > 0) {
+      await handleImportGalleryFiles(files);
+    }
+  };
+
+  const handleGalleryDragOver = (event: DragEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    if (!isGalleryDragOver) setIsGalleryDragOver(true);
+  };
+
+  const handleGalleryDragLeave = () => {
+    setIsGalleryDragOver(false);
+  };
+
+  const handleGalleryDrop = (event: DragEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    setIsGalleryDragOver(false);
+    const files = event.dataTransfer.files ? Array.from(event.dataTransfer.files) : [];
+    if (files.length > 0) {
+      void handleImportGalleryFiles(files);
     }
   };
 
   const handleAddGalleryUrl = () => {
     const candidate = galleryUrlDraft.trim();
     if (!candidate) return;
-    if ((form.galleryImages?.length ?? 0) >= 6) {
-      setGalleryError('Maximum of 6 extra gallery photos per garment.');
+    if ((form.galleryImages?.length ?? 0) >= MAX_CLOTH_EXTRA_GALLERY_IMAGES) {
+      setGalleryError(
+        `Maximum of ${MAX_CLOTH_TOTAL_IMAGES} photos total per garment (1 primary + ${MAX_CLOTH_EXTRA_GALLERY_IMAGES} extra angles).`
+      );
       return;
     }
     if (
@@ -445,18 +530,47 @@ export function AdminCatalogTab({
       return;
     }
     setGalleryError(null);
+    setErrors((prev) => ({ ...prev, galleryImages: undefined }));
     setGalleryUrlDraft('');
     setForm((prev) => ({
       ...prev,
-      galleryImages: [...(prev.galleryImages ?? []), candidate].slice(0, 6),
+      galleryImages: [...(prev.galleryImages ?? []), candidate].slice(
+        0,
+        MAX_CLOTH_EXTRA_GALLERY_IMAGES
+      ),
     }));
   };
 
   const handleRemoveGalleryImage = (idx: number) => {
+    setGalleryError(null);
+    setErrors((prev) => ({ ...prev, galleryImages: undefined }));
     setForm((prev) => ({
       ...prev,
       galleryImages: (prev.galleryImages ?? []).filter((_, i) => i !== idx),
     }));
+  };
+
+  const handlePromoteGalleryImage = (idx: number) => {
+    setGalleryError(null);
+    setErrors((prev) => ({
+      ...prev,
+      image: undefined,
+      galleryImages: undefined,
+    }));
+    setImportedFileName(null);
+    setForm((prev) => {
+      const promoted = promoteGalleryImageToPrimary(
+        prev.image,
+        prev.galleryImages,
+        idx
+      );
+      return {
+        ...prev,
+        image: promoted.image,
+        galleryImages: promoted.galleryImages,
+      };
+    });
+    setPreviewPhotoIndex(0);
   };
 
   const handleDelete = async (item: RemoteProductItem) => {
@@ -491,6 +605,18 @@ export function AdminCatalogTab({
     (form.colorway.trim() || form.fabric.trim()
       ? `${form.colorway.trim() || 'Colorway'} / ${form.fabric.trim() || 'Fabric'}`
       : 'Washed heavyweight / Specs');
+  const previewPhotos = getProductGalleryPhotos(
+    { image: form.image, galleryImages: form.galleryImages },
+    MAX_CLOTH_TOTAL_IMAGES
+  );
+  const safePreviewIndex =
+    previewPhotos.length > 0
+      ? Math.min(previewPhotoIndex, previewPhotos.length - 1)
+      : 0;
+  const activePreviewPhoto = previewPhotos[safePreviewIndex] ?? '';
+  const extraGalleryCount = form.galleryImages?.length ?? 0;
+  const totalPhotosCount =
+    (form.image.trim() ? 1 : 0) + extraGalleryCount;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
@@ -873,7 +999,7 @@ export function AdminCatalogTab({
             htmlFor="admin-cloth-image"
             className="block font-body text-[11px] tracking-[0.04em] text-[#101010] mb-1.5"
           >
-            GARMENT IMAGE *
+            PRIMARY GARMENT PHOTO * (MAIN COVER · 1 OF {MAX_CLOTH_TOTAL_IMAGES} MAX)
           </label>
 
           <input
@@ -966,23 +1092,24 @@ export function AdminCatalogTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="font-body text-[10.5px] font-semibold tracking-[0.04em] text-[#101010]">
-                  GALLERY ANGLES (OPTIONAL · UP TO 6 EXTRA PHOTOS)
+                  ADDITIONAL GARMENT PHOTOS (OPTIONAL · UP TO {MAX_CLOTH_EXTRA_GALLERY_IMAGES} EXTRA, {MAX_CLOTH_TOTAL_IMAGES} MAX TOTAL)
                 </span>
                 <p className="font-body text-[11px] text-[#101010]/65">
-                  Add back, detail, or fit angles shown as thumbnails in the product modal.
+                  Upload back, detail, or fit views. Drag &amp; drop multiple files or paste URLs.
                 </p>
               </div>
-              <span className="font-body text-[10.5px] text-[#101010]/70 tabular-nums">
-                {form.galleryImages?.length ?? 0}/6
+              <span className="font-body text-[10.5px] font-semibold text-[#101010] tabular-nums whitespace-nowrap">
+                {totalPhotosCount}/{MAX_CLOTH_TOTAL_IMAGES} PHOTOS ({extraGalleryCount}/{MAX_CLOTH_EXTRA_GALLERY_IMAGES} EXTRA)
               </span>
             </div>
 
             <input
               ref={galleryFileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
               onChange={handleGalleryFileChange}
-              aria-label="Upload garment gallery angle image"
+              aria-label="Upload additional garment photos"
               className="sr-only"
             />
 
@@ -990,14 +1117,26 @@ export function AdminCatalogTab({
               <button
                 type="button"
                 disabled={
-                  galleryUploadBusy || (form.galleryImages?.length ?? 0) >= 6
+                  galleryUploadBusy ||
+                  extraGalleryCount >= MAX_CLOTH_EXTRA_GALLERY_IMAGES
                 }
                 onClick={() => galleryFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 border border-[#101010] bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3 py-2 font-body text-[10.5px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-45"
+                onDragOver={handleGalleryDragOver}
+                onDragLeave={handleGalleryDragLeave}
+                onDrop={handleGalleryDrop}
+                className={`inline-flex items-center gap-1.5 border px-3 py-2 font-body text-[10.5px] font-semibold tracking-[0.04em] transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
+                  isGalleryDragOver
+                    ? 'border-[#101010] bg-[#C1FF00] text-[#101010]'
+                    : 'border-[#101010] bg-[#101010] hover:bg-[#262626] text-[#C1FF00]'
+                }`}
               >
                 <Upload className="w-3 h-3" aria-hidden="true" />
                 <span>
-                  {galleryUploadBusy ? 'UPLOADING...' : 'UPLOAD ANGLE PHOTO'}
+                  {galleryUploadBusy
+                    ? 'UPLOADING...'
+                    : isGalleryDragOver
+                      ? 'DROP ANGLE PHOTOS'
+                      : `UPLOAD ANGLES (${MAX_CLOTH_EXTRA_GALLERY_IMAGES - extraGalleryCount} LEFT)`}
                 </span>
               </button>
               <div className="flex-1 min-w-[180px] flex items-center gap-1.5">
@@ -1005,47 +1144,69 @@ export function AdminCatalogTab({
                   type="text"
                   maxLength={MAX_CLOTH_IMAGE_URL_LENGTH}
                   value={galleryUrlDraft}
+                  disabled={extraGalleryCount >= MAX_CLOTH_EXTRA_GALLERY_IMAGES}
                   onChange={(e) => setGalleryUrlDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddGalleryUrl();
+                    }
+                  }}
                   placeholder="Or paste /images/... or https://..."
-                  className="flex-1 bg-[#F8F7F3] border border-[#101010]/25 focus:border-[#101010] px-2.5 py-1.5 font-body text-[12px] text-[#101010] focus:outline-none"
+                  className="flex-1 bg-[#F8F7F3] border border-[#101010]/25 focus:border-[#101010] px-2.5 py-1.5 font-body text-[12px] text-[#101010] focus:outline-none disabled:opacity-50"
                 />
                 <button
                   type="button"
-                  disabled={!galleryUrlDraft.trim()}
+                  disabled={
+                    !galleryUrlDraft.trim() ||
+                    extraGalleryCount >= MAX_CLOTH_EXTRA_GALLERY_IMAGES
+                  }
                   onClick={handleAddGalleryUrl}
-                  className="border border-[#101010] bg-[#E8E7E0] hover:bg-[#101010] hover:text-[#C1FF00] text-[#101010] px-2.5 py-1.5 font-body text-[10.5px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-40"
+                  className="border border-[#101010] bg-[#E8E7E0] hover:bg-[#101010] hover:text-[#C1FF00] text-[#101010] px-2.5 py-1.5 font-body text-[10.5px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-40 whitespace-nowrap"
                 >
                   ADD
                 </button>
               </div>
             </div>
 
-            {galleryError && (
-              <p className="font-body text-[11px] text-[#B91C1C]">
-                {galleryError}
+            {(galleryError || errors.galleryImages) && (
+              <p role="alert" className="font-body text-[11px] text-[#B91C1C]">
+                {galleryError || errors.galleryImages}
               </p>
             )}
 
             {form.galleryImages && form.galleryImages.length > 0 && (
-              <div className="flex flex-wrap gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                 {form.galleryImages.map((galSrc, idx) => (
                   <div
                     key={`${galSrc}-${idx}`}
-                    className="relative w-16 h-20 bg-[#D8D7D2] border border-[#101010]/25 overflow-hidden group"
+                    className="flex flex-col border border-[#101010]/25 bg-[#F8F7F3] overflow-hidden"
                   >
-                    <ResponsiveImage
-                      src={galSrc}
-                      alt={`Gallery angle ${idx + 1}`}
-                      sizes="64px"
-                      className="w-full h-full object-cover"
-                    />
+                    <div className="relative aspect-[4/5] bg-[#D8D7D2] overflow-hidden">
+                      <ResponsiveImage
+                        src={galSrc}
+                        alt={`Extra garment photo ${idx + 2}`}
+                        sizes="96px"
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="pointer-events-none absolute bottom-1 left-1 bg-[#101010]/85 text-[#F1F0EA] px-1.5 py-0.5 font-body text-[9px] tracking-[0.04em] tabular-nums">
+                        PHOTO {idx + 2}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveGalleryImage(idx)}
+                        aria-label={`Remove photo ${idx + 2}`}
+                        className="absolute top-1 right-1 w-5 h-5 bg-[#101010] hover:bg-[#991b1b] text-[#C1FF00] flex items-center justify-center cursor-pointer transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => handleRemoveGalleryImage(idx)}
-                      aria-label={`Remove gallery angle ${idx + 1}`}
-                      className="absolute top-0.5 right-0.5 w-5 h-5 bg-[#101010] text-[#C1FF00] flex items-center justify-center cursor-pointer"
+                      onClick={() => handlePromoteGalleryImage(idx)}
+                      className="w-full py-1 px-1.5 border-t border-[#101010]/15 hover:bg-[#101010] hover:text-[#C1FF00] font-body text-[9.5px] font-semibold tracking-[0.04em] text-[#101010] transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <X className="w-3 h-3" />
+                      SET AS MAIN
                     </button>
                   </div>
                 ))}
@@ -1228,9 +1389,9 @@ export function AdminCatalogTab({
           </div>
 
           <div className="relative w-full aspect-[427/460] bg-[#D8D7D2] overflow-hidden">
-            {!previewImageError && form.image.trim() ? (
+            {!previewImageError && activePreviewPhoto ? (
               <img
-                src={form.image.trim()}
+                src={activePreviewPhoto}
                 alt={previewName}
                 referrerPolicy="no-referrer"
                 onError={() => setPreviewImageError(true)}
@@ -1251,7 +1412,48 @@ export function AdminCatalogTab({
                 VIP EXCLUSIVE
               </span>
             )}
+            {previewPhotos.length > 1 && (
+              <span className="pointer-events-none absolute bottom-2.5 right-2.5 bg-[#101010]/90 text-[#C1FF00] px-2 py-0.5 font-body text-[10px] tracking-[0.04em] tabular-nums">
+                PHOTO {safePreviewIndex + 1}/{previewPhotos.length}
+              </span>
+            )}
           </div>
+
+          {previewPhotos.length > 1 && (
+            <div
+              role="group"
+              aria-label="Preview garment photo angles"
+              className="grid grid-cols-4 gap-2"
+            >
+              {previewPhotos.map((src, idx) => {
+                const isSelected = idx === safePreviewIndex;
+                return (
+                  <button
+                    key={`${src}-${idx}`}
+                    type="button"
+                    aria-pressed={isSelected}
+                    aria-label={`Preview photo ${idx + 1} of ${previewPhotos.length}`}
+                    onClick={() => {
+                      setPreviewImageError(false);
+                      setPreviewPhotoIndex(idx);
+                    }}
+                    className={`aspect-square overflow-hidden border-2 bg-[#D8D7D2] cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[#101010] ring-2 ring-[#C1FF00]'
+                        : 'border-transparent hover:border-[#101010]/50 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={src}
+                      alt={`${previewName} angle ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-center"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div>
             <div className="flex items-baseline justify-between gap-3">
@@ -1327,6 +1529,9 @@ export function AdminCatalogTab({
                           usdToEtbRate
                         )}{' '}
                         · {statsMap[item.id]?.stockOverride ?? item.stock ?? 0} IN STOCK
+                        {getProductGalleryPhotos(item).length > 1
+                          ? ` · ${getProductGalleryPhotos(item).length} PHOTOS`
+                          : ''}
                       </p>
                     </div>
                   </div>
