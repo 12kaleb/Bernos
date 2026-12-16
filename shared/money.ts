@@ -1,8 +1,5 @@
-import type { DisplayCurrency } from './types.ts';
-
 export const DELIVERY_BASE_FEE_CENTS = 500;
 export const DELIVERY_PER_KM_RATE_CENTS = 50;
-export const DEFAULT_USD_TO_ETB_RATE = 130;
 
 export function dollarsToCents(dollars: number): number {
   if (!Number.isFinite(dollars)) return 0;
@@ -41,24 +38,7 @@ export function formatCentsUsd(cents: number): string {
   return `$${(safeCents / 100).toFixed(2)}`;
 }
 
-export function convertUsdCentsToEtbAmount(
-  usdCents: number,
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE
-): number {
-  const safeCents = Number.isFinite(usdCents) ? Math.max(0, Math.round(usdCents)) : 0;
-  const safeRate = Number.isFinite(usdToEtbRate) && usdToEtbRate > 0 ? usdToEtbRate : DEFAULT_USD_TO_ETB_RATE;
-  return Math.round((safeCents / 100) * safeRate);
-}
-
-export function formatMoneyFromCents(
-  usdCents: number,
-  currency: DisplayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE
-): string {
-  if (currency === 'ETB') {
-    const etb = convertUsdCentsToEtbAmount(usdCents, usdToEtbRate);
-    return `ETB ${etb.toLocaleString('en-US')}`;
-  }
+export function formatMoneyFromCents(usdCents: number): string {
   return formatCentsUsd(usdCents);
 }
 

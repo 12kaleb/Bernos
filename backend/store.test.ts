@@ -4,21 +4,27 @@ import http from 'node:http';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createBernosBackendApp } from './server.ts';
-import { resetServerEnvCacheForTests } from './config/env.ts';
+import { getServerEnv, resetServerEnvCacheForTests } from './config/env.ts';
 import {
+  classifyBraintreeTransactionStatus,
   computeAuthoritativeCartPricing,
   formatBraintreeDeclineMessage,
   getBraintreePaymentConfig,
 } from './payments.ts';
+import { runPaymentReconciliation, UNPAID_ORDER_EXPIRY_MS } from './services/reconciliation.ts';
+import { resetSupabaseAdminClientForTests } from './services/supabase.ts';
 import {
   resetExtraCatalogCacheForTests,
   resolveExtraCatalogProducts,
+  resolvePublicOrigin,
 } from './services/utils.ts';
 import {
   formatOrdersToCsv,
+  loadBackendState,
   resetBackendStateCacheForTests,
   resolveSafeUploadPath,
   sanitizeCsvCell,
+  saveBackendState,
   saveUploadedImageFromDataUrl,
   type ServerOrderRecord,
 } from './store.ts';
@@ -139,7 +145,6 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
       let cfg = getBraintreePaymentConfig(londonBranch);
       assert.equal(cfg.braintreeConfigured, false);
       assert.equal(cfg.gateway, 'PAYPAL_BRAINTREE');
-      assert.equal(cfg.activeBranchGateway, 'PAYPAL_BRAINTREE');
       assert.equal(cfg.mode, 'unconfigured');
       assert.deepEqual(cfg.methods, ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE']);
 
@@ -168,8 +173,8 @@ describe('PayPal Braintree server config & authoritative cart pricing', () => {
       assert.equal(getBraintreePaymentConfig(londonBranch).mode, 'live');
 
       const addisCfg = getBraintreePaymentConfig({ country: 'Ethiopia', branchId: 'addis-bole' });
-      assert.equal(addisCfg.activeBranchGateway, 'CHAPA');
-      assert.equal(addisCfg.currency, 'etb');
+      assert.equal(addisCfg.gateway, 'PAYPAL_BRAINTREE');
+      assert.equal(addisCfg.currency, 'usd');
     } finally {
       if (prevEnv === undefined) delete process.env.BRAINTREE_ENVIRONMENT;
       else process.env.BRAINTREE_ENVIRONMENT = prevEnv;
@@ -354,7 +359,10 @@ describe('Express custom backend routes', () => {
     // Reject DELIVERY orders missing pinned deliveryCoordinates
     const missingCoordsRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'test-idem-missing-coords-1',
+      },
       body: JSON.stringify({
         customerName: 'Alex Mercer',
         email: 'alex@domain.com',
@@ -372,7 +380,10 @@ describe('Express custom backend routes', () => {
     // Reject deliveries whose pinned coordinates are > 40 km from the studio even if client claims 5 km
     const farOrderRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'test-idem-far-coords-1',
+      },
       body: JSON.stringify({
         orderNumber: 'BRN-7777',
         verificationCode: 'BRN-FAR401',
@@ -405,7 +416,10 @@ describe('Express custom backend routes', () => {
     // Client claiming paymentStatus: PAID on plain COD /api/orders route is rejected with 400
     const paidSpoofRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'test-idem-paid-spoof-1',
+      },
       body: JSON.stringify({
         customerName: 'Maya Lin',
         email: 'maya@domain.com',
@@ -426,7 +440,10 @@ describe('Express custom backend routes', () => {
     const uniqueStreet = `${24 + (Date.now() % 700)} Bole Atlas St, Addis Ababa`;
     const createRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'test-idem-valid-guest-1',
+      },
       body: JSON.stringify({
         orderNumber: 'BRN-4455',
         verificationCode: tamperedCode,
@@ -491,7 +508,10 @@ describe('Express custom backend routes', () => {
     // Pay-at-the-shop PICKUP orders without Braintree are rejected by the server
     const pickupRejectRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'test-idem-pickup-reject-1',
+      },
       body: JSON.stringify({
         orderNumber: 'BRN-4499',
         verificationCode: 'BRN-PKP01',
@@ -548,7 +568,10 @@ describe('Express custom backend routes', () => {
         `${baseUrl}/api/payments/braintree/checkout`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': 'test-idem-bt-unconf-1',
+          },
           body: JSON.stringify({
             orderNumber: 'BRN-8801',
             verificationCode: 'BRN-BTR01',
@@ -610,32 +633,32 @@ describe('Express custom backend routes', () => {
         uid: string;
         email?: string;
         email_verified?: boolean;
-        firebase?: { sign_in_provider?: string };
+        provider?: string;
       }
     > = {
       'token-root-admin': {
         uid: 'uid-root',
         email: 'root@bernos.test',
         email_verified: true,
-        firebase: { sign_in_provider: 'google.com' },
+        provider: 'google',
       },
       'token-delegated-admin': {
         uid: 'uid-admin-2',
         email: 'manager@bernos.test',
         email_verified: true,
-        firebase: { sign_in_provider: 'google.com' },
+        provider: 'google',
       },
       'token-team-staff': {
         uid: 'uid-team-1',
         email: 'staff@bernos.test',
         email_verified: true,
-        firebase: { sign_in_provider: 'google.com' },
+        provider: 'google',
       },
       'token-customer': {
         uid: 'uid-cust-1',
         email: 'customer@bernos.test',
         email_verified: true,
-        firebase: { sign_in_provider: 'google.com' },
+        provider: 'google',
       },
     };
 
@@ -746,6 +769,7 @@ describe('Express custom backend routes', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': 'test-idem-cust-order-1',
           Authorization: 'Bearer token-customer',
         },
         body: JSON.stringify({
@@ -942,7 +966,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-root',
             email: 'root@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'google.com' },
+            provider: 'google',
           };
         }
         if (token === 'token-team') {
@@ -950,7 +974,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-team',
             email: 'staff@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         if (token === 'token-invitee-unverified') {
@@ -958,7 +982,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-maya-1',
             email: 'maya.invite@bernos.test',
             email_verified: false,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         if (token === 'token-invitee-verified') {
@@ -966,7 +990,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-maya-1',
             email: 'maya.invite@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         if (token === 'token-wrong-email') {
@@ -974,7 +998,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-stranger',
             email: 'stranger@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         throw new Error('INVALID_TOKEN');
@@ -1224,7 +1248,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-root',
             email: 'root@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'google.com' },
+            provider: 'google',
           };
         }
         if (token === 'token-london-admin') {
@@ -1232,7 +1256,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-london-admin',
             email: 'london.admin@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         if (token === 'token-addis-admin') {
@@ -1240,7 +1264,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-addis-admin',
             email: 'addis.admin@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         if (token === 'token-london-team') {
@@ -1248,7 +1272,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-london-team',
             email: 'london.staff@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         throw new Error('INVALID_TOKEN');
@@ -1568,7 +1592,10 @@ describe('Express custom backend routes', () => {
       // 4. Orders & Dispatch are isolated by branchId while Root Admin sees all
       const ldnOrderRes = await fetch(`${hBaseUrl}/api/orders`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'test-idem-ldn-order-1',
+        },
         body: JSON.stringify({
           customerName: 'Aria Kensington',
           email: 'aria@example.com',
@@ -1598,7 +1625,10 @@ describe('Express custom backend routes', () => {
 
       const addOrderRes = await fetch(`${hBaseUrl}/api/orders`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'test-idem-add-order-1',
+        },
         body: JSON.stringify({
           customerName: 'Dawit Bole',
           email: 'dawit@example.com',
@@ -1736,7 +1766,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-root',
             email: 'root@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'google.com' },
+            provider: 'google',
           };
         }
         if (token === 'token-buyer') {
@@ -1744,7 +1774,7 @@ describe('Express custom backend routes', () => {
             uid: 'uid-buyer',
             email: 'buyer@bernos.test',
             email_verified: true,
-            firebase: { sign_in_provider: 'password' },
+            provider: 'email',
           };
         }
         throw new Error('INVALID_TOKEN');
@@ -1764,6 +1794,8 @@ describe('Express custom backend routes', () => {
     });
 
     const originalFetch = globalThis.fetch;
+    const origSupabaseUrl = process.env.SUPABASE_URL;
+    const origSupabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     try {
       // 1. Set explicit stock of 2 units for signature-hoodie via PATCH /api/catalog/stock/:id
@@ -1782,6 +1814,7 @@ describe('Express custom backend routes', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': 'test-idem-overstock-1',
           Authorization: 'Bearer token-buyer',
         },
         body: JSON.stringify({
@@ -1803,6 +1836,7 @@ describe('Express custom backend routes', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': 'test-idem-valid-stock-1',
           Authorization: 'Bearer token-buyer',
         },
         body: JSON.stringify({
@@ -1846,42 +1880,46 @@ describe('Express custom backend routes', () => {
       assert.equal(snapAfterCancel.stock['signature-hoodie']?.stock, 2);
 
       // 2. resolveExtraCatalogProducts caches responses for 60s, parses full fields, and surfaces CATALOG_UNAVAILABLE on 5xx/network failure
+      process.env.SUPABASE_URL = 'https://mock-supabase.bernos.test';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+
       let remoteCalls = 0;
       let forceError = false;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const urlStr = typeof input === 'string' ? input : input.toString();
-        if (urlStr.includes('firestore.googleapis.com')) {
-          remoteCalls += 1;
-          if (forceError) {
-            return new Response('Upstream unavailable', { status: 503 });
+        if (urlStr.includes('mock-supabase.bernos.test')) {
+          if (urlStr.includes('/rest/v1/clothes')) {
+            remoteCalls += 1;
+            if (forceError) {
+              return new Response(JSON.stringify({ message: 'Upstream unavailable' }), {
+                status: 503,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            return new Response(
+              JSON.stringify([
+                {
+                  id: 'custom-archive-parka',
+                  status: 'PUBLISHED',
+                  price: '$180',
+                  name: 'CUSTOM ARCHIVE PARKA',
+                  sku: '099',
+                  category: 'OUTERWEAR',
+                  is_exclusive: true,
+                  sizes: ['M', 'L'],
+                  stock: 7,
+                  size_stock: { M: 3, L: 4 },
+                },
+              ]),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
           }
-          return new Response(
-            JSON.stringify({
-              fields: {
-                status: { stringValue: 'PUBLISHED' },
-                price: { stringValue: '$180' },
-                name: { stringValue: 'CUSTOM ARCHIVE PARKA' },
-                sku: { stringValue: '099' },
-                category: { stringValue: 'OUTERWEAR' },
-                isExclusive: { booleanValue: true },
-                sizes: {
-                  arrayValue: {
-                    values: [{ stringValue: 'M' }, { stringValue: 'L' }],
-                  },
-                },
-                stock: { integerValue: '7' },
-                sizeStock: {
-                  mapValue: {
-                    fields: {
-                      M: { integerValue: '3' },
-                      L: { integerValue: '4' },
-                    },
-                  },
-                },
-              },
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         return originalFetch(input, init);
       }) as typeof fetch;
@@ -1904,7 +1942,7 @@ describe('Express custom backend routes', () => {
       assert.equal(secondExtra.length, 1);
       assert.equal(remoteCalls, 1);
 
-      // Transient Firestore 503 for uncached product propagates CATALOG_UNAVAILABLE -> HTTP 503 on POST /api/orders
+      // Transient Supabase 503 for uncached product propagates CATALOG_UNAVAILABLE -> HTTP 503 on POST /api/orders
       forceError = true;
       await assert.rejects(
         () =>
@@ -1918,6 +1956,7 @@ describe('Express custom backend routes', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': 'test-idem-unavail-1',
           Authorization: 'Bearer token-buyer',
         },
         body: JSON.stringify({
@@ -1935,6 +1974,12 @@ describe('Express custom backend routes', () => {
       assert.equal(unavailJson.code, 'CATALOG_UNAVAILABLE');
     } finally {
       globalThis.fetch = originalFetch;
+      if (origSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = origSupabaseUrl;
+      if (origSupabaseServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = origSupabaseServiceKey;
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
       resetExtraCatalogCacheForTests();
       if (prevDbBackup !== null) {
         fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
@@ -1944,6 +1989,455 @@ describe('Express custom backend routes', () => {
       resetBackendStateCacheForTests();
       stockServer.closeAllConnections?.();
       await new Promise<void>((resolve) => stockServer.close(() => resolve()));
+    }
+  });
+
+  it('enforces handoff state machine (#1), required/redacted idempotency (#3/#11), cancel window (#5), 401 on expired token (#6), VIP waitlist paid+completed (#9), CSP & origin hardening (#11), account erasure guard (#12), and unpaid reconciliation expiry (#4)', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+
+    const secApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      disableRateLimits: true,
+      verifyToken: async (token: string) => {
+        if (token === 'token-root') {
+          return {
+            uid: 'uid-root',
+            email: 'root@bernos.test',
+            email_verified: true,
+            provider: 'google',
+          };
+        }
+        if (token === 'token-buyer') {
+          return {
+            uid: 'uid-buyer-sec',
+            email: 'buyer.sec@bernos.test',
+            email_verified: true,
+            provider: 'email',
+          };
+        }
+        throw new Error('Auth token has expired');
+      },
+    });
+
+    const secServer = secApp.listen(0, '127.0.0.1');
+    let secUrl = '';
+    await new Promise<void>((resolve) => {
+      secServer.once('listening', () => {
+        const addr = secServer.address();
+        if (addr && typeof addr === 'object') {
+          secUrl = `http://127.0.0.1:${addr.port}`;
+        }
+        resolve();
+      });
+    });
+
+    try {
+      // #11: Helmet CSP header is present and blocks objects
+      const cspRes = await fetch(`${secUrl}/api/health`);
+      assert.equal(cspRes.status, 200);
+      const cspHeader = cspRes.headers.get('content-security-policy') || '';
+      assert.ok(cspHeader.includes("default-src 'self'"));
+      assert.ok(cspHeader.includes("object-src 'none'"));
+
+      // #11: resolvePublicOrigin rejects spoofed X-Forwarded-Host / Host
+      const origAppUrl = process.env.APP_URL;
+      const origCors = process.env.ALLOWED_CORS_ORIGINS;
+      try {
+        delete process.env.APP_URL;
+        delete process.env.ALLOWED_CORS_ORIGINS;
+        resetServerEnvCacheForTests();
+        const spoofedReq = {
+          headers: { 'x-forwarded-host': 'evil.attacker.com', host: 'evil.attacker.com' },
+          get(name: string) {
+            return name.toLowerCase() === 'host' ? 'evil.attacker.com' : undefined;
+          },
+        } as unknown as import('express').Request;
+        assert.equal(resolvePublicOrigin(spoofedReq), `http://localhost:${getServerEnv().PORT}`);
+
+        process.env.APP_URL = 'https://bernos.shop';
+        resetServerEnvCacheForTests();
+        assert.equal(resolvePublicOrigin(spoofedReq), 'https://bernos.shop');
+      } finally {
+        if (origAppUrl === undefined) delete process.env.APP_URL;
+        else process.env.APP_URL = origAppUrl;
+        if (origCors === undefined) delete process.env.ALLOWED_CORS_ORIGINS;
+        else process.env.ALLOWED_CORS_ORIGINS = origCors;
+        resetServerEnvCacheForTests();
+      }
+
+      // #6: Expired or invalid Bearer token on optional-auth routes returns 401 (never guest fallback)
+      const expiredSession = await fetch(`${secUrl}/api/auth/session`, {
+        headers: { Authorization: 'Bearer expired-token' },
+      });
+      assert.equal(expiredSession.status, 401);
+
+      const expiredOrder = await fetch(`${secUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'sec-expired-auth-1',
+          Authorization: 'Bearer expired-token',
+        },
+        body: JSON.stringify({
+          customerName: 'Signed In User',
+          email: 'buyer.sec@bernos.test',
+          customerPhone: '+251 911 445566',
+          shippingAddress: 'Bole Road, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.79, lat: 9.01 },
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(expiredOrder.status, 401);
+      const expErr = (await expiredOrder.json()) as { code?: string };
+      assert.equal(expErr.code, 'INVALID_AUTH_TOKEN');
+
+      // #3: Missing Idempotency-Key is rejected with 400 on /api/orders
+      const missingKeyRes = await fetch(`${secUrl}/api/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Guest Buyer',
+          email: 'guest@example.com',
+          customerPhone: '+251 911 112233',
+          shippingAddress: 'Bole Road, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.79, lat: 9.01 },
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(missingKeyRes.status, 400);
+      assert.equal(((await missingKeyRes.json()) as { code?: string }).code, 'IDEMPOTENCY_KEY_REQUIRED');
+
+      // Verified buyer creates high-spend ($300+) unpaid COD order
+      const highSpendCodRes = await fetch(`${secUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'sec-buyer-cod-1',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({
+          customerName: 'VIP Wannabe',
+          email: 'buyer.sec@bernos.test',
+          customerPhone: '+251 911 778899',
+          shippingAddress: 'Bole Medhanialem, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.795, lat: 9.005 },
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 4 }],
+        }),
+      });
+      assert.equal(highSpendCodRes.status, 201);
+      const codOrder = (
+        (await highSpendCodRes.json()) as {
+          order: { id: string; orderNumber: string; verificationCode: string; status: string };
+        }
+      ).order;
+
+      // #11: Duplicate idempotency replay never exposes order to unauthorized callers, and redacts verificationCode & PII to owning caller
+      const anonReplayRes = await fetch(`${secUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'sec-buyer-cod-1',
+        },
+        body: JSON.stringify({
+          customerName: 'VIP Wannabe',
+          email: 'buyer.sec@bernos.test',
+          customerPhone: '+251 911 778899',
+          shippingAddress: 'Bole Medhanialem, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.795, lat: 9.005 },
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 4 }],
+        }),
+      });
+      assert.equal(anonReplayRes.status, 409);
+      const anonReplayJson = (await anonReplayRes.json()) as {
+        code?: string;
+        order?: unknown;
+      };
+      assert.equal(anonReplayJson.code, 'DUPLICATE_ORDER_SUBMISSION');
+      assert.equal(anonReplayJson.order, undefined);
+
+      const ownerReplayRes = await fetch(`${secUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'sec-buyer-cod-1',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({
+          customerName: 'VIP Wannabe',
+          email: 'buyer.sec@bernos.test',
+          customerPhone: '+251 911 778899',
+          shippingAddress: 'Bole Medhanialem, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.795, lat: 9.005 },
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 4 }],
+        }),
+      });
+      assert.equal(ownerReplayRes.status, 409);
+      const ownerReplayJson = (await ownerReplayRes.json()) as {
+        code?: string;
+        order: { verificationCode: string; email: string; shippingAddress: string };
+      };
+      assert.equal(ownerReplayJson.code, 'DUPLICATE_ORDER_SUBMISSION');
+      assert.equal(ownerReplayJson.order.verificationCode, '');
+      assert.equal(ownerReplayJson.order.email, '');
+      assert.equal(ownerReplayJson.order.shippingAddress, '');
+
+      // #9: Unpaid/incomplete $380 order does NOT qualify buyer for VIP waitlist
+      const waitlistMeBefore = (await (
+        await fetch(`${secUrl}/api/waitlist/me`, {
+          headers: { Authorization: 'Bearer token-buyer' },
+        })
+      ).json()) as { eligibility: { isEligible: boolean; ordersCount: number } };
+      assert.equal(waitlistMeBefore.eligibility.isEligible, false);
+      assert.equal(waitlistMeBefore.eligibility.ordersCount, 0);
+
+      const joinDenied = await fetch(`${secUrl}/api/waitlist/join`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({ preferredCategory: 'OUTERWEAR', preferredSize: 'L' }),
+      });
+      assert.equal(joinDenied.status, 403);
+
+      // #1: Handoff rejects wrong/missing code, rejects non-OUT_FOR_DELIVERY status
+      const handoffNoCode = await fetch(
+        `${secUrl}/api/admin/driver-dispatch/${encodeURIComponent(codOrder.orderNumber)}/handoff`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify({}),
+        }
+      );
+      assert.equal(handoffNoCode.status, 400);
+
+      const handoffWrongStage = await fetch(
+        `${secUrl}/api/admin/driver-dispatch/${encodeURIComponent(codOrder.orderNumber)}/handoff`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify({ verificationCode: codOrder.verificationCode }),
+        }
+      );
+      assert.equal(handoffWrongStage.status, 400);
+      assert.equal(
+        ((await handoffWrongStage.json()) as { code?: string }).code,
+        'INVALID_HANDOFF_STAGE'
+      );
+
+      // #12: Self-service account deletion is blocked (409) while an order is active in flight
+      const deleteWhileActive = await fetch(`${secUrl}/api/account/me`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer token-buyer' },
+      });
+      assert.equal(deleteWhileActive.status, 409);
+      assert.equal(
+        ((await deleteWhileActive.json()) as { code?: string }).code,
+        'ACTIVE_ORDERS_PRESENT'
+      );
+
+      // Move order to OUT_FOR_DELIVERY -> customer can no longer self-cancel (#5)
+      const advanceRes = await fetch(
+        `${secUrl}/api/admin/orders/${encodeURIComponent(codOrder.orderNumber)}/status`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify({ status: 'OUT_FOR_DELIVERY' }),
+        }
+      );
+      assert.equal(advanceRes.status, 200);
+
+      const customerCancelTooLate = await fetch(
+        `${secUrl}/api/orders/${encodeURIComponent(codOrder.id)}/cancel`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-buyer',
+          },
+          body: JSON.stringify({ reason: 'Changed mind mid-delivery' }),
+        }
+      );
+      assert.equal(customerCancelTooLate.status, 409);
+
+      // #1: Now handoff succeeds with exact verificationCode -> COMPLETED & PAID
+      const handoffGood = await fetch(
+        `${secUrl}/api/admin/driver-dispatch/${encodeURIComponent(codOrder.orderNumber)}/handoff`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify({ verificationCode: codOrder.verificationCode }),
+        }
+      );
+      assert.equal(handoffGood.status, 200);
+      const handoffJson = (await handoffGood.json()) as {
+        order: { status: string; paymentStatus: string };
+      };
+      assert.equal(handoffJson.order.status, 'COMPLETED');
+      assert.equal(handoffJson.order.paymentStatus, 'PAID');
+
+      // Re-handoff of already COMPLETED order is rejected (409)
+      const handoffReplay = await fetch(
+        `${secUrl}/api/admin/driver-dispatch/${encodeURIComponent(codOrder.orderNumber)}/handoff`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify({ verificationCode: codOrder.verificationCode }),
+        }
+      );
+      assert.equal(handoffReplay.status, 409);
+
+      // #9: Now that the 4-piece order is COMPLETED + PAID, buyer qualifies & joins waitlist
+      const joinAllowed = await fetch(`${secUrl}/api/waitlist/join`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+        },
+        body: JSON.stringify({ preferredCategory: 'OUTERWEAR', preferredSize: 'L' }),
+      });
+      assert.equal(joinAllowed.status, 201);
+
+      // #12: Now all orders are finalized -> DELETE /api/account/me succeeds, scrubs order PII, and removes waitlist entry
+      const deleteNowOk = await fetch(`${secUrl}/api/account/me`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer token-buyer' },
+      });
+      assert.equal(deleteNowOk.status, 200);
+      const delJson = (await deleteNowOk.json()) as {
+        ok: boolean;
+        scrubbedOrders: number;
+        anonymizedOrders: number;
+      };
+      assert.equal(delJson.ok, true);
+      assert.equal(delJson.scrubbedOrders, 1);
+      assert.equal(delJson.anonymizedOrders, 1);
+
+      const postDeleteState = loadBackendState();
+      assert.equal(
+        postDeleteState.waitlist.some((w) => w.userId === 'uid-buyer-sec'),
+        false
+      );
+      const scrubbedOrder = postDeleteState.orders.find((o) => o.id === codOrder.id);
+      assert.equal(scrubbedOrder?.buyerUid, 'deleted-user');
+      assert.equal(scrubbedOrder?.email, 'deleted@redacted.local');
+
+      // #2 & #4: Braintree status classification & 45-minute unpaid order expiry reconciliation
+      assert.equal(classifyBraintreeTransactionStatus('settled'), 'PAID');
+      assert.equal(classifyBraintreeTransactionStatus('processor_declined'), 'CANCELLED');
+      assert.equal(classifyBraintreeTransactionStatus('authorized'), 'PENDING');
+
+      const recState = loadBackendState();
+      const stockBeforeExpiry = recState.productStock['signature-hoodie']?.stock ?? 20;
+      recState.productStock['signature-hoodie'] = {
+        productId: 'signature-hoodie',
+        stock: Math.max(0, stockBeforeExpiry - 2),
+        updatedAtMs: Date.now(),
+      };
+      const staleCreatedAt = Date.now() - (UNPAID_ORDER_EXPIRY_MS + 60_000);
+      recState.orders.unshift({
+        id: 'ord_stale_bt_1',
+        orderNumber: 'BRN-STALE1',
+        buyerUid: 'guest-web',
+        buyerAuthProvider: 'guest',
+        customerName: 'Stale Checkout',
+        email: 'stale@example.com',
+        shippingAddress: 'Bole Atlas, Addis Ababa',
+        fulfillmentType: 'DELIVERY',
+        paymentMethod: 'PAYPAL_BRAINTREE',
+        paymentStatus: 'PENDING_BRAINTREE',
+        paymentGateway: 'PAYPAL_BRAINTREE',
+        branchId: 'addis-bole',
+        verificationCode: 'BRN-STALE99',
+        itemCount: 2,
+        subtotalCents: 19000,
+        bundleDiscountCents: 0,
+        shippingCents: 0,
+        driverDeliveryFeeCents: 500,
+        totalCents: 19000,
+        subtotal: 190,
+        bundleDiscount: 0,
+        shipping: 0,
+        deliveryDistanceKm: 2,
+        driverDeliveryFee: 5,
+        total: 190,
+        currency: 'USD',
+        items: [
+          {
+            productId: 'signature-hoodie',
+            name: 'SIGNATURE HOODIE',
+            sku: '001',
+            size: 'L',
+            quantity: 2,
+            unitPriceCents: 9500,
+            lineTotalCents: 19000,
+            lineTotal: 190,
+          },
+        ],
+        status: 'CONFIRMED',
+        createdAtMs: staleCreatedAt,
+        updatedAtMs: staleCreatedAt,
+        isGuestOrder: true,
+        idempotencyKey: 'idem-stale-bt-1',
+      });
+      recState.idempotencyRecords.unshift({
+        key: 'idem-stale-bt-1',
+        route: 'braintree',
+        orderId: 'ord_stale_bt_1',
+        buyerUid: 'guest-web',
+        email: 'stale@example.com',
+        createdAtMs: staleCreatedAt,
+        updatedAtMs: staleCreatedAt,
+        status: 'PENDING_GATEWAY',
+      });
+      saveBackendState(recState);
+
+      const recSummary = await runPaymentReconciliation('test-reconciler', Date.now());
+      assert.equal(recSummary.expiredCancelledCount, 1);
+      const afterRec = loadBackendState();
+      const expiredBtOrder = afterRec.orders.find((o) => o.id === 'ord_stale_bt_1');
+      assert.equal(expiredBtOrder?.status, 'CANCELLED');
+      assert.equal(expiredBtOrder?.paymentStatus, 'CANCELLED');
+      assert.equal(afterRec.productStock['signature-hoodie']?.stock, stockBeforeExpiry);
+      const expiredIdemp = afterRec.idempotencyRecords.find((r) => r.key === 'idem-stale-bt-1');
+      assert.equal(expiredIdemp?.status, 'FAILED');
+    } finally {
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      secServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => secServer.close(() => resolve()));
     }
   });
 });

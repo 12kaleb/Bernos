@@ -94,6 +94,45 @@ test('resolveStudioModelPhoto matches all 3 preset looks for both Men and Women 
   assert.match(duoMen.photoSrc, /model_men_studio_duo/);
 });
 
+test('resolveStudioModelPhoto resolves real photography for PHOTO, SIDE, and LAYERS views on Men and Women models', () => {
+  const selection = {
+    OUTERWEAR: { productId: 'signature-hoodie', size: 'L' },
+    TOPS: { productId: 'everyday-tee', size: 'L' },
+    BOTTOMS: { productId: 'utility-cargo', size: '32' },
+  };
+
+  const menFront = resolveStudioModelPhoto(selection, 'MEN', 'PHOTO');
+  const menSide = resolveStudioModelPhoto(selection, 'MEN', 'SIDE');
+  const menLayers = resolveStudioModelPhoto(selection, 'MEN', 'LAYERS');
+
+  assert.match(menFront.photoSrc, /model_men_concrete/);
+  assert.match(menSide.photoSrc, /model_men_side_concrete/);
+  assert.match(menLayers.photoSrc, /model_men_layers_studio/);
+  assert.notEqual(menFront.photoSrc, menSide.photoSrc);
+  assert.notEqual(menSide.photoSrc, menLayers.photoSrc);
+
+  const womenSide = resolveStudioModelPhoto(
+    {
+      OUTERWEAR: { productId: 'field-overshirt', size: 'M' },
+      TOPS: { productId: 'everyday-tee', size: 'M' },
+      BOTTOMS: { productId: 'wide-sweatpant', size: 'M' },
+    },
+    'WOMEN',
+    'SIDE'
+  );
+  const womenLayers = resolveStudioModelPhoto(
+    {
+      OUTERWEAR: { productId: 'heavyweight-zip-hoodie', size: 'M' },
+      BOTTOMS: { productId: 'wide-sweatpant', size: 'M' },
+    },
+    'WOMEN',
+    'LAYERS'
+  );
+
+  assert.match(womenSide.photoSrc, /model_women_side_transit/);
+  assert.match(womenLayers.photoSrc, /model_women_layers_studio/);
+});
+
 test('resolveStudioModelPhoto flags swapped slots on custom mixes', () => {
   const customMix = resolveStudioModelPhoto(
     {

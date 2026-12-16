@@ -1,7 +1,6 @@
-import { auth } from '../firebase';
+import { getBernosAccessToken } from '../supabase';
 import type { ShopLocation } from '../data/shops';
 import type {
-  DisplayCurrency,
   OrderStatus,
   PaymentMethod,
   ProductStockEntry,
@@ -26,16 +25,12 @@ export type BackendPublicOrderTrackResult = PublicOrderTrackView;
 
 export interface BackendPaymentConfig {
   braintreeConfigured: boolean;
-  chapaConfigured: boolean;
-  activeBranchGateway: 'PAYPAL_BRAINTREE' | 'CHAPA';
-  gateway: 'PAYPAL_BRAINTREE' | 'CHAPA';
-  currency: 'usd' | 'etb';
-  usdToEtbRate: number;
+  gateway: 'PAYPAL_BRAINTREE';
+  currency: 'usd';
   mode: 'live' | 'sandbox' | 'unconfigured';
-  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE' | 'CHAPA_TELEBIRR'>;
+  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE'>;
   supportsPayPal: boolean;
   supportsCard: boolean;
-  supportsChapaTelebirr: boolean;
 }
 
 export interface BackendLookbookFrame {
@@ -65,9 +60,6 @@ export interface BackendAuditEntry {
     | 'BRAINTREE_WEBHOOK_DISPUTED'
     | 'BRAINTREE_TRANSACTION_VOIDED'
     | 'BRAINTREE_TRANSACTION_REFUNDED'
-    | 'CHAPA_PAYMENT_INITIALIZED'
-    | 'CHAPA_PAYMENT_SUCCEEDED'
-    | 'CHAPA_WEBHOOK_VERIFIED'
     | 'LOOKBOOK_SAVED'
     | 'LOOKBOOK_DELETED'
     | 'MEDIA_UPLOADED'
@@ -83,7 +75,7 @@ export interface BackendAuditEntry {
     | 'TEAM_INVITE_REVOKED'
     | 'STOCK_UPDATED'
     | 'ORDERS_CSV_EXPORTED'
-    | 'ACCOUNT_DELETED_ERASED'
+    | 'ACCOUNT_DELETED'
     | 'PAYMENT_RECONCILIATION_RAN';
   actorUid: string;
   actorLabel: string;
@@ -181,7 +173,6 @@ export interface CheckoutOrderPayload {
   branchName?: string;
   deliveryDistanceKm: number;
   deliveryCoordinates?: LngLatPoint;
-  currency?: DisplayCurrency;
   idempotencyKey?: string;
   items: Array<{
     productId: string;
@@ -282,31 +273,23 @@ async function getBearerHeaders(
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
   }
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
-    if (requireAuthToken) {
-      throw new ApiRequestError(
-        'Sign in with a verified Bernos member account to complete this action.',
-        { status: 401, code: 'AUTH_REQUIRED' }
-      );
-    }
-    return headers;
-  }
-
   try {
-    const token = await currentUser.getIdToken();
+    const token = await getBernosAccessToken();
     if (!token) {
-      throw new ApiRequestError(
-        'Your authentication session token was empty. Please sign in again.',
-        { status: 401, code: 'AUTH_TOKEN_UNAVAILABLE' }
-      );
+      if (requireAuthToken) {
+        throw new ApiRequestError(
+          'Sign in with a verified Bernos member account to complete this action.',
+          { status: 401, code: 'AUTH_REQUIRED' }
+        );
+      }
+      return headers;
     }
     headers.Authorization = `Bearer ${token}`;
     return headers;
   } catch (err) {
     if (err instanceof ApiRequestError) throw err;
     throw new ApiRequestError(
-      'Could not refresh your Firebase session token. Please sign in again.',
+      'Could not refresh your session token. Please sign in again.',
       { status: 401, code: 'AUTH_TOKEN_FAILED' }
     );
   }
@@ -336,14 +319,21 @@ export async function fetchBackendSession(): Promise<BackendSessionInfo> {
 
 export async function deleteAccountOnBackend(): Promise<{
   ok: boolean;
+  scrubbedOrders?: number;
   anonymizedOrders: number;
+  deletedAtMs?: number;
 }> {
   const headers = await getBearerHeaders(false, undefined, true);
   const res = await fetchWithTimeout('/api/account/me', {
     method: 'DELETE',
     headers,
   });
-  return parseJsonOrThrow<{ ok: boolean; anonymizedOrders: number }>(res);
+  return parseJsonOrThrow<{
+    ok: boolean;
+    scrubbedOrders?: number;
+    anonymizedOrders: number;
+    deletedAtMs?: number;
+  }>(res);
 }
 
 export async function fetchTeamMembersFromBackend(
@@ -716,45 +706,6 @@ export async function checkoutWithBraintreeOnBackend(
       paymentInstrumentType: string;
     };
   }>(res);
-}
-
-export async function initializeChapaCheckoutOnBackend(
-  payload: CheckoutOrderPayload
-): Promise<{
-  order: BackendOrderRecord;
-  checkoutUrl: string;
-  txRef: string;
-}> {
-  const idempotencyKey = payload.idempotencyKey || createIdempotencyKey();
-  const headers = await getBearerHeaders(true, {
-    'Idempotency-Key': idempotencyKey,
-  });
-  const res = await fetchWithTimeout('/api/payments/chapa/initialize', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ ...payload, idempotencyKey }),
-    timeoutMs: 25_000,
-  });
-  return parseJsonOrThrow<{
-    order: BackendOrderRecord;
-    checkoutUrl: string;
-    txRef: string;
-  }>(res);
-}
-
-export async function verifyChapaPaymentOnBackend(txRef: string): Promise<{
-  verified: boolean;
-  order: BackendOrderRecord;
-}> {
-  const res = await fetchWithTimeout('/api/payments/chapa/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ txRef }),
-    timeoutMs: 20_000,
-  });
-  return parseJsonOrThrow<{ verified: boolean; order: BackendOrderRecord }>(
-    res
-  );
 }
 
 export async function recordOrderToBackend(

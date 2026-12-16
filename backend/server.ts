@@ -19,6 +19,11 @@ import { createTeamRouter } from './routes/team.ts';
 import { createUploadsRouter } from './routes/uploads.ts';
 import { createWaitlistRouter } from './routes/waitlist.ts';
 import { runPaymentReconciliation } from './services/reconciliation.ts';
+import {
+  initBackendSentry,
+  setupBackendSentryExpressErrorHandler,
+} from './services/sentry.ts';
+import { hydrateBackendStateFromSupabase } from './store.ts';
 
 export interface BackendAppOptions {
   verifyToken?: TokenVerifierFn;
@@ -30,6 +35,7 @@ export interface BackendAppOptions {
 export function createBernosBackendApp(options?: BackendAppOptions) {
   // Validate env at app startup (throws immediately on malformed critical config)
   getServerEnv();
+  initBackendSentry();
 
   const app = express();
   app.disable('x-powered-by');
@@ -91,6 +97,8 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
+  setupBackendSentryExpressErrorHandler(app);
+
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const message = err instanceof Error ? err.message : 'Unexpected server error.';
     if (message === 'CORS_ORIGIN_NOT_ALLOWED') {
@@ -113,9 +121,11 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
 
 export async function startServer(): Promise<void> {
   const env = getServerEnv();
+  initBackendSentry();
+  await hydrateBackendStateFromSupabase();
   const app = createBernosBackendApp();
-  const port = env.PORT;
   const isProduction = env.NODE_ENV === 'production';
+  const port = isProduction ? env.PORT : 3000;
 
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -132,10 +142,11 @@ export async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   }
 
-  // Daily payment reconciliation timer (unref so process exits cleanly)
+  // Run payment & expiry reconciliation on startup and every 5 minutes (unref so process exits cleanly)
+  void runPaymentReconciliation('startup-reconciler').catch(() => {});
   const reconcileInterval = setInterval(() => {
     void runPaymentReconciliation().catch(() => {});
-  }, 24 * 60 * 60 * 1000);
+  }, 5 * 60 * 1000);
   reconcileInterval.unref();
 
   app.listen(port, '0.0.0.0', () => {

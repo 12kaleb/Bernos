@@ -97,13 +97,6 @@ async function run() {
     assert.equal(imageAudit.hasWebpVariant, true, 'At least one responsive /images/opt/ WebP asset should load');
     assert.deepEqual(failedAssetRequests, [], `Failed /images/opt/ requests: ${failedAssetRequests.join(', ')}`);
 
-    // Verify currency toggle USD <-> ETB works in Navbar
-    const currencyToggle = page.locator('button[aria-label*="Switch display currency"]').first();
-    await currencyToggle.waitFor({ state: 'visible', timeout: 10000 });
-    await currencyToggle.click();
-    await page.waitForTimeout(250);
-    await currencyToggle.click();
-
     // Verify product route modal opens via URL (/product/signature-hoodie) and adds to bag
     await page.goto(`${BASE_URL}/product/signature-hoodie`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForSelector('button[aria-label="Close garment details"]', {

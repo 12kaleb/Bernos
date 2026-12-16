@@ -1,5 +1,4 @@
 import js from '@eslint/js';
-import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
@@ -16,7 +15,6 @@ export default [
       'test-results/**/*',
     ],
   },
-  firebaseRulesPlugin.configs['flat/recommended'],
   {
     files: ['**/*.{js,mjs,cjs}'],
     ...js.configs.recommended,

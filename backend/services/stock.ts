@@ -1,4 +1,4 @@
-import { ALL_CLOTHES, type ProductItem } from '../../frontend/src/data/collection.ts';
+import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
 import type { ProductStockEntry, StockReservationLine } from '../../shared/types.ts';
 import type { BackendDatabaseState } from '../store.ts';
 

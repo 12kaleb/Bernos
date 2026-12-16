@@ -22,8 +22,6 @@ import {
   type GarmentSilhouette,
   type ProductItem,
 } from '../data/collection';
-import type { DisplayCurrency } from '../../../shared/types';
-import { DEFAULT_USD_TO_ETB_RATE } from '../../../shared/money';
 import {
   ALLOWED_CLOTH_SIZES,
   buildClothDocumentPayload,
@@ -95,8 +93,6 @@ interface AdminCatalogTabProps {
   allProducts: ProductItem[];
   remoteProducts: RemoteProductItem[];
   statsMap: Record<string, ProductStatsRecord>;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
   onCreateCloth: (payload: ClothDocumentWritePayload) => Promise<void>;
   onUpdateCloth?: (
     clothId: string,
@@ -115,8 +111,6 @@ export function AdminCatalogTab({
   allProducts,
   remoteProducts,
   statsMap,
-  displayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onCreateCloth,
   onUpdateCloth,
   onDeleteCloth,
@@ -592,11 +586,7 @@ export function AdminCatalogTab({
   const numericPreviewAmount = form.priceAmount.trim()
     ? Math.max(1, Math.round(Number(form.priceAmount.trim()) || 0))
     : 0;
-  const previewPrice = formatCurrency(
-    numericPreviewAmount,
-    displayCurrency,
-    usdToEtbRate
-  );
+  const previewPrice = formatCurrency(numericPreviewAmount);
   const previewStock = form.stockAmount?.trim()
     ? Math.max(0, Math.round(Number(form.stockAmount.trim()) || 0))
     : 0;
@@ -1523,11 +1513,7 @@ export function AdminCatalogTab({
                       </div>
                       <p className="font-body text-[11px] text-[#101010]/65 tabular-nums">
                         SKU {item.sku} ·{' '}
-                        {formatUsdPriceString(
-                          item.price,
-                          displayCurrency,
-                          usdToEtbRate
-                        )}{' '}
+                        {formatUsdPriceString(item.price)}{' '}
                         · {statsMap[item.id]?.stockOverride ?? item.stock ?? 0} IN STOCK
                         {getProductGalleryPhotos(item).length > 1
                           ? ` · ${getProductGalleryPhotos(item).length} PHOTOS`

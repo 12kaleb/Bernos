@@ -12,8 +12,6 @@ import {
 import { BarChart3 } from 'lucide-react';
 import type { OrderRecordSummary } from '../utils/adminOperations';
 import { formatCurrency } from '../utils/catalog';
-import type { DisplayCurrency } from '../../../shared/types';
-import { DEFAULT_USD_TO_ETB_RATE } from '../../../shared/money';
 import {
   buildOrderTrendsData,
   type OrderTrendGranularity,
@@ -22,8 +20,6 @@ import {
 
 interface PurchaseTrendsSectionProps {
   orders: OrderRecordSummary[];
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
   onExploreClothes?: () => void;
 }
 
@@ -33,15 +29,11 @@ interface CustomTooltipProps {
     payload?: OrderTrendPoint;
   }>;
   label?: string;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }
 
 function TrendsChartTooltip({
   active,
   payload,
-  displayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
 }: CustomTooltipProps) {
   const point = payload?.[0]?.payload;
   if (!active || !point) return null;
@@ -55,7 +47,7 @@ function TrendsChartTooltip({
         <p>
           SPENT:{' '}
           <strong className="text-white">
-            {formatCurrency(point.totalSpent, displayCurrency, usdToEtbRate)}
+            {formatCurrency(point.totalSpent)}
           </strong>
         </p>
         <p>
@@ -74,8 +66,6 @@ function TrendsChartTooltip({
 
 export function PurchaseTrendsSection({
   orders,
-  displayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onExploreClothes,
 }: PurchaseTrendsSectionProps) {
   const [granularity, setGranularity] =
@@ -152,7 +142,7 @@ export function PurchaseTrendsSection({
             TOTAL SPENT
           </p>
           <p className="mt-0.5 font-display font-black text-[16px] sm:text-[18px] text-[#101010] tabular-nums">
-            {formatCurrency(summary.totalSpent, displayCurrency, usdToEtbRate)}
+            {formatCurrency(summary.totalSpent)}
           </p>
         </div>
         <div className="px-3 py-2.5">
@@ -160,7 +150,7 @@ export function PurchaseTrendsSection({
             AVG ORDER
           </p>
           <p className="mt-0.5 font-display font-black text-[16px] sm:text-[18px] text-[#101010] tabular-nums">
-            {formatCurrency(summary.averageOrderValue, displayCurrency, usdToEtbRate)}
+            {formatCurrency(summary.averageOrderValue)}
           </p>
         </div>
       </div>
@@ -223,12 +213,7 @@ export function PurchaseTrendsSection({
                   width={26}
                 />
                 <Tooltip
-                  content={
-                    <TrendsChartTooltip
-                      displayCurrency={displayCurrency}
-                      usdToEtbRate={usdToEtbRate}
-                    />
-                  }
+                  content={<TrendsChartTooltip />}
                 />
                 <Bar
                   yAxisId="freq"
@@ -281,7 +266,7 @@ export function PurchaseTrendsSection({
             {summary.peakPeriodLabel && (
               <span>
                 PEAK: {summary.peakPeriodLabel.toUpperCase()} ·{' '}
-                {formatCurrency(summary.peakPeriodSpend, displayCurrency, usdToEtbRate)}
+                {formatCurrency(summary.peakPeriodSpend)}
               </span>
             )}
           </div>

@@ -1,10 +1,8 @@
-import type { User } from 'firebase/auth';
+import type { BernosAuthUser } from '../supabase';
 import { AnimatePresence, motion } from 'motion/react';
 import { ShoppingBag, X } from 'lucide-react';
 import { ALL_CLOTHES, type ProductItem } from '../data/collection';
 import { DEFAULT_SHOP_LOCATION, type ShopLocation } from '../data/shops';
-import type { DisplayCurrency } from '../../../shared/types';
-import { DEFAULT_USD_TO_ETB_RATE } from '../../../shared/money';
 import {
   useCheckout,
   type CheckoutServiceDeps,
@@ -26,12 +24,10 @@ export interface CartDrawerProps {
   shopsLoaded?: boolean;
   products?: ProductItem[];
   bag: BagEntry[];
-  authUser?: User | null;
+  authUser?: BernosAuthUser | null;
   statsMap?: Record<string, ProductStatsRecord>;
   hasExclusiveAccess?: boolean;
   ordersCount?: number;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
   onOpenAuth?: () => void;
   onOpenOrderHistory?: () => void;
   onTrackOrder?: (orderNumber: string, verificationCode: string) => void;
@@ -62,8 +58,6 @@ export function CartDrawer({
   statsMap = {},
   hasExclusiveAccess = true,
   ordersCount = 0,
-  displayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onOpenAuth,
   onOpenOrderHistory,
   onTrackOrder,
@@ -85,8 +79,6 @@ export function CartDrawer({
     authUser,
     statsMap,
     hasExclusiveAccess,
-    displayCurrency,
-    usdToEtbRate,
     onOpenAuth,
     onOrderRecorded,
     onRemoveItem,
@@ -151,8 +143,6 @@ export function CartDrawer({
                 receipt={checkout.receipt}
                 ordersCount={ordersCount}
                 copiedReceiptTarget={checkout.copiedReceiptTarget}
-                displayCurrency={displayCurrency}
-                usdToEtbRate={checkout.effectiveRate}
                 onCopyReceiptTarget={(t, txt) =>
                   void checkout.handleCopyReceiptTarget(t, txt)
                 }
@@ -187,8 +177,6 @@ export function CartDrawer({
                 stockValidation={checkout.stockValidation}
                 checkoutError={checkout.checkoutError}
                 submittingOrder={checkout.submittingOrder}
-                displayCurrency={displayCurrency}
-                usdToEtbRate={checkout.effectiveRate}
                 hasOpenAuthHandler={Boolean(onOpenAuth)}
                 onBackToBag={() => checkout.setStep('bag')}
                 onCheckoutSignIn={() => void checkout.handleCheckoutSignIn()}
@@ -222,8 +210,6 @@ export function CartDrawer({
                 stockValidation={checkout.stockValidation}
                 recentLocalOrders={checkout.recentLocalOrders}
                 copiedReceiptTarget={checkout.copiedReceiptTarget}
-                displayCurrency={displayCurrency}
-                usdToEtbRate={checkout.effectiveRate}
                 onToggleBagMap={checkout.toggleBagMap}
                 onSelectFulfillment={checkout.handleSelectFulfillment}
                 onMapboxLocationSelect={checkout.handleMapboxLocationSelect}

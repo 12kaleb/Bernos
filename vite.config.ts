@@ -47,7 +47,7 @@ export default defineConfig(() => {
             if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
               return 'vendor-recharts';
             }
-            if (id.includes('firebase') || id.includes('@firebase')) return 'vendor-firebase';
+            if (id.includes('@supabase')) return 'vendor-supabase';
             if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
             if (id.includes('jsqr') || id.includes('qrcode')) return 'vendor-qr';
             if (id.includes('lucide-react')) return 'vendor-icons';

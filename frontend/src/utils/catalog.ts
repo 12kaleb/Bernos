@@ -1,15 +1,12 @@
-import type {
-  ClothingCategory,
-  FitSlotCategory,
-  ProductItem,
-} from '../data/collection';
+import {
+  getFitDiscountRate,
+  type BagEntry,
+  type ClothingCategory,
+  type FitSlotCategory,
+  type ProductItem,
+} from '../../../shared/catalog';
 
-export interface BagEntry {
-  productId: string;
-  size: string;
-  quantity: number;
-  bundleId?: string;
-}
+export { getFitDiscountRate, type BagEntry };
 
 export interface FitSlotChoice {
   productId: string;
@@ -163,55 +160,49 @@ export function isWithinDeliveryZone(distanceKm: number | null): boolean {
 import {
   calculateDeliveryFeeCents,
   centsToDollars,
-  DEFAULT_USD_TO_ETB_RATE,
   formatCentsUsd,
   formatMoneyFromCents,
   parsePriceToCents,
 } from '../../../shared/money';
 import type {
-  DisplayCurrency,
   PaymentMethod,
   PaymentStatus,
 } from '../../../shared/types';
 
 export type FulfillmentType = 'PICKUP' | 'DELIVERY';
-export type { DisplayCurrency, PaymentMethod, PaymentStatus };
+export type { PaymentMethod, PaymentStatus };
 
 export type CheckoutPaymentChoice =
   | 'PAY_ON_ARRIVAL'
-  | 'PAYPAL_BRAINTREE'
-  | 'CHAPA_TELEBIRR';
+  | 'PAYPAL_BRAINTREE';
 
 export function isPaymentChoiceAllowedForFulfillment(
   fulfillmentType: FulfillmentType,
   paymentChoice: CheckoutPaymentChoice
 ): boolean {
   if (fulfillmentType === 'PICKUP') {
-    return paymentChoice === 'PAYPAL_BRAINTREE' || paymentChoice === 'CHAPA_TELEBIRR';
+    return paymentChoice === 'PAYPAL_BRAINTREE';
   }
   return true;
 }
 
 export function resolvePaymentChoiceForFulfillment(
   fulfillmentType: FulfillmentType,
-  paymentChoice: CheckoutPaymentChoice = 'PAY_ON_ARRIVAL',
-  activeGateway: 'CHAPA' | 'PAYPAL_BRAINTREE' = 'PAYPAL_BRAINTREE'
+  paymentChoice: CheckoutPaymentChoice = 'PAY_ON_ARRIVAL'
 ): CheckoutPaymentChoice {
   if (fulfillmentType === 'PICKUP') {
-    return activeGateway === 'CHAPA' ? 'CHAPA_TELEBIRR' : 'PAYPAL_BRAINTREE';
+    return 'PAYPAL_BRAINTREE';
   }
   return paymentChoice;
 }
 
 export function getPaymentMethodForFulfillment(
   fulfillmentType: FulfillmentType,
-  paymentChoice: CheckoutPaymentChoice = 'PAY_ON_ARRIVAL',
-  activeGateway: 'CHAPA' | 'PAYPAL_BRAINTREE' = 'PAYPAL_BRAINTREE'
+  paymentChoice: CheckoutPaymentChoice = 'PAY_ON_ARRIVAL'
 ): PaymentMethod {
-  if (paymentChoice === 'CHAPA_TELEBIRR') return 'CHAPA_TELEBIRR';
   if (paymentChoice === 'PAYPAL_BRAINTREE') return 'PAYPAL_BRAINTREE';
   if (fulfillmentType === 'PICKUP') {
-    return activeGateway === 'CHAPA' ? 'CHAPA_TELEBIRR' : 'PAYPAL_BRAINTREE';
+    return 'PAYPAL_BRAINTREE';
   }
   return 'PAY_CARRIER_AT_ARRIVAL';
 }
@@ -219,7 +210,6 @@ export function getPaymentMethodForFulfillment(
 export function getDefaultPaymentStatus(
   paymentMethod: PaymentMethod
 ): PaymentStatus {
-  if (paymentMethod === 'CHAPA_TELEBIRR') return 'PENDING_CHAPA';
   return paymentMethod === 'PAYPAL_BRAINTREE'
     ? 'PENDING_BRAINTREE'
     : 'UNPAID_ON_ARRIVAL';
@@ -229,12 +219,6 @@ export function formatPaymentMethodLabel(
   paymentMethod: PaymentMethod,
   paymentStatus?: PaymentStatus
 ): string {
-  if (paymentMethod === 'CHAPA_TELEBIRR') {
-    if (paymentStatus === 'PAID') return 'PAID · CHAPA TELEBIRR';
-    if (paymentStatus === 'REFUNDED') return 'CHAPA REFUNDED';
-    if (paymentStatus === 'CANCELLED') return 'CHAPA PAYMENT CANCELLED';
-    return 'CHAPA / TELEBIRR PENDING';
-  }
   if (paymentMethod === 'PAYPAL_BRAINTREE') {
     if (paymentStatus === 'PAID') return 'PAID · PAYPAL BRAINTREE';
     if (paymentStatus === 'REFUNDED') return 'BRAINTREE REFUNDED';
@@ -266,33 +250,17 @@ export function parsePrice(price: string): number {
   return centsToDollars(parsePriceToCents(price));
 }
 
-export function formatCurrency(
-  amount: number,
-  displayCurrency: DisplayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE
-): string {
+export function formatCurrency(amount: number): string {
   const safeAmount = Number.isFinite(amount) ? amount : 0;
   const cents = Math.round(safeAmount * 100);
-  if (displayCurrency === 'ETB') {
-    return formatMoneyFromCents(cents, 'ETB', usdToEtbRate);
-  }
   return formatCentsUsd(cents);
 }
 
-export function formatUsdPriceString(
-  priceString: string,
-  displayCurrency: DisplayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE
-): string {
+export function formatUsdPriceString(priceString: string): string {
   const cents = parsePriceToCents(priceString);
-  return formatMoneyFromCents(cents, displayCurrency, usdToEtbRate);
+  return formatMoneyFromCents(cents);
 }
 
-export function getFitDiscountRate(distinctSlotCount: number): number {
-  if (distinctSlotCount >= 3) return 0.15;
-  if (distinctSlotCount === 2) return 0.1;
-  return 0;
-}
 
 export function calculateFitBundleQuote(
   selections: FitSelectionMap,

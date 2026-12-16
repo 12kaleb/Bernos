@@ -1,34 +1,29 @@
 import braintree from 'braintree';
 import {
-  convertUsdCentsToEtbAmount,
+  ALL_CLOTHES,
+  getFitDiscountRate,
+  type BagEntry,
+  type ProductItem,
+} from '../shared/catalog.ts';
+import {
   formatCentsAsDecimalString,
   parsePriceToCents,
 } from '../shared/money.ts';
-import { ALL_CLOTHES, type ProductItem } from '../frontend/src/data/collection.ts';
-import {
-  getFitDiscountRate,
-  type BagEntry,
-  type FulfillmentType,
-} from '../frontend/src/utils/catalog.ts';
+import type { FulfillmentType } from '../shared/types.ts';
 import { getServerEnv } from './config/env.ts';
-import { isChapaConfigured } from './services/chapa.ts';
 import { resolveBranchOnlineGateway } from './services/shops.ts';
 import type { ServerOrderLineItem } from './store.ts';
 
 export interface BraintreePublicConfig {
   braintreeConfigured: boolean;
-  chapaConfigured: boolean;
   gateway: 'PAYPAL_BRAINTREE';
-  activeBranchGateway: 'CHAPA' | 'PAYPAL_BRAINTREE';
   braintreeSupportedForActiveBranch: boolean;
   countryGatewayNote: string;
-  currency: 'usd' | 'etb';
-  usdToEtbRate: number;
+  currency: 'usd';
   mode: 'live' | 'sandbox' | 'unconfigured';
-  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE' | 'CHAPA_TELEBIRR'>;
+  methods: Array<'PAY_ON_ARRIVAL' | 'PAYPAL_BRAINTREE'>;
   supportsPayPal: boolean;
   supportsCard: boolean;
-  supportsChapaTelebirr: boolean;
 }
 
 export interface RequestedCartItemInput {
@@ -47,7 +42,6 @@ export interface AuthoritativePricingResult {
   bundleDiscount: number;
   total: number;
   amountUsd: string;
-  amountEtb: number;
   itemCount: number;
 }
 
@@ -85,12 +79,7 @@ export function getBraintreePaymentConfig(branchContext?: {
     isRealBraintreeCredential(env.BRAINTREE_MERCHANT_ID) &&
     isRealBraintreeCredential(env.BRAINTREE_PUBLIC_KEY) &&
     isRealBraintreeCredential(env.BRAINTREE_PRIVATE_KEY);
-  const chapaConfigured = isChapaConfigured();
-
-  const gatewayInfo = resolveBranchOnlineGateway(
-    branchContext?.country,
-    branchContext?.branchId
-  );
+  const gatewayInfo = resolveBranchOnlineGateway(branchContext?.country);
 
   const mode: BraintreePublicConfig['mode'] = !braintreeConfigured
     ? 'unconfigured'
@@ -98,21 +87,14 @@ export function getBraintreePaymentConfig(branchContext?: {
 
   return {
     braintreeConfigured,
-    chapaConfigured,
     gateway: 'PAYPAL_BRAINTREE',
-    activeBranchGateway: gatewayInfo.gateway,
     braintreeSupportedForActiveBranch: gatewayInfo.braintreeSupportedCountry,
     countryGatewayNote: gatewayInfo.countryNote,
-    currency: gatewayInfo.gateway === 'CHAPA' ? 'etb' : 'usd',
-    usdToEtbRate: env.USD_TO_ETB_RATE,
+    currency: 'usd',
     mode,
-    methods:
-      gatewayInfo.gateway === 'CHAPA'
-        ? ['PAY_ON_ARRIVAL', 'CHAPA_TELEBIRR']
-        : ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE'],
-    supportsPayPal: gatewayInfo.braintreeSupportedCountry,
+    methods: ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE'],
+    supportsPayPal: true,
     supportsCard: true,
-    supportsChapaTelebirr: gatewayInfo.gateway === 'CHAPA',
   };
 }
 
@@ -290,8 +272,6 @@ export function computeAuthoritativeCartPricing(
     throw new Error('INVALID_TOTAL');
   }
 
-  const usdToEtbRate = getServerEnv().USD_TO_ETB_RATE;
-
   return {
     items: serverItems,
     subtotalCents,
@@ -301,9 +281,58 @@ export function computeAuthoritativeCartPricing(
     bundleDiscount: Math.round(bundleDiscountCents) / 100,
     total: Math.round(totalCents) / 100,
     amountUsd: formatCentsAsDecimalString(totalCents),
-    amountEtb: convertUsdCentsToEtbAmount(totalCents, usdToEtbRate),
     itemCount,
   };
+}
+
+export function classifyBraintreeTransactionStatus(
+  status: unknown
+): 'PAID' | 'CANCELLED' | 'PENDING' {
+  const st = String(status ?? '').toLowerCase();
+  if (st === 'settled' || st === 'settling' || st === 'submitted_for_settlement') {
+    return 'PAID';
+  }
+  if (
+    st === 'voided' ||
+    st === 'processor_declined' ||
+    st === 'gateway_rejected' ||
+    st === 'settlement_declined'
+  ) {
+    return 'CANCELLED';
+  }
+  return 'PENDING';
+}
+
+export async function findBraintreeTransactionByOrderNumber(
+  gateway: braintree.BraintreeGateway,
+  orderNumber: string
+): Promise<braintree.Transaction | null> {
+  return await new Promise<braintree.Transaction | null>((resolve, reject) => {
+    try {
+      const stream = gateway.transaction.search((search) => {
+        search.orderId().is(orderNumber);
+      });
+      const matches: braintree.Transaction[] = [];
+      stream.on('data', (tx: braintree.Transaction) => {
+        if (tx) matches.push(tx);
+      });
+      stream.on('end', () => {
+        if (matches.length === 0) {
+          resolve(null);
+          return;
+        }
+        matches.sort((a, b) => {
+          const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return bTime - aTime;
+        });
+        resolve(matches[0] ?? null);
+      });
+      stream.on('error', (err: unknown) => reject(err));
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 export async function voidOrRefundBraintreeTransaction(

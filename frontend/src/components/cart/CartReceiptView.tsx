@@ -1,5 +1,5 @@
 import { Check, Copy, Download } from 'lucide-react';
-import type { DisplayCurrency, OrderStatus } from '../../../../shared/types';
+import type { OrderStatus } from '../../../../shared/types';
 import {
   DELIVERY_BASE_FEE,
   DELIVERY_PER_KM_RATE,
@@ -46,8 +46,6 @@ interface CartReceiptViewProps {
   receipt: OrderReceipt;
   ordersCount: number;
   copiedReceiptTarget: 'ORDER' | 'CODE' | 'BOTH' | 'RECENT' | null;
-  displayCurrency: DisplayCurrency;
-  usdToEtbRate: number;
   onCopyReceiptTarget: (
     target: 'ORDER' | 'CODE' | 'BOTH' | 'RECENT',
     text: string
@@ -61,15 +59,12 @@ export function CartReceiptView({
   receipt,
   ordersCount,
   copiedReceiptTarget,
-  displayCurrency,
-  usdToEtbRate,
   onCopyReceiptTarget,
   onTrackOrder,
   onOpenOrderHistory,
   onClose,
 }: CartReceiptViewProps) {
-  const fmt = (amountUsd: number) =>
-    formatCurrency(amountUsd, displayCurrency, usdToEtbRate);
+  const fmt = (amountUsd: number) => formatCurrency(amountUsd);
 
   const handleDownloadReceipt = () => {
     const content = buildOrderReceiptText({
@@ -108,6 +103,7 @@ export function CartReceiptView({
 
   const isAwaitingConfirmation =
     receipt.status === 'AWAITING_STAFF_CONFIRMATION';
+  const hasVisibleCode = Boolean(receipt.verificationCode?.trim());
 
   return (
     <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-8 flex flex-col justify-between gap-8">
@@ -202,60 +198,66 @@ export function CartReceiptView({
                 </p>
                 <p
                   data-testid="purchase-verification-code"
-                  className="font-display font-black text-[18px] leading-tight tracking-[0.03em] text-[#101010] tabular-nums"
+                  className={`font-display font-black leading-tight tracking-[0.03em] text-[#101010] tabular-nums ${
+                    hasVisibleCode ? 'text-[18px]' : 'text-[12px]'
+                  }`}
                 >
-                  {receipt.verificationCode}
+                  {hasVisibleCode ? receipt.verificationCode : 'SENT VIA EMAIL / ACCOUNT'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onCopyReceiptTarget('CODE', receipt.verificationCode)
-                }
-                aria-label={`Copy verification code ${receipt.verificationCode}`}
-                className="inline-flex items-center gap-1 bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-2.5 py-1.5 font-body text-[10px] tracking-[0.04em] cursor-pointer shrink-0 transition-colors"
-              >
-                {copiedReceiptTarget === 'CODE' ? (
-                  <>
-                    <Check className="w-3 h-3" aria-hidden="true" />
-                    <span>COPIED</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" aria-hidden="true" />
-                    <span>COPY</span>
-                  </>
-                )}
-              </button>
+              {hasVisibleCode && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCopyReceiptTarget('CODE', receipt.verificationCode)
+                  }
+                  aria-label={`Copy verification code ${receipt.verificationCode}`}
+                  className="inline-flex items-center gap-1 bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-2.5 py-1.5 font-body text-[10px] tracking-[0.04em] cursor-pointer shrink-0 transition-colors"
+                >
+                  {copiedReceiptTarget === 'CODE' ? (
+                    <>
+                      <Check className="w-3 h-3" aria-hidden="true" />
+                      <span>COPIED</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" aria-hidden="true" />
+                      <span>COPY</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                onCopyReceiptTarget(
-                  'BOTH',
-                  formatOrderCredentialsText(
-                    receipt.orderNumber,
-                    receipt.verificationCode
+            {hasVisibleCode && (
+              <button
+                type="button"
+                onClick={() =>
+                  onCopyReceiptTarget(
+                    'BOTH',
+                    formatOrderCredentialsText(
+                      receipt.orderNumber,
+                      receipt.verificationCode
+                    )
                   )
-                )
-              }
-              className="inline-flex items-center gap-1.5 bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3 py-1.5 font-body text-[10.5px] tracking-[0.04em] cursor-pointer"
-            >
-              {copiedReceiptTarget === 'BOTH' ? (
-                <>
-                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>COPIED BOTH CODES</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>COPY BOTH CODES</span>
-                </>
-              )}
-            </button>
+                }
+                className="inline-flex items-center gap-1.5 bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3 py-1.5 font-body text-[10.5px] tracking-[0.04em] cursor-pointer"
+              >
+                {copiedReceiptTarget === 'BOTH' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>COPIED BOTH CODES</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>COPY BOTH CODES</span>
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadReceipt}

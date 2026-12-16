@@ -6,6 +6,7 @@ import {
 } from '../middleware/auth.ts';
 import { sendTeamInviteEmail } from '../services/email.ts';
 import { getCallerBranchId, resolveBranchInfo, sanitizeBranchId } from '../services/shops.ts';
+import { syncSupabaseTeamClaims } from '../services/supabase.ts';
 import { resolvePublicOrigin, sanitizeShortText } from '../services/utils.ts';
 import {
   appendAuditLog,
@@ -152,6 +153,13 @@ export function createTeamRouter(params: {
       summary: `Added ${member.role} staff member ${email} to ${branchInfo.branchName}`,
     });
     saveBackendState(state);
+    void syncSupabaseTeamClaims({
+      email,
+      role: member.role,
+      status: member.status,
+      branchId: member.branchId,
+      branchName: member.branchName,
+    });
 
     res.status(201).json({ member });
   });
@@ -236,11 +244,18 @@ export function createTeamRouter(params: {
       summary: `Updated ${email} (${updated.role} · ${updated.status} · ${branchInfo.branchName})`,
     });
     saveBackendState(state);
+    void syncSupabaseTeamClaims({
+      email: updated.email,
+      role: updated.role,
+      status: updated.status,
+      branchId: updated.branchId,
+      branchName: updated.branchName,
+    });
 
     res.json({ member: updated });
   });
 
-  router.delete('/team/members/:email', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.delete('/team/members/:email', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const email = sanitizeShortText(req.params.email, 120).toLowerCase();
     const configuredRoot = resolveRootAdminEmailForRequest(rootAdminEmail);
@@ -291,6 +306,11 @@ export function createTeamRouter(params: {
       summary: `Removed ${existing.role} access for ${email} (${existing.branchName || existingBranch})`,
     });
     saveBackendState(state);
+    await syncSupabaseTeamClaims({
+      email,
+      role: null,
+      status: 'REMOVED',
+    });
 
     res.json({ ok: true });
   });
@@ -582,12 +602,12 @@ export function createTeamRouter(params: {
   router.post('/team/invites/consume', inviteActionLimiter, async (req, res) => {
     const decoded = await auth.resolveDecodedTokenFromHeader(req);
     if (!decoded) {
-      res.status(401).json({ error: 'Firebase session token required to complete setup.' });
+      res.status(401).json({ error: 'Account session token required to complete setup.' });
       return;
     }
     if (decoded.email_verified !== true) {
       res.status(403).json({
-        error: 'Verify your email address via Firebase before activating this team invitation.',
+        error: 'Verify your email address before activating this team invitation.',
       });
       return;
     }
@@ -678,6 +698,14 @@ export function createTeamRouter(params: {
       summary: `${invite.name} (${callerEmail}) completed ${invite.role} setup for ${inviteBranchName}`,
     });
     saveBackendState(state);
+    await syncSupabaseTeamClaims({
+      email: invite.email,
+      uid: decoded.uid,
+      role: invite.role,
+      status: 'ACTIVE',
+      branchId: inviteBranch.branchId,
+      branchName: inviteBranchName,
+    });
 
     res.json({
       ok: true,

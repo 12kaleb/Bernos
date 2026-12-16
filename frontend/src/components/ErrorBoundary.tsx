@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { captureFrontendException } from '../utils/sentry';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -27,6 +28,10 @@ export class ErrorBoundary extends Component<
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Application ErrorBoundary caught:', error, info);
+    captureFrontendException(error, {
+      componentStack: info.componentStack ?? undefined,
+      source: 'ErrorBoundary',
+    });
   }
 
   render() {

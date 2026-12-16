@@ -27,7 +27,10 @@ function computeCallerTopCustomerMetrics(
   proofOrderIds: string[];
 } {
   const owned = orders.filter(
-    (order) => order.buyerUid === uid && order.status !== 'CANCELLED'
+    (order) =>
+      order.buyerUid === uid &&
+      order.status === 'COMPLETED' &&
+      order.paymentStatus === 'PAID'
   );
   const ordersCount = owned.length;
   const totalSpent = owned.reduce(
@@ -86,7 +89,7 @@ export function createWaitlistRouter(
     if (!metrics.isEligible) {
       res.status(403).json({
         error:
-          'Top Customer verification required: place 2 orders, spend $300+, or buy 4 pieces first.',
+          'Top Customer verification required: complete & pay for 2 orders, spend $300+, or buy 4 pieces first.',
       });
       return;
     }

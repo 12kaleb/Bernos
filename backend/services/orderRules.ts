@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import type { Request } from 'express';
 import { calculateDeliveryFeeCents } from '../../shared/money.ts';
 import type {
   CoordinatesPoint,
@@ -8,7 +9,20 @@ import type {
   PublicOrderTrackView,
   SharedOrderRecord,
 } from '../../shared/types.ts';
-import { DEFAULT_BACKEND_SHOP_ID } from '../store.ts';
+import {
+  findBraintreeTransactionByOrderNumber,
+  getBraintreeGateway,
+  voidOrRefundBraintreeTransaction,
+} from '../payments.ts';
+import type { VerifiedCaller } from '../middleware/auth.ts';
+import {
+  appendAuditLog,
+  DEFAULT_BACKEND_SHOP_ID,
+  saveBackendState,
+  type BackendDatabaseState,
+  type ServerOrderRecord,
+} from '../store.ts';
+import { restoreStockForLines } from './stock.ts';
 
 export const MAX_COURIER_DELIVERY_RADIUS_KM = 40;
 
@@ -236,16 +250,6 @@ export function canTransitionOrderStatus(params: {
 
   if (
     toStatus === 'COMPLETED' &&
-    paymentStatus === 'PENDING_CHAPA'
-  ) {
-    return {
-      allowed: false,
-      reason: 'Chapa payment is still pending verification before completing this order.',
-    };
-  }
-
-  if (
-    toStatus === 'COMPLETED' &&
     paymentStatus === 'PENDING_PAYMENT'
   ) {
     return {
@@ -400,5 +404,240 @@ export function buildPublicOrderView(order: SharedOrderRecord): PublicOrderTrack
     cancelledAtMs: order.cancelledAtMs,
     cancelReason: order.cancelReason,
     handoffSettledAtMs: order.handoffSettledAtMs,
+  };
+}
+
+export function extractRequiredIdempotencyKey(
+  req: Request
+): { ok: true; key: string } | { ok: false; error: string } {
+  const headerVal = req.headers['idempotency-key'];
+  const raw = typeof headerVal === 'string' ? headerVal.trim() : '';
+  if (!raw || raw.length < 8 || raw.length > 120 || !/^[a-zA-Z0-9._:-]+$/.test(raw)) {
+    return {
+      ok: false,
+      error:
+        'A valid Idempotency-Key request header (8–120 alphanumeric/hyphen characters) is required for checkout.',
+    };
+  }
+  return { ok: true, key: raw };
+}
+
+export function canCallerViewIdempotentOrder(
+  order: SharedOrderRecord,
+  caller: VerifiedCaller | null | undefined,
+  requestEmail?: string
+): boolean {
+  if (caller?.isAdminManager) return true;
+  if (!order.isGuestOrder) {
+    return Boolean(caller?.isVerified && caller.uid === order.buyerUid);
+  }
+  const cleanReqEmail = (requestEmail ?? '').trim().toLowerCase();
+  const cleanOrderEmail = (order.email ?? '').trim().toLowerCase();
+  return Boolean(cleanReqEmail && cleanOrderEmail && cleanReqEmail === cleanOrderEmail);
+}
+
+export function buildRedactedIdempotentOrderView(
+  order: SharedOrderRecord
+): SharedOrderRecord {
+  // Never leak verificationCode, PII (phone, full street address, email), or gateway IDs on replays/409s.
+  return {
+    id: order.id,
+    orderNumber: order.orderNumber,
+    buyerUid: order.buyerUid,
+    buyerAuthProvider: order.buyerAuthProvider,
+    customerName: '',
+    email: '',
+    shippingAddress: '',
+    fulfillmentType: order.fulfillmentType,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    ...(order.paidAtMs ? { paidAtMs: order.paidAtMs } : {}),
+    ...(order.refundedAtMs ? { refundedAtMs: order.refundedAtMs } : {}),
+    branchId: order.branchId || DEFAULT_BACKEND_SHOP_ID,
+    branchName: order.branchName,
+    verificationCode: '',
+    itemCount: order.itemCount,
+    subtotalCents: order.subtotalCents,
+    bundleDiscountCents: order.bundleDiscountCents,
+    shippingCents: order.shippingCents,
+    driverDeliveryFeeCents: order.driverDeliveryFeeCents,
+    totalCents: order.totalCents,
+    subtotal: order.subtotal,
+    bundleDiscount: order.bundleDiscount,
+    shipping: order.shipping,
+    deliveryDistanceKm: order.deliveryDistanceKm,
+    driverDeliveryFee: order.driverDeliveryFee,
+    total: order.total,
+    currency: order.currency,
+    items: order.items,
+    status: order.status,
+    createdAtMs: order.createdAtMs,
+    updatedAtMs: order.updatedAtMs,
+    ...(order.cancelledAtMs ? { cancelledAtMs: order.cancelledAtMs } : {}),
+    ...(order.cancelReason ? { cancelReason: order.cancelReason } : {}),
+    isGuestOrder: order.isGuestOrder,
+  };
+}
+
+export const CUSTOMER_CANCELLABLE_STATUSES = new Set<OrderStatus>([
+  'AWAITING_STAFF_CONFIRMATION',
+  'CONFIRMED',
+  'PROCESSING',
+]);
+
+export type CancelAndRefundResult =
+  | {
+      ok: true;
+      order: ServerOrderRecord;
+      restoredUnits: number;
+      alreadyCancelled: boolean;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      error: string;
+    };
+
+export async function cancelAndRefundOrder(params: {
+  state: BackendDatabaseState;
+  orderIdOrNumber: string;
+  actorUid: string;
+  actorLabel: string;
+  reason: string;
+  auditPrefix?: string;
+}): Promise<CancelAndRefundResult> {
+  const { state, orderIdOrNumber, actorUid, actorLabel, reason, auditPrefix } = params;
+  const idx = state.orders.findIndex(
+    (item) => item.id === orderIdOrNumber || item.orderNumber === orderIdOrNumber
+  );
+  if (idx < 0) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'ORDER_NOT_FOUND',
+      error: 'Order record not found on server.',
+    };
+  }
+
+  const target = state.orders[idx]!;
+  if (target.status === 'CANCELLED') {
+    return {
+      ok: true,
+      order: target,
+      restoredUnits: 0,
+      alreadyCancelled: true,
+    };
+  }
+
+  let refundSummary = '';
+  let nextPaymentStatus: PaymentStatus = target.paymentStatus;
+  let refundReferenceId = target.refundReferenceId;
+  let refundedAtMs = target.refundedAtMs;
+
+  if (target.paymentMethod === 'PAYPAL_BRAINTREE' && target.paymentStatus === 'PAID') {
+    let txId = target.braintreeTransactionId;
+    if (!txId) {
+      const gw = getBraintreeGateway();
+      if (gw) {
+        try {
+          const found = await findBraintreeTransactionByOrderNumber(gw, target.orderNumber);
+          txId = found?.id;
+        } catch {
+          // Handled below if missing
+        }
+      }
+    }
+    if (!txId) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'BRAINTREE_TX_MISSING',
+        error: 'Paid Braintree order is missing a transaction ID for refund.',
+      };
+    }
+
+    const refundOutcome = await voidOrRefundBraintreeTransaction(txId);
+    if (!refundOutcome.ok && refundOutcome.action !== 'SKIPPED') {
+      return {
+        ok: false,
+        status: 502,
+        code: 'BRAINTREE_REFUND_FAILED',
+        error: 'Could not void/refund PayPal Braintree payment right now.',
+      };
+    }
+
+    if (refundOutcome.ok) {
+      nextPaymentStatus = 'REFUNDED';
+      refundReferenceId = refundOutcome.refundId;
+      refundedAtMs = Date.now();
+      refundSummary = ` · ${refundOutcome.action} Braintree tx (${refundOutcome.refundId})`;
+      appendAuditLog(state, {
+        action:
+          refundOutcome.action === 'VOIDED'
+            ? 'BRAINTREE_TRANSACTION_VOIDED'
+            : 'BRAINTREE_TRANSACTION_REFUNDED',
+        actorUid,
+        actorLabel,
+        targetId: target.orderNumber,
+        branchId: target.branchId || DEFAULT_BACKEND_SHOP_ID,
+        summary: `${refundOutcome.action} payment for ${target.orderNumber}`,
+      });
+    } else {
+      nextPaymentStatus = 'CANCELLED';
+      refundSummary = ' · Gateway credentials absent (marked cancelled)';
+    }
+  } else if (target.paymentStatus !== 'PAID') {
+    nextPaymentStatus = 'CANCELLED';
+  }
+
+  const restoredUnits = restoreStockForLines(
+    state,
+    target.items.map((item) => ({
+      productId: item.productId,
+      size: item.size,
+      quantity: item.quantity,
+    }))
+  );
+
+  const now = Date.now();
+  const updated: ServerOrderRecord = {
+    ...target,
+    status: 'CANCELLED',
+    paymentStatus: nextPaymentStatus,
+    ...(refundReferenceId ? { refundReferenceId } : {}),
+    ...(refundedAtMs ? { refundedAtMs } : {}),
+    updatedAtMs: now,
+    cancelledAtMs: now,
+    cancelledBy: actorLabel,
+    cancelReason: reason,
+  };
+  state.orders[idx] = updated;
+
+  for (const idRec of state.idempotencyRecords) {
+    if (
+      idRec.orderId === updated.id &&
+      (idRec.status === 'IN_PROGRESS' || idRec.status === 'PENDING_GATEWAY')
+    ) {
+      idRec.status = 'FAILED';
+      idRec.updatedAtMs = now;
+    }
+  }
+
+  appendAuditLog(state, {
+    action: 'ORDER_CANCELLED_RESTOCKED',
+    actorUid,
+    actorLabel,
+    targetId: updated.orderNumber,
+    branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
+    summary: `${auditPrefix ? `${auditPrefix} ` : ''}${updated.orderNumber} cancelled (${reason}); ${restoredUnits} unit(s) restored to stock${refundSummary}`,
+  });
+  saveBackendState(state);
+
+  return {
+    ok: true,
+    order: updated,
+    restoredUnits,
+    alreadyCancelled: false,
   };
 }

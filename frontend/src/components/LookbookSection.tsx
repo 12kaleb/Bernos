@@ -7,10 +7,7 @@ import {
   type LookbookEntry,
   type ProductItem,
 } from '../data/collection';
-import {
-  formatUsdPriceString,
-  type DisplayCurrency,
-} from '../utils/catalog';
+import { formatUsdPriceString } from '../utils/catalog';
 import { ResponsiveImage } from './ResponsiveImage';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
@@ -20,8 +17,6 @@ interface LookbookSectionProps {
   looks?: LookbookEntry[];
   onSelectProduct: (product: ProductItem) => void;
   onExploreClothes: () => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }
 
 function LookbookCard({
@@ -29,15 +24,11 @@ function LookbookCard({
   index,
   products,
   onSelectProduct,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: {
   look: LookbookEntry;
   index: number;
   products: ProductItem[];
   onSelectProduct: (product: ProductItem) => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }) {
   const [imageError, setImageError] = useState(false);
 
@@ -106,7 +97,7 @@ function LookbookCard({
             >
               <span>{product.name}</span>
               <span className="opacity-70 tabular-nums">
-                {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+                {formatUsdPriceString(product.price)}
               </span>
               <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -122,8 +113,6 @@ export function LookbookSection({
   looks = LOOKBOOK_SECTION.looks,
   onSelectProduct,
   onExploreClothes,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: LookbookSectionProps) {
   return (
     <section
@@ -163,8 +152,6 @@ export function LookbookSection({
               index={index}
               products={products}
               onSelectProduct={onSelectProduct}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={usdToEtbRate}
             />
           ))}
         </div>

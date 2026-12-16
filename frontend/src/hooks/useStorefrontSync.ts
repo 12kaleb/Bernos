@@ -1,6 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
-import { DEFAULT_USD_TO_ETB_RATE } from '../../../shared/money';
 import {
   ALL_CLOTHES,
   FIT_PRESETS,
@@ -13,7 +11,11 @@ import {
   resolveActiveShop,
   type ShopLocation,
 } from '../data/shops';
-import { auth } from '../firebase';
+import {
+  onBernosAuthStateChanged,
+  refreshCurrentBernosUser,
+  type BernosAuthUser,
+} from '../supabase';
 import {
   isAdminEmail,
   isAuthorizedAdmin,
@@ -29,7 +31,7 @@ import {
   type ProductStatsRecord,
   type TeamMemberRecord,
 } from '../utils/adminOperations';
-import { isVerifiedFirebaseUser } from '../utils/authVerification';
+import { isVerifiedAuthUser } from '../utils/authVerification';
 import type { ProductStockEntry } from '../../../shared/types';
 import {
   deleteCustomShopOnBackend,
@@ -40,7 +42,6 @@ import {
   fetchLookbookFramesFromBackend,
   fetchMyOrdersFromBackend,
   fetchMyWaitlistFromBackend,
-  fetchPaymentConfig,
   fetchShopLocationsFromBackend,
   fetchTeamMembersFromBackend,
   restoreDefaultShopsOnBackend,
@@ -56,22 +57,18 @@ import {
   type ExclusiveWaitlistEntry,
 } from '../utils/exclusiveWaitlist';
 import {
-  checkUserAdminRecord,
   fetchRemoteClothesOnce,
   fetchRemoteStyledFitsOnce,
-} from '../utils/firebaseCatalog';
-import { ensureUserProfile } from '../utils/firebaseSavedFits';
+  subscribeToRemoteClothes,
+  subscribeToRemoteStyledFits,
+} from '../utils/supabaseCatalog';
+import { ensureUserProfile } from '../utils/supabaseSavedFits';
 import {
   checkOwnTeamMembership,
   fetchProductStatsOnce,
-  subscribeToExclusiveWaitlistAdmin,
-  subscribeToOrders,
-  subscribeToOwnCustomerStats,
-  subscribeToOwnWaitlistEntry,
-  subscribeToTeamRoster,
-  subscribeToUserOrders,
   subscribeToUserProductLikes,
-} from '../utils/firebaseTeamStats';
+  toggleProductLikeRemote,
+} from '../utils/supabaseTeamStats';
 import { mergeStyledFits, type RemoteFitPreset } from '../utils/styledFits';
 
 const GUEST_LIKES_STORAGE_KEY = 'bernos_guest_likes_v1';
@@ -108,12 +105,12 @@ function backendOrderToSummary(bOrder: BackendOrderRecord): OrderRecordSummary {
 }
 
 function mergeProductStatsWithBackendStock(
-  firestoreStats: Record<string, ProductStatsRecord>,
+  supabaseStats: Record<string, ProductStatsRecord>,
   backendStock: Record<string, ProductStockEntry>
 ): Record<string, ProductStatsRecord> {
   const merged: Record<string, ProductStatsRecord> = {};
 
-  for (const [productId, stat] of Object.entries(firestoreStats)) {
+  for (const [productId, stat] of Object.entries(supabaseStats)) {
     merged[productId] = {
       productId: stat.productId || productId,
       likesCount: stat.likesCount ?? 0,
@@ -162,9 +159,6 @@ function loadInitialGuestLikes(): Set<string> {
 }
 
 export function useStorefrontSync() {
-  const [usdToEtbRate, setUsdToEtbRate] = useState<number>(
-    DEFAULT_USD_TO_ETB_RATE
-  );
   const [remoteClothes, setRemoteClothes] = useState<RemoteProductItem[]>([]);
   const allClothes = useMemo(
     () => mergeCatalogProducts(ALL_CLOTHES, remoteClothes),
@@ -210,52 +204,35 @@ export function useStorefrontSync() {
     return [...extraFrames, ...defaultsRemaining];
   }, [backendLookbook]);
 
-  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<BernosAuthUser | null>(null);
   const [authRevision, setAuthRevision] = useState(0);
   const [authReady, setAuthReady] = useState(false);
-  const [hasAdminRecord, setHasAdminRecord] = useState(false);
-  const [hasRootClaim, setHasRootClaim] = useState(false);
   const [teamMembership, setTeamMembership] = useState<TeamMemberRecord | null>(
     null
   );
-  const [firestoreTeamMembers, setFirestoreTeamMembers] = useState<
-    TeamMemberRecord[]
-  >([]);
   const [backendTeamMembers, setBackendTeamMembers] = useState<
     TeamMemberRecord[]
   >([]);
-  const [firestoreOrders, setFirestoreOrders] = useState<OrderRecordSummary[]>(
-    []
-  );
   const [backendAdminOrders, setBackendAdminOrders] = useState<
     BackendOrderRecord[]
   >([]);
-  const [userOrders, setUserOrders] = useState<OrderRecordSummary[]>([]);
   const [backendMyOrders, setBackendMyOrders] = useState<BackendOrderRecord[]>(
     []
   );
-  const [customerStats, setCustomerStats] = useState<CustomerStatsRecord | null>(
-    null
-  );
-  const [firestoreWaitlistEntry, setFirestoreWaitlistEntry] =
-    useState<ExclusiveWaitlistEntry | null>(null);
   const [backendWaitlistEntry, setBackendWaitlistEntry] =
     useState<ExclusiveWaitlistEntry | null>(null);
-  const [firestoreWaitlistEntries, setFirestoreWaitlistEntries] = useState<
-    ExclusiveWaitlistEntry[]
-  >([]);
   const [backendWaitlistEntries, setBackendWaitlistEntries] = useState<
     ExclusiveWaitlistEntry[]
   >([]);
-  const [firestoreStatsMap, setFirestoreStatsMap] = useState<
+  const [supabaseStatsMap, setSupabaseStatsMap] = useState<
     Record<string, ProductStatsRecord>
   >({});
   const [backendStockMap, setBackendStockMap] = useState<
     Record<string, ProductStockEntry>
   >({});
   const statsMap = useMemo(
-    () => mergeProductStatsWithBackendStock(firestoreStatsMap, backendStockMap),
-    [firestoreStatsMap, backendStockMap]
+    () => mergeProductStatsWithBackendStock(supabaseStatsMap, backendStockMap),
+    [supabaseStatsMap, backendStockMap]
   );
   const [guestLikedIds, setGuestLikedIds] = useState<Set<string>>(
     loadInitialGuestLikes
@@ -273,14 +250,22 @@ export function useStorefrontSync() {
     useState<BackendSessionInfo | null>(null);
 
   const isVerifiedMember = useMemo(
-    () => isVerifiedFirebaseUser(authUser),
+    () => isVerifiedAuthUser(authUser),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [authUser, authRevision]
   );
 
-  const hasFirestoreAdminAccess = Boolean(
+  const hasRootClaim = Boolean(
+    authUser?.emailVerified &&
+      (authUser.appMetadata.role === 'ROOT_ADMIN' ||
+        authUser.appMetadata.rootAdmin === true)
+  );
+  const hasAdminClaim = Boolean(
     hasRootClaim ||
-      hasAdminRecord ||
+      (authUser?.emailVerified && authUser.appMetadata.role === 'ADMIN')
+  );
+  const hasActiveAdminAccess = Boolean(
+    hasAdminClaim ||
       (teamMembership?.status === 'ACTIVE' && teamMembership.role === 'ADMIN')
   );
   const isRootAdmin = Boolean(
@@ -290,104 +275,67 @@ export function useStorefrontSync() {
   );
   const isAdminManager = Boolean(
     backendSession?.user?.isAdminManager ||
-      hasFirestoreAdminAccess ||
-      isAuthorizedAdmin(authUser, hasAdminRecord)
+      hasActiveAdminAccess ||
+      isAuthorizedAdmin(authUser, hasAdminClaim)
   );
   const isTeamAuthorized = Boolean(
     backendSession?.user?.isTeamAuthorized ||
       isAdminManager ||
+      (authUser?.emailVerified && authUser.appMetadata.role === 'TEAM') ||
       teamMembership?.status === 'ACTIVE'
   );
   const callerBranchId = isRootAdmin
     ? 'ALL'
     : normalizeBranchId(
-        backendSession?.user?.branchId || teamMembership?.branchId
+        backendSession?.user?.branchId ||
+          authUser?.appMetadata.branchId ||
+          teamMembership?.branchId
       );
   const callerBranchName = isRootAdmin
     ? 'ALL BRANCHES'
     : backendSession?.user?.branchName ||
+      authUser?.appMetadata.branchName ||
       teamMembership?.branchName ||
       resolveBranchShortLabel(callerBranchId, shopLocations);
 
-  const teamMembers = useMemo<TeamMemberRecord[]>(() => {
-    const byEmail = new Map<string, TeamMemberRecord>();
-    for (const member of firestoreTeamMembers) {
-      byEmail.set(member.email.toLowerCase(), member);
-    }
-    for (const bMember of backendTeamMembers) {
-      const prev = byEmail.get(bMember.email.toLowerCase());
-      byEmail.set(bMember.email.toLowerCase(), {
-        ...(prev ?? {}),
-        ...bMember,
-      });
-    }
-    return Array.from(byEmail.values());
-  }, [firestoreTeamMembers, backendTeamMembers]);
+  const teamMembers = useMemo<TeamMemberRecord[]>(
+    () => backendTeamMembers,
+    [backendTeamMembers]
+  );
 
-  const orders = useMemo<OrderRecordSummary[]>(() => {
-    const byOrderNumber = new Map<string, OrderRecordSummary>();
-    for (const order of firestoreOrders) {
-      byOrderNumber.set(order.orderNumber, order);
-    }
-    for (const bOrder of backendAdminOrders) {
-      const prev = byOrderNumber.get(bOrder.orderNumber);
-      const summary = backendOrderToSummary(bOrder);
-      byOrderNumber.set(bOrder.orderNumber, {
-        ...(prev ?? {}),
-        ...summary,
-      });
-    }
-    return Array.from(byOrderNumber.values()).sort(
-      (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
-    );
-  }, [firestoreOrders, backendAdminOrders]);
+  const orders = useMemo<OrderRecordSummary[]>(
+    () =>
+      backendAdminOrders
+        .map(backendOrderToSummary)
+        .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)),
+    [backendAdminOrders]
+  );
 
-  const mergedUserOrders = useMemo<OrderRecordSummary[]>(() => {
-    const backendByOrderNo = new Map(
-      backendMyOrders.map((b) => [b.orderNumber, b])
-    );
-    const seenOrderNumbers = new Set<string>();
-    const combined: OrderRecordSummary[] = userOrders.map((order) => {
-      seenOrderNumbers.add(order.orderNumber);
-      const backendMatch = backendByOrderNo.get(order.orderNumber);
-      if (!backendMatch) return order;
-      const summary = backendOrderToSummary(backendMatch);
-      return {
-        ...order,
-        ...summary,
-        customerPhone: summary.customerPhone || order.customerPhone,
-        deliveryNote: summary.deliveryNote || order.deliveryNote,
-      };
-    });
+  const mergedUserOrders = useMemo<OrderRecordSummary[]>(
+    () =>
+      backendMyOrders
+        .map(backendOrderToSummary)
+        .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)),
+    [backendMyOrders]
+  );
 
-    for (const bOrder of backendMyOrders) {
-      if (seenOrderNumbers.has(bOrder.orderNumber)) continue;
-      combined.push(backendOrderToSummary(bOrder));
-    }
+  const waitlistEntry = backendWaitlistEntry;
 
-    combined.sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
-    return combined;
-  }, [userOrders, backendMyOrders]);
+  const waitlistEntries = useMemo<ExclusiveWaitlistEntry[]>(
+    () =>
+      [...backendWaitlistEntries].sort(
+        (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
+      ),
+    [backendWaitlistEntries]
+  );
 
-  const waitlistEntry = backendWaitlistEntry ?? firestoreWaitlistEntry;
-
-  const waitlistEntries = useMemo<ExclusiveWaitlistEntry[]>(() => {
-    const byUserId = new Map<string, ExclusiveWaitlistEntry>();
-    for (const entry of firestoreWaitlistEntries) {
-      byUserId.set(entry.userId, entry);
-    }
-    for (const entry of backendWaitlistEntries) {
-      byUserId.set(entry.userId, entry);
-    }
-    return Array.from(byUserId.values()).sort(
-      (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
-    );
-  }, [firestoreWaitlistEntries, backendWaitlistEntries]);
-
+  const customerStats: CustomerStatsRecord | null = null;
   const topCustomerEval = useMemo(
     () =>
       evaluateTopCustomerEligibility(
-        mergedUserOrders.filter((o) => o.status !== 'CANCELLED'),
+        mergedUserOrders.filter(
+          (o) => o.status === 'COMPLETED' && o.paymentStatus === 'PAID'
+        ),
         customerStats
       ),
     [mergedUserOrders, customerStats]
@@ -472,9 +420,8 @@ export function useStorefrontSync() {
   };
 
   const handleRefreshAuthUser = async () => {
-    if (!auth.currentUser) return;
-    await auth.currentUser.reload();
-    setAuthUser(auth.currentUser);
+    const refreshed = await refreshCurrentBernosUser();
+    setAuthUser(refreshed);
     setAuthRevision((n) => n + 1);
   };
 
@@ -482,27 +429,6 @@ export function useStorefrontSync() {
     void refreshLookbookFrames();
     void refreshShopLocations();
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    void fetchPaymentConfig(activeShop.id)
-      .then((cfg) => {
-        if (
-          active &&
-          typeof cfg.usdToEtbRate === 'number' &&
-          Number.isFinite(cfg.usdToEtbRate) &&
-          cfg.usdToEtbRate > 0
-        ) {
-          setUsdToEtbRate(cfg.usdToEtbRate);
-        }
-      })
-      .catch(() => {
-        // Keep default USD/ETB rate
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeShop.id]);
 
   const refreshRemoteCatalog = async () => {
     try {
@@ -523,10 +449,38 @@ export function useStorefrontSync() {
         fetchProductStatsOnce().catch(() => null),
         fetchBackendCatalogStock().catch(() => null),
       ]);
-      if (nextStats) setFirestoreStatsMap(nextStats);
+      if (nextStats) setSupabaseStatsMap(nextStats);
       if (backendStock) setBackendStockMap(backendStock);
     } catch (err) {
       console.warn('Product stats refresh deferred:', err instanceof Error ? err.message : err);
+    }
+  };
+
+  const refreshTeamMembers = async () => {
+    if (!authReady || !authUser || !authUser.emailVerified || !isAdminManager) {
+      setBackendTeamMembers([]);
+      return;
+    }
+    try {
+      const members = await fetchTeamMembersFromBackend(
+        isRootAdmin ? undefined : callerBranchId
+      );
+      setBackendTeamMembers(
+        members.map((m) => ({
+          id: m.email.toLowerCase().replace(/[^a-z0-9_-]/g, '_'),
+          email: m.email,
+          name: m.name || m.email.split('@')[0] || 'Team Member',
+          role: m.role,
+          branchId: m.branchId,
+          branchName: m.branchName,
+          status: m.status,
+          addedBy: m.addedBy || 'backend',
+          addedByEmail: m.addedByEmail || '',
+          createdAtMs: m.createdAtMs,
+        }))
+      );
+    } catch (err) {
+      console.warn('Team members refresh deferred:', err instanceof Error ? err.message : err);
     }
   };
 
@@ -571,15 +525,24 @@ export function useStorefrontSync() {
 
   useEffect(() => {
     let cancelled = false;
+    const unsubClothes = subscribeToRemoteClothes(
+      (items) => {
+        if (!cancelled) setRemoteClothes(items);
+      },
+      (err) => {
+        console.warn('Catalog subscription deferred:', err instanceof Error ? err.message : err);
+      }
+    );
+    const unsubFits = subscribeToRemoteStyledFits(
+      (fits) => {
+        if (!cancelled) setRemoteStyledFits(fits);
+      },
+      (err) => {
+        console.warn('Styled fits subscription deferred:', err instanceof Error ? err.message : err);
+      }
+    );
+
     void Promise.all([
-      fetchRemoteClothesOnce().catch((err) => {
-        console.warn('Catalog initial load deferred:', err instanceof Error ? err.message : err);
-        return null;
-      }),
-      fetchRemoteStyledFitsOnce().catch((err) => {
-        console.warn('Styled fits initial load deferred:', err instanceof Error ? err.message : err);
-        return null;
-      }),
       fetchProductStatsOnce().catch((err) => {
         console.warn('Product stats initial load deferred:', err instanceof Error ? err.message : err);
         return null;
@@ -588,15 +551,15 @@ export function useStorefrontSync() {
         console.warn('Backend catalog stock initial load deferred:', err instanceof Error ? err.message : err);
         return null;
       }),
-    ]).then(([items, fits, nextStats, backendStock]) => {
+    ]).then(([nextStats, backendStock]) => {
       if (cancelled) return;
-      if (items) setRemoteClothes(items);
-      if (fits) setRemoteStyledFits(fits);
-      if (nextStats) setFirestoreStatsMap(nextStats);
+      if (nextStats) setSupabaseStatsMap(nextStats);
       if (backendStock) setBackendStockMap(backendStock);
     });
     return () => {
       cancelled = true;
+      unsubClothes();
+      unsubFits();
     };
   }, []);
 
@@ -612,7 +575,7 @@ export function useStorefrontSync() {
   }, [guestLikedIds]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+    const unsubscribe = onBernosAuthStateChanged((nextUser) => {
       const previouslySignedIn = wasSignedInRef.current;
       wasSignedInRef.current = Boolean(nextUser);
       setAuthUser(nextUser);
@@ -624,19 +587,11 @@ export function useStorefrontSync() {
           clearPersistedDeliverySelection();
         }
         setBackendSession(null);
-        setHasAdminRecord(false);
-        setHasRootClaim(false);
         setTeamMembership(null);
-        setFirestoreTeamMembers([]);
         setBackendTeamMembers([]);
-        setFirestoreOrders([]);
         setBackendAdminOrders([]);
-        setUserOrders([]);
         setBackendMyOrders([]);
-        setCustomerStats(null);
-        setFirestoreWaitlistEntry(null);
         setBackendWaitlistEntry(null);
-        setFirestoreWaitlistEntries([]);
         setBackendWaitlistEntries([]);
         setRemoteLikedIds(new Set());
         syncedLikesUidRef.current = null;
@@ -651,31 +606,19 @@ export function useStorefrontSync() {
   }, [authReady, authUser, isVerifiedMember]);
 
   useEffect(() => {
-    if (!authReady || !authUser || !authUser.emailVerified) {
-      setHasAdminRecord(false);
-      setHasRootClaim(false);
+    if (!authReady || !authUser || !isVerifiedMember) {
       setTeamMembership(null);
       setBackendSession(null);
       return;
     }
     let cancelled = false;
     void Promise.all([
-      authUser
-        .getIdTokenResult()
-        .then(
-          (res) =>
-            res.claims?.role === 'ROOT_ADMIN' || res.claims?.rootAdmin === true
-        )
-        .catch(() => false),
-      checkUserAdminRecord(authUser.uid).catch(() => false),
-      authUser.email
+      authUser.email && authUser.emailVerified
         ? checkOwnTeamMembership(authUser.email).catch(() => null)
         : Promise.resolve(null),
       fetchBackendSession().catch(() => null),
-    ]).then(([rootClaim, exists, membership, sessionInfo]) => {
+    ]).then(([membership, sessionInfo]) => {
       if (!cancelled) {
-        setHasRootClaim(rootClaim);
-        setHasAdminRecord(exists);
         setTeamMembership(membership);
         setBackendSession(sessionInfo);
       }
@@ -683,7 +626,7 @@ export function useStorefrontSync() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, authUser, authRevision]);
+  }, [authReady, authUser, isVerifiedMember, authRevision]);
 
   useEffect(() => {
     if (!authReady || !authUser || !isVerifiedMember) return;
@@ -695,26 +638,24 @@ export function useStorefrontSync() {
         const guestIds = Array.from(guestLikedIdsRef.current);
         const toSync = guestIds.filter((id) => !remoteSet.has(id));
         if (toSync.length > 0) {
-          void import('../utils/firebaseTeamStats').then(({ toggleProductLikeRemote }) =>
-            Promise.all(
-              toSync.map((productId) =>
-                toggleProductLikeRemote({
-                  productId,
-                  userId: uid,
-                  shouldLike: true,
-                })
-              )
-            ).then(() => {
-              setGuestLikedIds((prev) => {
-                const next = new Set(prev);
-                for (const id of toSync) {
-                  next.delete(id);
-                }
-                return next;
-              });
-              void refreshProductStats();
-            })
-          );
+          void Promise.all(
+            toSync.map((productId) =>
+              toggleProductLikeRemote({
+                productId,
+                userId: uid,
+                shouldLike: true,
+              })
+            )
+          ).then(() => {
+            setGuestLikedIds((prev) => {
+              const next = new Set(prev);
+              for (const id of toSync) {
+                next.delete(id);
+              }
+              return next;
+            });
+            void refreshProductStats();
+          });
         }
       }
     });
@@ -728,7 +669,6 @@ export function useStorefrontSync() {
       !authUser.emailVerified ||
       !isAdminManager
     ) {
-      setFirestoreTeamMembers([]);
       setBackendTeamMembers([]);
       return;
     }
@@ -753,29 +693,14 @@ export function useStorefrontSync() {
         }
       })
       .catch(() => undefined);
-    const unsubscribe =
-      hasFirestoreAdminAccess && authUser.email
-        ? subscribeToTeamRoster(
-            {
-              userEmail: authUser.email,
-              userUid: authUser.uid,
-              branchId: callerBranchId,
-              isRootAdmin,
-            },
-            (members) => setFirestoreTeamMembers(members),
-            () => setFirestoreTeamMembers([])
-          )
-        : () => undefined;
     return () => {
       cancelled = true;
-      unsubscribe();
     };
   }, [
     authReady,
     authUser,
     authRevision,
     isAdminManager,
-    hasFirestoreAdminAccess,
     isRootAdmin,
     callerBranchId,
   ]);
@@ -787,7 +712,6 @@ export function useStorefrontSync() {
       !authUser.emailVerified ||
       !isAdminManager
     ) {
-      setFirestoreOrders([]);
       setBackendAdminOrders([]);
       return;
     }
@@ -799,47 +723,25 @@ export function useStorefrontSync() {
         }
       })
       .catch(() => {
-        // Optional Firestore fallback when offline
+        // Optional when offline
       });
-    const unsubscribe =
-      hasFirestoreAdminAccess && authUser.email
-        ? subscribeToOrders(
-            {
-              userEmail: authUser.email,
-              userUid: authUser.uid,
-              isRootAdmin,
-              isAdminManager,
-              branchId: callerBranchId,
-            },
-            (nextOrders) => setFirestoreOrders(nextOrders),
-            () => setFirestoreOrders([])
-          )
-        : () => undefined;
     return () => {
       cancelled = true;
-      unsubscribe();
     };
   }, [
     authReady,
     authUser,
     authRevision,
     isAdminManager,
-    hasFirestoreAdminAccess,
     isRootAdmin,
     callerBranchId,
   ]);
 
   useEffect(() => {
     if (!authReady || !authUser || !isVerifiedMember) {
-      setUserOrders([]);
       setBackendMyOrders([]);
       return;
     }
-    const unsubscribe = subscribeToUserOrders(
-      authUser.uid,
-      (nextOrders) => setUserOrders(nextOrders),
-      () => setUserOrders([])
-    );
     let cancelled = false;
     void fetchMyOrdersFromBackend()
       .then((mine) => {
@@ -852,14 +754,11 @@ export function useStorefrontSync() {
       });
     return () => {
       cancelled = true;
-      unsubscribe();
     };
   }, [authReady, authUser, isVerifiedMember]);
 
   useEffect(() => {
     if (!authReady || !authUser || !isVerifiedMember) {
-      setCustomerStats(null);
-      setFirestoreWaitlistEntry(null);
       setBackendWaitlistEntry(null);
       return;
     }
@@ -871,22 +770,10 @@ export function useStorefrontSync() {
         }
       })
       .catch(() => {
-        // Optional Firestore fallback
+        // Optional fallback
       });
-    const unsubStats = subscribeToOwnCustomerStats(
-      authUser.uid,
-      (nextStats) => setCustomerStats(nextStats),
-      () => setCustomerStats(null)
-    );
-    const unsubWaitlist = subscribeToOwnWaitlistEntry(
-      authUser.uid,
-      (nextEntry) => setFirestoreWaitlistEntry(nextEntry),
-      () => setFirestoreWaitlistEntry(null)
-    );
     return () => {
       cancelled = true;
-      unsubStats();
-      unsubWaitlist();
     };
   }, [authReady, authUser, isVerifiedMember]);
 
@@ -897,7 +784,6 @@ export function useStorefrontSync() {
       !authUser.emailVerified ||
       !isAdminManager
     ) {
-      setFirestoreWaitlistEntries([]);
       setBackendWaitlistEntries([]);
       return;
     }
@@ -909,28 +795,12 @@ export function useStorefrontSync() {
         }
       })
       .catch(() => {
-        // Optional Firestore fallback
+        // Optional fallback
       });
-    const unsubscribe =
-      hasFirestoreAdminAccess && authUser.email
-        ? subscribeToExclusiveWaitlistAdmin(
-            { userEmail: authUser.email, userUid: authUser.uid, isRootAdmin },
-            (entries) => setFirestoreWaitlistEntries(entries),
-            () => setFirestoreWaitlistEntries([])
-          )
-        : () => undefined;
     return () => {
       cancelled = true;
-      unsubscribe();
     };
-  }, [
-    authReady,
-    authUser,
-    authRevision,
-    isAdminManager,
-    hasFirestoreAdminAccess,
-    isRootAdmin,
-  ]);
+  }, [authReady, authUser, authRevision, isAdminManager, isRootAdmin]);
 
   const likedProductIds = useMemo(() => {
     if (!authUser || !isVerifiedMember) return guestLikedIds;
@@ -953,7 +823,6 @@ export function useStorefrontSync() {
   }, [authUser, isVerifiedMember, remoteLikedIds, guestLikedIds]);
 
   return {
-    usdToEtbRate,
     remoteClothes,
     allClothes,
     remoteStyledFits,
@@ -986,10 +855,10 @@ export function useStorefrontSync() {
     unsyncedLikedIds,
     setGuestLikedIds,
     setRemoteLikedIds,
-    setUserOrders,
     setBackendMyOrders,
     refreshRemoteCatalog,
     refreshProductStats,
+    refreshTeamMembers,
     refreshAdminOrders,
     refreshWaitlist,
     refreshLookbookFrames,

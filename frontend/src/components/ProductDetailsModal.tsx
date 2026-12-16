@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { signInWithPopup, type User } from 'firebase/auth';
 import { motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -16,7 +15,7 @@ import {
   type FitProfile,
   type ProductItem,
 } from '../data/collection';
-import { auth, googleProvider } from '../firebase';
+import { signInWithGoogleSupabase, type BernosAuthUser } from '../supabase';
 import {
   getProductGalleryPhotos,
   MAX_CLOTH_TOTAL_IMAGES,
@@ -33,7 +32,6 @@ import {
   getAdjacentProduct,
   getSizeMeasurements,
   type BagEntry,
-  type DisplayCurrency,
 } from '../utils/catalog';
 import { ResponsiveImage } from './ResponsiveImage';
 import {
@@ -43,7 +41,7 @@ import {
 } from '../utils/flyToBag';
 import {
   getUserSecondaryContact,
-  isVerifiedFirebaseUser,
+  isVerifiedAuthUser,
 } from '../utils/authVerification';
 import {
   TOP_CUSTOMER_MIN_ORDERS,
@@ -55,7 +53,7 @@ import {
   deleteProductReviewRemote,
   subscribeToProductReviews,
   upsertProductReviewRemote,
-} from '../utils/firebaseReviews';
+} from '../utils/supabaseReviews';
 import {
   formatShortTimestamp,
   REVIEW_COMMENT_MAX,
@@ -79,7 +77,7 @@ interface ProductDetailsModalProps {
   bag?: BagEntry[];
   bagCount: number;
   bagPulseKey?: number;
-  user?: User | null;
+  user?: BernosAuthUser | null;
   userOrders?: OrderRecordSummary[];
   liked?: boolean;
   likesCount?: number;
@@ -90,8 +88,6 @@ interface ProductDetailsModalProps {
   onOpenAuth?: () => void;
   onToggleLike?: (productId: string) => void;
   disableEscape?: boolean;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
   subscribeReviews?: typeof subscribeToProductReviews;
 }
 
@@ -116,8 +112,6 @@ export function ProductDetailsModal({
   onOpenAuth,
   onToggleLike,
   disableEscape = false,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
   subscribeReviews = subscribeToProductReviews,
 }: ProductDetailsModalProps) {
   const [selectedSize, setSelectedSize] = useState<string>('');
@@ -170,7 +164,7 @@ export function ProductDetailsModal({
     return () => unsubscribe();
   }, [product, subscribeReviews]);
 
-  const isVerifiedMember = isVerifiedFirebaseUser(user);
+  const isVerifiedMember = isVerifiedAuthUser(user);
   const ownReview =
     isVerifiedMember && product
       ? reviews.find((item) => item.userId === user?.uid)
@@ -292,10 +286,10 @@ export function ProductDetailsModal({
     setSigningInReview(true);
     setReviewSubmitError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleSupabase();
     } catch {
       setReviewSubmitError(
-        'Google sign-in popup was closed. Retry to post a review.'
+        'Google sign-in could not start. Retry to post a review.'
       );
     } finally {
       setSigningInReview(false);
@@ -567,7 +561,7 @@ export function ProductDetailsModal({
                     {product.name}
                   </h2>
                   <span className="font-body text-[22px] leading-[1.2] tracking-[0.03em] text-[#101010] tabular-nums shrink-0">
-                    {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+                    {formatUsdPriceString(product.price)}
                   </span>
                 </div>
 
@@ -700,7 +694,7 @@ export function ProductDetailsModal({
                       ? `MAX AVAILABLE IN BAG (${effectiveStock})`
                       : justAdded
                         ? `ADDED SIZE ${activeSize} TO BAG`
-                        : `ADD TO BAG — ${formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}`}
+                        : `ADD TO BAG — ${formatUsdPriceString(product.price)}`}
               </button>
 
               <dl className="border-t border-[#101010]/15 pt-5 grid grid-cols-1 gap-3 text-[13px] leading-[1.4]">

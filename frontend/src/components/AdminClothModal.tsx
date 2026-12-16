@@ -1,5 +1,4 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   BarChart3,
   Check,
@@ -25,9 +24,11 @@ import {
   DEFAULT_SHOP_LOCATIONS,
   type ShopLocation,
 } from '../data/shops';
-import { auth, googleProvider } from '../firebase';
-import { DEFAULT_USD_TO_ETB_RATE } from '../../../shared/money';
-import type { DisplayCurrency } from '../../../shared/types';
+import {
+  signInWithGoogleSupabase,
+  signOutSupabase,
+  type BernosAuthUser,
+} from '../supabase';
 import {
   ADMIN_EMAIL,
   isAdminEmail,
@@ -106,7 +107,7 @@ export type AdminStudioTab = StudioWorkspaceTab;
 interface AdminClothModalProps {
   isOpen: boolean;
   onClose: () => void;
-  user: User | null;
+  user: BernosAuthUser | null;
   isTeamAuthorized: boolean;
   isAdminManager: boolean;
   isRootAdmin?: boolean;
@@ -122,8 +123,6 @@ interface AdminClothModalProps {
   teamMembers: TeamMemberRecord[];
   orders: OrderRecordSummary[];
   waitlistEntries: ExclusiveWaitlistEntry[];
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
   onCreateCloth: (payload: ClothDocumentWritePayload) => Promise<void>;
   onUpdateCloth?: (
     clothId: string,
@@ -188,15 +187,8 @@ interface AdminClothModalProps {
 }
 
 function getFriendlyAuthError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : '';
-  if (code === 'auth/popup-closed-by-user') {
-    return 'Google sign-in window was closed before completing.';
-  }
-  if (code === 'auth/popup-blocked') {
-    return 'Popup blocked by browser. Allow popups and try again.';
+  if (error instanceof Error && error.message.toLowerCase().includes('not configured')) {
+    return error.message;
   }
   return 'Could not authenticate with Google right now. Please try again.';
 }
@@ -219,8 +211,6 @@ export function AdminClothModal({
   teamMembers,
   orders,
   waitlistEntries,
-  displayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onCreateCloth,
   onUpdateCloth,
   onDeleteCloth,
@@ -464,7 +454,7 @@ export function AdminClothModal({
     setAuthSubmitting(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleSupabase();
     } catch (error) {
       setAuthError(getFriendlyAuthError(error));
     } finally {
@@ -478,7 +468,7 @@ export function AdminClothModal({
     try {
       clearLocalGuestOrders();
       clearPersistedDeliverySelection();
-      await signOut(auth);
+      await signOutSupabase();
     } catch (err) {
       console.warn('Sign out failed:', err instanceof Error ? err.message : err);
       setAuthError('Could not sign out right now.');
@@ -1500,11 +1490,7 @@ export function AdminClothModal({
                     />
                   </div>
                   <p className="font-display font-black text-[28px] sm:text-[34px] leading-[1] tracking-[-0.03em] text-[#101010] tabular-nums">
-                    {formatCurrency(
-                      summary.totalSalesRevenue,
-                      displayCurrency,
-                      usdToEtbRate
-                    )}
+                    {formatCurrency(summary.totalSalesRevenue)}
                   </p>
                   <p className="font-body text-[11px] text-[#101010]/70 tabular-nums">
                     {summary.totalUnitsSold} UNITS SOLD · {summary.totalOrdersCount}{' '}
@@ -1608,8 +1594,6 @@ export function AdminClothModal({
                 allProducts={allProducts}
                 remoteProducts={remoteProducts}
                 statsMap={statsMap}
-                displayCurrency={displayCurrency}
-                usdToEtbRate={usdToEtbRate}
                 onCreateCloth={onCreateCloth}
                 onUpdateCloth={onUpdateCloth}
                 onDeleteCloth={onDeleteCloth}

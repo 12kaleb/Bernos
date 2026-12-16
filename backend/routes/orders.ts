@@ -1,14 +1,16 @@
 import { Router, type RequestHandler } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import {
-  computeAuthoritativeCartPricing,
-  voidOrRefundBraintreeTransaction,
-} from '../payments.ts';
+import { computeAuthoritativeCartPricing } from '../payments.ts';
 import { sendOrderConfirmationEmail } from '../services/email.ts';
 import {
   buildPublicOrderView,
+  buildRedactedIdempotentOrderView,
+  canCallerViewIdempotentOrder,
+  cancelAndRefundOrder,
   canTransitionOrderStatus,
   checkGuestCodAbuseLimits,
+  CUSTOMER_CANCELLABLE_STATUSES,
+  extractRequiredIdempotencyKey,
   generateServerOrderId,
   generateServerOrderNumber,
   generateServerVerificationCode,
@@ -24,7 +26,6 @@ import {
 import {
   getAllProductStockSnapshot,
   reserveAndDecrementStock,
-  restoreStockForLines,
   updateProductStockLevel,
 } from '../services/stock.ts';
 import {
@@ -95,15 +96,24 @@ export function createOrdersRouter(params: {
   );
 
   // Authoritative Cash-on-Delivery Order Creation:
+  // - Requires Idempotency-Key and reserves lock synchronously before any await
   // - Never trusts client prices, totals, lineTotal, paymentStatus, IDs, or codes
-  // - Never upserts (409 on collision / duplicate idempotencyKey)
-  // - Validates & decrements server stock
-  // - Enforces guest COD per-phone & per-address open order caps
+  // - Never leaks verificationCode or PII on 409 idempotent duplicate responses
   router.post(
     '/orders',
     guestOrderLimiter,
     auth.attachOptionalAuth,
     async (req: AuthenticatedRequest, res) => {
+      const idempCheck = extractRequiredIdempotencyKey(req);
+      if (idempCheck.ok === false) {
+        res.status(400).json({
+          code: 'IDEMPOTENCY_KEY_REQUIRED',
+          error: idempCheck.error,
+        });
+        return;
+      }
+      const rawIdempotencyKey = idempCheck.key;
+
       const body = req.body ?? {};
       const customerName = sanitizeShortText(body.customerName, 80);
       const email = sanitizeShortText(body.email, 120).toLowerCase();
@@ -111,26 +121,22 @@ export function createOrdersRouter(params: {
       const shippingAddress = sanitizeShortText(body.shippingAddress, 240);
       const deliveryNote = sanitizeShortText(body.deliveryNote, 240);
       const fulfillmentType = body.fulfillmentType === 'PICKUP' ? 'PICKUP' : 'DELIVERY';
-      const rawIdempotencyKey =
-        sanitizeShortText(req.headers['idempotency-key'], 120) ||
-        sanitizeShortText(body.idempotencyKey, 120);
 
       if (fulfillmentType === 'PICKUP') {
         res.status(400).json({
           error:
-            'Studio pick-up orders must be paid online via PayPal Braintree or Chapa. Pay at the shop is not available.',
+            'Studio pick-up orders must be paid online via PayPal Braintree. Pay at the shop is not available.',
         });
         return;
       }
 
       if (
         body.paymentMethod === 'PAYPAL_BRAINTREE' ||
-        body.paymentMethod === 'CHAPA_TELEBIRR' ||
         body.paymentStatus === 'PAID'
       ) {
         res.status(400).json({
           error:
-            'Online paid orders must settle through /api/payments/braintree/checkout or /api/payments/chapa/initialize.',
+            'Online paid orders must settle through /api/payments/braintree/checkout.',
         });
         return;
       }
@@ -162,17 +168,32 @@ export function createOrdersRouter(params: {
         return;
       }
 
-      // Reject duplicate Idempotency-Key or duplicate explicit client id/verificationCode if supplied
-      if (rawIdempotencyKey) {
-        const dupIdemp = state.orders.find((o) => o.idempotencyKey === rawIdempotencyKey);
-        if (dupIdemp) {
-          res.status(409).json({
-            error: 'Duplicate order submission detected for this Idempotency-Key.',
-            order: dupIdemp,
-          });
-          return;
-        }
+      const existingIdemp = state.idempotencyRecords.find(
+        (rec) => rec.key === rawIdempotencyKey && rec.route === 'cod'
+      );
+      if (existingIdemp?.status === 'IN_PROGRESS') {
+        res.status(409).json({
+          code: 'CHECKOUT_IN_PROGRESS',
+          error: 'Order submission is already in progress for this Idempotency-Key.',
+        });
+        return;
       }
+
+      const dupOrder =
+        (existingIdemp
+          ? state.orders.find((o) => o.id === existingIdemp.orderId)
+          : undefined) ??
+        state.orders.find((o) => o.idempotencyKey === rawIdempotencyKey);
+      if (dupOrder) {
+        const canView = canCallerViewIdempotentOrder(dupOrder, req.caller, email);
+        res.status(409).json({
+          code: 'DUPLICATE_ORDER_SUBMISSION',
+          error: 'Duplicate order submission detected for this Idempotency-Key.',
+          ...(canView ? { order: buildRedactedIdempotentOrderView(dupOrder) } : {}),
+        });
+        return;
+      }
+
       if (typeof body.id === 'string' && body.id.trim()) {
         const collision = state.orders.some((o) => o.id === body.id.trim());
         if (collision) {
@@ -183,6 +204,7 @@ export function createOrdersRouter(params: {
 
       const caller = req.caller;
       const isVerifiedCaller = Boolean(caller?.isVerified);
+      const buyerUid = isVerifiedCaller && caller ? caller.uid : 'guest-web';
 
       // Guest COD abuse protections: valid phone required + open COD caps per phone & address
       if (!isVerifiedCaller) {
@@ -197,122 +219,167 @@ export function createOrdersRouter(params: {
         }
       }
 
-      let extraProducts;
+      // Reserve idempotency lock synchronously BEFORE any await
+      const lockCreatedAt = Date.now();
+      const orderId = generateServerOrderId();
+      state.idempotencyRecords.unshift({
+        key: rawIdempotencyKey,
+        route: 'cod',
+        orderId,
+        buyerUid,
+        email,
+        createdAtMs: lockCreatedAt,
+        updatedAtMs: lockCreatedAt,
+        status: 'IN_PROGRESS',
+      });
+      if (state.idempotencyRecords.length > 500) {
+        state.idempotencyRecords.length = 500;
+      }
+      saveBackendState(state);
+
+      let orderCommitted = false;
       try {
-        extraProducts = await resolveExtraCatalogProducts(rawItems);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'CATALOG_UNAVAILABLE') {
-          res.status(503).json({
-            code: 'CATALOG_UNAVAILABLE',
-            error: 'Catalog verification service temporarily unavailable. Please retry in a moment.',
+        let extraProducts;
+        try {
+          extraProducts = await resolveExtraCatalogProducts(rawItems);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'CATALOG_UNAVAILABLE') {
+            res.status(503).json({
+              code: 'CATALOG_UNAVAILABLE',
+              error: 'Catalog verification service temporarily unavailable. Please retry in a moment.',
+            });
+            return;
+          }
+          throw err;
+        }
+
+        let pricing;
+        try {
+          pricing = computeAuthoritativeCartPricing(rawItems, extraProducts);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          res.status(400).json({
+            error: msg.startsWith('UNKNOWN_PRODUCT:')
+              ? 'One or more garments could not be verified in the catalog.'
+              : msg.startsWith('INVALID_SIZE:') || msg.startsWith('MISSING_SIZE:')
+                ? 'One or more selected garment sizes are missing or invalid.'
+                : msg === 'CART_TOO_MANY_LINES' || msg === 'CART_MAX_QUANTITY_EXCEEDED' || msg.startsWith('INVALID_QUANTITY:')
+                  ? 'Order quantities exceed allowed checkout limits.'
+                  : 'Could not verify cart pricing.',
           });
           return;
         }
-        throw err;
-      }
 
-      let pricing;
-      try {
-        pricing = computeAuthoritativeCartPricing(rawItems, extraProducts);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        res.status(400).json({
-          error: msg.startsWith('UNKNOWN_PRODUCT:')
-            ? 'One or more garments could not be verified in the catalog.'
-            : msg.startsWith('INVALID_SIZE:') || msg.startsWith('MISSING_SIZE:')
-              ? 'One or more selected garment sizes are missing or invalid.'
-              : msg === 'CART_TOO_MANY_LINES' || msg === 'CART_MAX_QUANTITY_EXCEEDED' || msg.startsWith('INVALID_QUANTITY:')
-                ? 'Order quantities exceed allowed checkout limits.'
-                : 'Could not verify cart pricing.',
+        const freshState = loadBackendState();
+        const reservationLines = pricing.items.map((item) => ({
+          productId: item.productId,
+          size: item.size,
+          quantity: item.quantity,
+        }));
+        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
+        if (stockCheck.ok === false) {
+          res.status(409).json({
+            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
+          });
+          return;
+        }
+
+        const existingNumbers = new Set(freshState.orders.map((o) => o.orderNumber));
+        const existingCodes = new Set(freshState.orders.map((o) => o.verificationCode));
+        const orderNumber = generateServerOrderNumber(existingNumbers);
+        const verificationCode = generateServerVerificationCode(existingCodes);
+
+        const now = Date.now();
+        const initialStatus: ServerOrderStatus = isVerifiedCaller
+          ? 'CONFIRMED'
+          : 'AWAITING_STAFF_CONFIRMATION';
+
+        const record: ServerOrderRecord = {
+          id: orderId,
+          orderNumber,
+          buyerUid,
+          buyerAuthProvider: isVerifiedCaller && caller ? caller.provider : 'guest',
+          customerName,
+          email,
+          ...(customerPhone ? { customerPhone } : {}),
+          shippingAddress,
+          ...(deliveryNote ? { deliveryNote } : {}),
+          fulfillmentType: 'DELIVERY',
+          paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
+          paymentStatus: 'UNPAID_ON_ARRIVAL',
+          paymentGateway: 'COD',
+          branchId: branchInfo.branchId,
+          branchName: branchInfo.branchName,
+          verificationCode,
+          phoneConfirmed: isVerifiedCaller && Boolean(caller?.phoneNumber),
+          itemCount: pricing.itemCount,
+          subtotalCents: pricing.subtotalCents,
+          bundleDiscountCents: pricing.bundleDiscountCents,
+          shippingCents: 0,
+          driverDeliveryFeeCents: quote.driverDeliveryFeeCents,
+          totalCents: pricing.totalCents,
+          subtotal: pricing.subtotal,
+          bundleDiscount: pricing.bundleDiscount,
+          shipping: 0,
+          deliveryDistanceKm: quote.distanceKm,
+          driverDeliveryFee: Math.round(quote.driverDeliveryFeeCents) / 100,
+          total: pricing.total,
+          currency: 'USD',
+          ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
+          items: pricing.items,
+          status: initialStatus,
+          createdAtMs: now,
+          updatedAtMs: now,
+          isGuestOrder: !isVerifiedCaller,
+          idempotencyKey: rawIdempotencyKey,
+        };
+
+        freshState.orders.unshift(record);
+        const idRec = freshState.idempotencyRecords.find(
+          (rec) => rec.key === rawIdempotencyKey && rec.route === 'cod' && rec.orderId === orderId
+        );
+        if (idRec) {
+          idRec.status = 'COMPLETED';
+          idRec.updatedAtMs = now;
+        }
+        orderCommitted = true;
+
+        // Privacy protection: NEVER record verificationCode in audit logs
+        appendAuditLog(freshState, {
+          action: 'ORDER_CREATED',
+          actorUid: record.buyerUid,
+          actorLabel: isVerifiedCaller
+            ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
+            : `Guest (${customerName})`,
+          targetId: record.orderNumber,
+          branchId: branchInfo.branchId,
+          summary: `${record.orderNumber} · [${branchInfo.branchName}] · ${record.fulfillmentType} · ${record.status} · Goods $${record.total.toFixed(2)}${record.driverDeliveryFee > 0 ? ` + Driver $${record.driverDeliveryFee.toFixed(2)}` : ''}`,
         });
-        return;
-      }
+        saveBackendState(freshState);
 
-      const reservationLines = pricing.items.map((item) => ({
-        productId: item.productId,
-        size: item.size,
-        quantity: item.quantity,
-      }));
-      const stockCheck = reserveAndDecrementStock(state, reservationLines, extraProducts);
-      if (stockCheck.ok === false) {
-        res.status(409).json({
-          error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
+        void sendOrderConfirmationEmail({
+          order: record,
+          originUrl: resolvePublicOrigin(req),
+          disableEmailSend,
         });
-        return;
+
+        res.status(201).json({ order: record });
+      } finally {
+        if (!orderCommitted) {
+          const rollbackState = loadBackendState();
+          const idx = rollbackState.idempotencyRecords.findIndex(
+            (rec) =>
+              rec.key === rawIdempotencyKey &&
+              rec.route === 'cod' &&
+              rec.orderId === orderId &&
+              rec.status === 'IN_PROGRESS'
+          );
+          if (idx >= 0) {
+            rollbackState.idempotencyRecords.splice(idx, 1);
+            saveBackendState(rollbackState);
+          }
+        }
       }
-
-      const existingNumbers = new Set(state.orders.map((o) => o.orderNumber));
-      const existingCodes = new Set(state.orders.map((o) => o.verificationCode));
-      const orderId = generateServerOrderId();
-      const orderNumber = generateServerOrderNumber(existingNumbers);
-      const verificationCode = generateServerVerificationCode(existingCodes);
-
-      const now = Date.now();
-      const initialStatus: ServerOrderStatus = isVerifiedCaller
-        ? 'CONFIRMED'
-        : 'AWAITING_STAFF_CONFIRMATION';
-
-      const record: ServerOrderRecord = {
-        id: orderId,
-        orderNumber,
-        buyerUid: isVerifiedCaller && caller ? caller.uid : 'guest-web',
-        buyerAuthProvider: isVerifiedCaller && caller ? caller.provider : 'guest',
-        customerName,
-        email,
-        ...(customerPhone ? { customerPhone } : {}),
-        shippingAddress,
-        ...(deliveryNote ? { deliveryNote } : {}),
-        fulfillmentType: 'DELIVERY',
-        paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
-        paymentStatus: 'UNPAID_ON_ARRIVAL',
-        paymentGateway: 'COD',
-        branchId: branchInfo.branchId,
-        branchName: branchInfo.branchName,
-        verificationCode,
-        phoneConfirmed: isVerifiedCaller && Boolean(caller?.phoneNumber),
-        itemCount: pricing.itemCount,
-        subtotalCents: pricing.subtotalCents,
-        bundleDiscountCents: pricing.bundleDiscountCents,
-        shippingCents: 0,
-        driverDeliveryFeeCents: quote.driverDeliveryFeeCents,
-        totalCents: pricing.totalCents,
-        subtotal: pricing.subtotal,
-        bundleDiscount: pricing.bundleDiscount,
-        shipping: 0,
-        deliveryDistanceKm: quote.distanceKm,
-        driverDeliveryFee: Math.round(quote.driverDeliveryFeeCents) / 100,
-        total: pricing.total,
-        currency: branchInfo.country.toLowerCase() === 'ethiopia' ? 'ETB' : 'USD',
-        ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
-        items: pricing.items,
-        status: initialStatus,
-        createdAtMs: now,
-        updatedAtMs: now,
-        isGuestOrder: !isVerifiedCaller,
-        ...(rawIdempotencyKey ? { idempotencyKey: rawIdempotencyKey } : {}),
-      };
-
-      state.orders.unshift(record);
-      // Privacy protection: NEVER record verificationCode in audit logs
-      appendAuditLog(state, {
-        action: 'ORDER_CREATED',
-        actorUid: record.buyerUid,
-        actorLabel: isVerifiedCaller
-          ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
-          : `Guest (${customerName})`,
-        targetId: record.orderNumber,
-        branchId: branchInfo.branchId,
-        summary: `${record.orderNumber} · [${branchInfo.branchName}] · ${record.fulfillmentType} · ${record.status} · Goods $${record.total.toFixed(2)}${record.driverDeliveryFee > 0 ? ` + Driver $${record.driverDeliveryFee.toFixed(2)}` : ''}`,
-      });
-      saveBackendState(state);
-
-      void sendOrderConfirmationEmail({
-        order: record,
-        originUrl: resolvePublicOrigin(req),
-        disableEmailSend,
-      });
-
-      res.status(201).json({ order: record });
     }
   );
 
@@ -362,15 +429,14 @@ export function createOrdersRouter(params: {
       const reason = sanitizeShortText(req.body?.reason, 200) || 'Cancelled by request';
       const caller = req.caller!;
       const state = loadBackendState();
-      const idx = state.orders.findIndex(
+      const target = state.orders.find(
         (item) => item.id === orderId || item.orderNumber === orderId
       );
-      if (idx < 0) {
+      if (!target) {
         res.status(404).json({ error: 'Order record not found on server.' });
         return;
       }
 
-      const target = state.orders[idx]!;
       const isOwner = target.buyerUid === caller.uid;
       if (!caller.isAdminManager && !isOwner) {
         res.status(403).json({
@@ -388,96 +454,40 @@ export function createOrdersRouter(params: {
         });
         return;
       }
-      if (target.status === 'COMPLETED' && !caller.isAdminManager) {
-        res.status(400).json({ error: 'Completed orders can only be cancelled by an admin.' });
-        return;
-      }
       if (target.status === 'CANCELLED') {
         res.json({ order: target, alreadyCancelled: true });
         return;
       }
-
-      // Gateway Void/Refund when cancelling a PAID online Braintree order
-      let refundSummary = '';
-      let nextPaymentStatus = target.paymentStatus;
-      let refundReferenceId = target.refundReferenceId;
-      let refundedAtMs = target.refundedAtMs;
-
-      if (target.paymentMethod === 'PAYPAL_BRAINTREE' && target.paymentStatus === 'PAID') {
-        if (!target.braintreeTransactionId) {
-          res.status(409).json({
-            error: 'Paid Braintree order is missing a transaction ID for refund.',
-          });
-          return;
-        }
-        const refundOutcome = await voidOrRefundBraintreeTransaction(
-          target.braintreeTransactionId
-        );
-        if (!refundOutcome.ok && refundOutcome.action !== 'SKIPPED') {
-          res.status(502).json({
-            error: refundOutcome.error || 'Could not void/refund Braintree payment.',
-          });
-          return;
-        }
-        if (refundOutcome.ok) {
-          nextPaymentStatus = 'REFUNDED';
-          refundReferenceId = refundOutcome.refundId;
-          refundedAtMs = Date.now();
-          refundSummary = ` · ${refundOutcome.action} Braintree tx (${refundOutcome.refundId})`;
-          appendAuditLog(state, {
-            action:
-              refundOutcome.action === 'VOIDED'
-                ? 'BRAINTREE_TRANSACTION_VOIDED'
-                : 'BRAINTREE_TRANSACTION_REFUNDED',
-            actorUid: caller.uid,
-            actorLabel: caller.email || caller.uid,
-            targetId: target.orderNumber,
-            branchId: target.branchId || DEFAULT_BACKEND_SHOP_ID,
-            summary: `${refundOutcome.action} payment for ${target.orderNumber}`,
-          });
-        } else {
-          // If Braintree SDK credentials aren't configured in dev/test sandbox without keys,
-          // mark REFUND_PENDING / REFUNDED cleanly so restock doesn't leave inconsistent state.
-          nextPaymentStatus = 'CANCELLED';
-          refundSummary = ' · Gateway credentials absent (marked cancelled)';
-        }
-      } else if (target.paymentStatus !== 'PAID') {
-        nextPaymentStatus = 'CANCELLED';
+      if (target.status === 'COMPLETED' && !caller.isAdminManager) {
+        res.status(400).json({ error: 'Completed orders can only be cancelled by an admin.' });
+        return;
+      }
+      if (!caller.isAdminManager && !CUSTOMER_CANCELLABLE_STATUSES.has(target.status)) {
+        res.status(409).json({
+          code: 'ORDER_CANNOT_BE_CANCELLED_AT_STAGE',
+          error:
+            'Order is already ready for pickup or out for delivery and can no longer be cancelled online. Contact studio support.',
+        });
+        return;
       }
 
-      // Restore actual inventory units back into server productStock
-      const restoredUnits = restoreStockForLines(
+      const outcome = await cancelAndRefundOrder({
         state,
-        target.items.map((item) => ({
-          productId: item.productId,
-          size: item.size,
-          quantity: item.quantity,
-        }))
-      );
-
-      const now = Date.now();
-      const updated: ServerOrderRecord = {
-        ...target,
-        status: 'CANCELLED',
-        paymentStatus: nextPaymentStatus,
-        ...(refundReferenceId ? { refundReferenceId } : {}),
-        ...(refundedAtMs ? { refundedAtMs } : {}),
-        updatedAtMs: now,
-        cancelledAtMs: now,
-        cancelledBy: caller.email || caller.phoneNumber || caller.uid,
-        cancelReason: reason,
-      };
-      state.orders[idx] = updated;
-      appendAuditLog(state, {
-        action: 'ORDER_CANCELLED_RESTOCKED',
+        orderIdOrNumber: orderId,
         actorUid: caller.uid,
         actorLabel: caller.email || caller.phoneNumber || caller.uid,
-        targetId: updated.orderNumber,
-        branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
-        summary: `${updated.orderNumber} cancelled (${reason}); ${restoredUnits} unit(s) restored to stock${refundSummary}`,
+        reason,
       });
-      saveBackendState(state);
-      res.json({ order: updated, restoredUnits });
+      if (outcome.ok === false) {
+        res.status(outcome.status).json({ code: outcome.code, error: outcome.error });
+        return;
+      }
+
+      res.json({
+        order: outcome.order,
+        restoredUnits: outcome.restoredUnits,
+        ...(outcome.alreadyCancelled ? { alreadyCancelled: true } : {}),
+      });
     }
   );
 
@@ -541,7 +551,7 @@ export function createOrdersRouter(params: {
   router.patch(
     '/admin/orders/:id/status',
     auth.requireTeamAuth,
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
       const id = sanitizeShortText(req.params.id, 100);
       const nextStatus = req.body?.status;
@@ -573,41 +583,52 @@ export function createOrdersRouter(params: {
       });
 
       if (!transition.allowed) {
-        res.status(prev.status === 'COMPLETED' || prev.status === 'CANCELLED' || nextStatus === 'CANCELLED' ? 403 : 400).json({
-          error: transition.reason || 'Invalid order status transition.',
-        });
+        res
+          .status(
+            prev.status === 'COMPLETED' ||
+              prev.status === 'CANCELLED' ||
+              nextStatus === 'CANCELLED'
+              ? 403
+              : 400
+          )
+          .json({
+            error: transition.reason || 'Invalid order status transition.',
+          });
         return;
       }
 
-      let restoredUnits = 0;
-      if (nextStatus === 'CANCELLED' && prev.status !== 'CANCELLED') {
-        restoredUnits = restoreStockForLines(
+      if (nextStatus === 'CANCELLED') {
+        const reason =
+          sanitizeShortText(req.body?.reason, 200) || `Cancelled from ${prev.status} by Admin`;
+        const outcome = await cancelAndRefundOrder({
           state,
-          prev.items.map((item) => ({
-            productId: item.productId,
-            size: item.size,
-            quantity: item.quantity,
-          }))
-        );
+          orderIdOrNumber: prev.id,
+          actorUid: caller.uid,
+          actorLabel: caller.email || caller.uid,
+          reason,
+          auditPrefix: `Moved ${prev.status} -> CANCELLED:`,
+        });
+        if (outcome.ok === false) {
+          res.status(outcome.status).json({ code: outcome.code, error: outcome.error });
+          return;
+        }
+        res.json({ order: outcome.order, restoredUnits: outcome.restoredUnits });
+        return;
       }
 
       const updated: ServerOrderRecord = {
         ...prev,
         status: nextStatus,
         updatedAtMs: Date.now(),
-        ...(nextStatus === 'CANCELLED' ? { cancelledAtMs: Date.now(), cancelledBy: caller.email || caller.uid } : {}),
       };
       state.orders[idx] = updated;
       appendAuditLog(state, {
-        action:
-          nextStatus === 'CANCELLED'
-            ? 'ORDER_CANCELLED_RESTOCKED'
-            : 'ORDER_STATUS_UPDATED',
+        action: 'ORDER_STATUS_UPDATED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
         targetId: updated.orderNumber,
         branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
-        summary: `${updated.orderNumber} moved ${prev.status} -> ${nextStatus}${restoredUnits > 0 ? ` (${restoredUnits} restocked)` : ''}`,
+        summary: `${updated.orderNumber} moved ${prev.status} -> ${nextStatus}`,
       });
       saveBackendState(state);
       res.json({ order: updated });
@@ -674,16 +695,61 @@ export function createOrdersRouter(params: {
         });
         return;
       }
-      if (order.status === 'CANCELLED') {
-        res.status(400).json({ error: 'Cancelled orders cannot be handed off.' });
+      if (order.fulfillmentType !== 'DELIVERY') {
+        res.status(400).json({
+          code: 'NOT_DELIVERY_ORDER',
+          error: 'Courier handoff is only valid for delivery orders.',
+        });
+        return;
+      }
+      if (order.status === 'CANCELLED' || order.status === 'COMPLETED') {
+        res.status(409).json({
+          code: 'ORDER_FINALIZED',
+          error:
+            order.status === 'CANCELLED'
+              ? 'Cancelled orders cannot be handed off.'
+              : 'This delivery order has already been completed.',
+        });
+        return;
+      }
+      if (!verificationCode) {
+        res.status(400).json({
+          code: 'VERIFICATION_CODE_REQUIRED',
+          error: `Verification code is required to complete courier handoff for ${order.orderNumber}.`,
+        });
+        return;
+      }
+      if (order.verificationCode.toUpperCase() !== verificationCode) {
+        res.status(400).json({
+          code: 'VERIFICATION_CODE_MISMATCH',
+          error: `Verification code mismatch for ${order.orderNumber}.`,
+        });
         return;
       }
       if (
-        verificationCode &&
-        order.verificationCode.toUpperCase() !== verificationCode
+        order.paymentMethod === 'PAYPAL_BRAINTREE' &&
+        order.paymentStatus !== 'PAID'
       ) {
+        res.status(409).json({
+          code: 'ONLINE_PAYMENT_UNSETTLED',
+          error: `Online payment (${order.paymentMethod}) has not settled yet (${order.paymentStatus}).`,
+        });
+        return;
+      }
+
+      const transition = canTransitionOrderStatus({
+        fromStatus: order.status,
+        toStatus: 'COMPLETED',
+        fulfillmentType: order.fulfillmentType,
+        paymentStatus: order.paymentStatus,
+        isAdminManager: caller.isAdminManager,
+      });
+      if (!transition.allowed) {
         res.status(400).json({
-          error: `Verification code mismatch for ${order.orderNumber}.`,
+          code: 'INVALID_HANDOFF_STAGE',
+          error:
+            transition.reason ||
+            'Mark the order Out for Delivery or Shipped before completing courier handoff.',
         });
         return;
       }
@@ -691,8 +757,16 @@ export function createOrdersRouter(params: {
       const now = Date.now();
       const settled: ServerOrderRecord = {
         ...order,
-        paymentStatus: 'PAID',
-        paidAtMs: order.paidAtMs ?? now,
+        paymentStatus:
+          order.paymentMethod === 'PAY_CARRIER_AT_ARRIVAL' ||
+          order.paymentMethod === 'PAY_AT_PICKUP'
+            ? 'PAID'
+            : order.paymentStatus,
+        paidAtMs:
+          order.paymentMethod === 'PAY_CARRIER_AT_ARRIVAL' ||
+          order.paymentMethod === 'PAY_AT_PICKUP'
+            ? (order.paidAtMs ?? now)
+            : order.paidAtMs,
         status: 'COMPLETED',
         updatedAtMs: now,
         handoffSettledAtMs: now,
@@ -705,7 +779,7 @@ export function createOrdersRouter(params: {
         actorLabel: caller.email || caller.uid,
         targetId: settled.orderNumber,
         branchId: settled.branchId || DEFAULT_BACKEND_SHOP_ID,
-        summary: `Courier handoff settled ${settled.orderNumber} (${settled.paymentMethod === 'PAYPAL_BRAINTREE' || settled.paymentMethod === 'CHAPA_TELEBIRR' ? 'Goods pre-paid' : `Goods $${settled.total.toFixed(2)}`} + Driver $${settled.driverDeliveryFee.toFixed(2)})`,
+        summary: `Courier handoff settled ${settled.orderNumber} (${settled.paymentMethod === 'PAYPAL_BRAINTREE' ? 'Goods pre-paid' : `Goods $${settled.total.toFixed(2)}`} + Driver $${settled.driverDeliveryFee.toFixed(2)})`,
       });
       saveBackendState(state);
       res.json({ order: settled });

@@ -3,14 +3,70 @@ import type { RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { getServerEnv } from '../config/env.ts';
+import { extractSentryConnectOrigin } from '../services/sentry.ts';
 
 export function buildSecurityHelmet(): RequestHandler {
+  const env = getServerEnv();
+  const isDev = env.NODE_ENV !== 'production';
+  const sentryFrontendOrigin = extractSentryConnectOrigin(env.VITE_SENTRY_DSN);
   return helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        baseUri: ["'self'"],
+        objectSrc: ["'none'"],
+        scriptSrc: [
+          "'self'",
+          ...(isDev ? ["'unsafe-inline'", "'unsafe-eval'"] : []),
+          'https://js.braintreegateway.com',
+          'https://assets.braintreegateway.com',
+          'https://www.paypal.com',
+          'https://www.paypalobjects.com',
+        ],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://assets.braintreegateway.com'],
+        fontSrc: ["'self'", 'data:'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        connectSrc: [
+          "'self'",
+          ...(isDev ? ['ws:', 'wss:'] : []),
+          'https://*.supabase.co',
+          'wss://*.supabase.co',
+          'https://*.braintreegateway.com',
+          'https://*.braintree-api.com',
+          'https://api.sandbox.paypal.com',
+          'https://api.paypal.com',
+          'https://www.paypal.com',
+          'https://*.cardinalcommerce.com',
+          'https://api.mapbox.com',
+          'https://events.mapbox.com',
+          'https://*.sentry.io',
+          ...(sentryFrontendOrigin ? [sentryFrontendOrigin] : []),
+        ],
+        frameSrc: [
+          "'self'",
+          'https://*.braintreegateway.com',
+          'https://www.paypal.com',
+          'https://www.sandbox.paypal.com',
+          'https://*.cardinalcommerce.com',
+          'https://*.supabase.co',
+        ],
+        workerSrc: ["'self'", 'blob:'],
+        frameAncestors: isDev
+          ? [
+              "'self'",
+              'https://aistudio.google.com',
+              'https://*.googleusercontent.com',
+              'https://*.google.com',
+            ]
+          : ["'self'"],
+      },
+    },
     crossOriginEmbedderPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' },
     xContentTypeOptions: true,
-    frameguard: false,
+    // In non-production AI Studio preview iframes, frameAncestors constrains embedding;
+    // in production also enforce X-Frame-Options: SAMEORIGIN.
+    frameguard: isDev ? false : { action: 'sameorigin' },
   });
 }
 

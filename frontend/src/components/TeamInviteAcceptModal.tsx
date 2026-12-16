@@ -1,12 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  updateProfile,
-} from 'firebase/auth';
-import {
   AlertTriangle,
   CheckCircle2,
   Eye,
@@ -18,8 +11,15 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { auth } from '../firebase';
-import { isVerifiedFirebaseUser } from '../utils/authVerification';
+import {
+  getBernosAccessToken,
+  getCurrentBernosUser,
+  resendEmailVerificationSupabase,
+  sendPasswordResetSupabase,
+  signInWithEmailSupabase,
+  signUpWithEmailSupabase,
+} from '../supabase';
+import { isVerifiedAuthUser } from '../utils/authVerification';
 import {
   consumeTeamInviteToken,
   verifyTeamInviteToken,
@@ -153,37 +153,28 @@ export function TeamInviteAcceptModal({
       setErrorMessage(null);
       setNoticeMessage(null);
       try {
-        const cred = await signInWithEmailAndPassword(
-          auth,
-          inviteInfo.email,
-          password
-        );
-        if (!isVerifiedFirebaseUser(cred.user)) {
-          await sendEmailVerification(cred.user, {
-            url: window.location.origin,
-          }).catch(() => {
+        const res = await signInWithEmailSupabase(inviteInfo.email, password);
+        if (!isVerifiedAuthUser(res.user)) {
+          await resendEmailVerificationSupabase(inviteInfo.email).catch(() => {
             // Optional email verification resend
           });
           setEmailVerifiedNow(false);
           setSetupCompleted(true);
           return;
         }
-        const idToken = await cred.user.getIdToken(true);
-        const consumed = await consumeTeamInviteToken(inviteToken, idToken);
+        const accessToken = res.accessToken || (await getBernosAccessToken(true));
+        if (!accessToken) {
+          throw new Error('Could not establish a verified session token.');
+        }
+        const consumed = await consumeTeamInviteToken(inviteToken, accessToken);
         await onRefreshUser();
-        setEmailVerifiedNow(consumed.emailVerified || isVerifiedFirebaseUser(cred.user));
+        setEmailVerifiedNow(consumed.emailVerified || isVerifiedAuthUser(res.user));
         setSetupCompleted(true);
       } catch (error) {
-        const code =
-          typeof error === 'object' && error !== null && 'code' in error
-            ? String((error as { code?: unknown }).code)
-            : '';
-        if (
-          code === 'auth/invalid-credential' ||
-          code === 'auth/wrong-password'
-        ) {
+        const msg = error instanceof Error ? error.message.toLowerCase() : '';
+        if (msg.includes('invalid login credentials') || msg.includes('wrong password')) {
           setErrorMessage(
-            'Incorrect password for this existing Firebase account. Use "SEND PASSWORD RESET EMAIL" below to set a new password.'
+            'Incorrect password for this existing account. Use "SEND PASSWORD RESET EMAIL" below to set a new password.'
           );
         } else {
           setErrorMessage(
@@ -217,44 +208,37 @@ export function TeamInviteAcceptModal({
     setNoticeMessage(null);
 
     try {
-      const cred = await createUserWithEmailAndPassword(
-        auth,
-        inviteInfo.email,
-        password
-      );
-      await updateProfile(cred.user, {
+      const res = await signUpWithEmailSupabase({
+        email: inviteInfo.email,
+        password,
         displayName: inviteInfo.name,
-      }).catch(() => {
-        // Non-blocking profile update
-      });
-      await sendEmailVerification(cred.user, {
-        url: window.location.origin,
       });
 
-      if (isVerifiedFirebaseUser(cred.user)) {
-        const idToken = await cred.user.getIdToken(true);
-        const consumed = await consumeTeamInviteToken(inviteToken, idToken);
-        await onRefreshUser();
-        setEmailVerifiedNow(consumed.emailVerified || isVerifiedFirebaseUser(cred.user));
+      if (isVerifiedAuthUser(res.user) && (res.accessToken || (await getBernosAccessToken(true)))) {
+        const token = res.accessToken || (await getBernosAccessToken(true));
+        if (token) {
+          const consumed = await consumeTeamInviteToken(inviteToken, token);
+          await onRefreshUser();
+          setEmailVerifiedNow(consumed.emailVerified || isVerifiedAuthUser(res.user));
+        } else {
+          setEmailVerifiedNow(false);
+        }
       } else {
         setEmailVerifiedNow(false);
       }
       setSetupCompleted(true);
     } catch (error) {
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/email-already-in-use') {
+      const msg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (msg.includes('already registered') || msg.includes('already exists')) {
         setExistingAccountMode(true);
         setErrorMessage(
-          'Could not create a new credential for that email. If this email already has a Bernos login, sign in with your password below or send a password reset link.'
+          'This email already has a Bernos login. Sign in with your password below or send a password reset link.'
         );
-      } else if (code === 'auth/weak-password') {
+      } else if (msg.includes('password') && msg.includes('weak')) {
         setErrorMessage('Password is too weak. Satisfy all 7 security rules above.');
-      } else if (code === 'auth/operation-not-allowed') {
+      } else if (msg.includes('provider') && msg.includes('disabled')) {
         setErrorMessage(
-          'Email/Password sign-in must be enabled in Firebase Console -> Authentication -> Sign-in method.'
+          'Email/Password sign-in must be enabled in Supabase Dashboard -> Authentication -> Providers.'
         );
       } else {
         setErrorMessage(
@@ -274,9 +258,7 @@ export function TeamInviteAcceptModal({
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await sendPasswordResetEmail(auth, inviteInfo.email, {
-        url: window.location.href,
-      });
+      await sendPasswordResetSupabase(inviteInfo.email);
       setNoticeMessage(
         `Password reset email sent to ${inviteInfo.email}. Follow the link in your inbox to set a new password, then sign in above.`
       );
@@ -296,24 +278,31 @@ export function TeamInviteAcceptModal({
     setNoticeMessage(null);
     try {
       await onRefreshUser();
-      const verified = isVerifiedFirebaseUser(auth.currentUser);
+      const currentUser = await getCurrentBernosUser();
+      const verified = isVerifiedAuthUser(currentUser);
       setEmailVerifiedNow(verified);
-      if (verified && auth.currentUser) {
-        const idToken = await auth.currentUser.getIdToken(true);
-        await consumeTeamInviteToken(inviteToken, idToken);
+      if (verified && currentUser) {
+        const accessToken = await getBernosAccessToken(true);
+        if (!accessToken) {
+          setNoticeMessage(
+            'Email verified! Sign in with your new password to activate Studio access.'
+          );
+          return;
+        }
+        await consumeTeamInviteToken(inviteToken, accessToken);
         await onRefreshUser();
         onClose();
         onOpenStudio();
       } else {
         setNoticeMessage(
-          'Email verification is still pending. Click the verification link Firebase sent to your inbox, then tap refresh again.'
+          'Email verification is still pending. Click the verification link sent to your inbox, then tap refresh again.'
         );
       }
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Could not refresh your Firebase verification status.'
+          : 'Could not refresh your email verification status.'
       );
     } finally {
       setSubmitting(false);
@@ -321,15 +310,14 @@ export function TeamInviteAcceptModal({
   };
 
   const handleResendVerification = async () => {
-    if (!auth.currentUser || submitting) return;
+    const email = inviteInfo?.email;
+    if (!email || submitting) return;
     setSubmitting(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await sendEmailVerification(auth.currentUser, {
-        url: window.location.origin,
-      });
-      setNoticeMessage(`Verification email re-sent to ${auth.currentUser.email}.`);
+      await resendEmailVerificationSupabase(email);
+      setNoticeMessage(`Verification email re-sent to ${email}.`);
     } catch {
       setErrorMessage('Could not resend verification email right now. Wait a moment and retry.');
     } finally {
@@ -454,7 +442,7 @@ export function TeamInviteAcceptModal({
                       aria-hidden="true"
                     />
                     <p className="font-body text-[12px] leading-[1.45] text-[#101010]/85">
-                      Firebase sent a one-click email verification link to{' '}
+                      Supabase sent a one-click email verification link to{' '}
                       <strong>{inviteInfo.email}</strong>. Verify your email address to activate{' '}
                       <strong>{inviteInfo.role}</strong> permissions in the Studio Workspace.
                     </p>

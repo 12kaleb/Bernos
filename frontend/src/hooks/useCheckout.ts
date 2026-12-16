@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, type FormEvent } from 'react';
-import { signInWithPopup, type User } from 'firebase/auth';
 import type { BraintreeDropinInstance } from 'braintree-web-drop-in';
 import type { ProductItem } from '../data/collection';
 import type { ShopLocation } from '../data/shops';
-import type { DisplayCurrency } from '../../../shared/types';
-import { auth, googleProvider } from '../firebase';
+import { signInWithGoogleSupabase, type BernosAuthUser } from '../supabase';
 import {
   clearPersistedDeliverySelection,
   DELIVERY_SELECTION_STORAGE_KEY,
@@ -14,14 +12,13 @@ import {
   type OrderRecordSummary,
   type ProductStatsRecord,
 } from '../utils/adminOperations';
-import { isVerifiedFirebaseUser } from '../utils/authVerification';
+import { isVerifiedAuthUser } from '../utils/authVerification';
 import {
   ApiRequestError,
   checkoutWithBraintreeOnBackend,
   createIdempotencyKey,
   fetchBraintreeClientToken,
   fetchPaymentConfig,
-  initializeChapaCheckoutOnBackend,
   recordOrderToBackend,
   type BackendOrderRecord,
   type BackendPaymentConfig,
@@ -93,11 +90,9 @@ function loadPersistedDeliverySelection(): PersistedDeliverySelection | null {
     const savedFulfillment: FulfillmentType =
       parsed.fulfillmentType === 'PICKUP' ? 'PICKUP' : 'DELIVERY';
     const rawChoice: CheckoutPaymentChoice =
-      parsed.paymentChoice === 'CHAPA_TELEBIRR'
-        ? 'CHAPA_TELEBIRR'
-        : parsed.paymentChoice === 'PAYPAL_BRAINTREE'
-          ? 'PAYPAL_BRAINTREE'
-          : 'PAY_ON_ARRIVAL';
+      parsed.paymentChoice === 'PAYPAL_BRAINTREE'
+        ? 'PAYPAL_BRAINTREE'
+        : 'PAY_ON_ARRIVAL';
     return {
       shopId:
         typeof parsed.shopId === 'string' && parsed.shopId.trim()
@@ -199,9 +194,7 @@ export interface CheckoutServiceDeps {
   fetchPaymentConfig?: typeof fetchPaymentConfig;
   fetchBraintreeClientToken?: typeof fetchBraintreeClientToken;
   checkoutWithBraintreeOnBackend?: typeof checkoutWithBraintreeOnBackend;
-  initializeChapaCheckoutOnBackend?: typeof initializeChapaCheckoutOnBackend;
   recordOrderToBackend?: typeof recordOrderToBackend;
-  redirectToUrl?: (url: string) => void;
 }
 
 interface CheckoutState {
@@ -235,7 +228,7 @@ type CheckoutAction =
   | { type: 'RESET_FOR_CLOSE' }
   | { type: 'OPEN_DRAWER_RESET_CONFIRMED' }
   | { type: 'SET_RECENT_LOCAL_ORDERS'; orders: OrderRecordSummary[] }
-  | { type: 'SET_FULFILLMENT'; fulfillmentType: FulfillmentType; gateway: 'CHAPA' | 'PAYPAL_BRAINTREE' }
+  | { type: 'SET_FULFILLMENT'; fulfillmentType: FulfillmentType }
   | { type: 'SET_PAYMENT_CHOICE'; paymentChoice: CheckoutPaymentChoice }
   | { type: 'PAYMENT_CONFIG_LOADING'; loading: boolean }
   | { type: 'PAYMENT_CONFIG_LOADED'; config: BackendPaymentConfig | null }
@@ -329,11 +322,7 @@ function checkoutReducer(
     case 'SET_FULFILLMENT': {
       const nextPaymentChoice =
         action.fulfillmentType === 'PICKUP'
-          ? resolvePaymentChoiceForFulfillment(
-              'PICKUP',
-              state.paymentChoice,
-              action.gateway
-            )
+          ? resolvePaymentChoiceForFulfillment('PICKUP', state.paymentChoice)
           : state.paymentChoice;
       return {
         ...state,
@@ -371,9 +360,7 @@ function checkoutReducer(
         state.paymentChoice === 'PAY_ON_ARRIVAL' &&
         state.fulfillmentType === 'DELIVERY'
           ? state.paymentChoice
-          : cfg.activeBranchGateway === 'CHAPA'
-            ? 'CHAPA_TELEBIRR'
-            : 'PAYPAL_BRAINTREE';
+          : 'PAYPAL_BRAINTREE';
       return {
         ...state,
         paymentConfig: cfg,
@@ -516,11 +503,9 @@ export interface UseCheckoutParams {
   shopsLoaded: boolean;
   products: ProductItem[];
   bag: BagEntry[];
-  authUser: User | null;
+  authUser: BernosAuthUser | null;
   statsMap: Record<string, ProductStatsRecord>;
   hasExclusiveAccess: boolean;
-  displayCurrency: DisplayCurrency;
-  usdToEtbRate: number;
   onOpenAuth?: () => void;
   onOrderRecorded?: (
     order: BackendOrderRecord
@@ -540,8 +525,6 @@ export function useCheckout({
   authUser,
   statsMap,
   hasExclusiveAccess,
-  displayCurrency,
-  usdToEtbRate,
   onOpenAuth,
   onOrderRecorded,
   onRemoveItem,
@@ -560,15 +543,6 @@ export function useCheckout({
   const servicesRef = useRef(services);
   servicesRef.current = services;
 
-  const redirectToUrl = (url: string) => {
-    if (servicesRef.current?.redirectToUrl) {
-      servicesRef.current.redirectToUrl(url);
-    } else {
-      window.location.assign(url);
-    }
-  };
-
-  const effectiveRate = state.paymentConfig?.usdToEtbRate ?? usdToEtbRate;
   const parsedDistanceKm = parseDeliveryDistanceInput(state.form.distanceKm);
   const hasPickedMapDistance = parsedDistanceKm !== null;
   const isOutOfDeliveryZone =
@@ -588,14 +562,7 @@ export function useCheckout({
     statsMap,
     hasExclusiveAccess
   );
-  const isVerifiedMember = isVerifiedFirebaseUser(authUser);
-
-  const activeBranchGateway: 'CHAPA' | 'PAYPAL_BRAINTREE' =
-    state.paymentConfig?.activeBranchGateway ??
-    (activeShop.country.toLowerCase() === 'ethiopia' ||
-    activeShop.id.startsWith('addis')
-      ? 'CHAPA'
-      : 'PAYPAL_BRAINTREE');
+  const isVerifiedMember = isVerifiedAuthUser(authUser);
 
   // Keep idempotency key stable for the same cart/shop/fulfillment/payment intent;
   // only rotate when checkout payload parameters actually change.
@@ -810,12 +777,12 @@ export function useCheckout({
     dispatch({ type: 'SET_SIGNING_IN', signingIn: true });
     dispatch({ type: 'SET_CHECKOUT_ERROR', error: null });
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleSupabase();
     } catch {
       dispatch({
         type: 'SET_CHECKOUT_ERROR',
         error:
-          'Google sign-in popup was cancelled. You can retry or complete guest checkout.',
+          'Google sign-in could not be started. You can retry or complete guest checkout.',
       });
     } finally {
       dispatch({ type: 'SET_SIGNING_IN', signingIn: false });
@@ -996,18 +963,11 @@ export function useCheckout({
       ) {
         dispatch({
           type: 'SET_PAYMENT_CHOICE',
-          paymentChoice:
-            activeBranchGateway === 'CHAPA'
-              ? 'CHAPA_TELEBIRR'
-              : 'PAYPAL_BRAINTREE',
+          paymentChoice: 'PAYPAL_BRAINTREE',
         });
         dispatch({
           type: 'SET_CHECKOUT_ERROR',
-          error: `Studio pick-up orders must be paid online via ${
-            activeBranchGateway === 'CHAPA'
-              ? 'Chapa / Telebirr'
-              : 'PayPal / Braintree'
-          }.`,
+          error: 'Studio pick-up orders must be paid online via PayPal / Braintree.',
         });
         return;
       }
@@ -1024,7 +984,6 @@ export function useCheckout({
         branchName: activeShop.name,
         deliveryDistanceKm: totals.deliveryDistanceKm,
         deliveryCoordinates,
-        currency: displayCurrency,
         idempotencyKey: activeIdempotencyKey,
         items: detailedItems.map((item) => ({
           productId: item.product.id,
@@ -1035,68 +994,6 @@ export function useCheckout({
           ...(item.entry.bundleId ? { bundleId: item.entry.bundleId } : {}),
         })),
       };
-
-      if (state.paymentChoice === 'CHAPA_TELEBIRR') {
-        if (!state.paymentConfig?.chapaConfigured) {
-          dispatch({
-            type: 'SET_CHECKOUT_ERROR',
-            error:
-              'Chapa Telebirr is not configured yet (missing CHAPA_SECRET_KEY). Switch to Delivery + Pay on Arrival or ask an admin to configure Chapa.',
-          });
-          return;
-        }
-        dispatch({ type: 'SET_SUBMITTING', submitting: true });
-        dispatch({ type: 'SET_CHECKOUT_ERROR', error: null });
-        try {
-          const initChapa =
-            servicesRef.current?.initializeChapaCheckoutOnBackend ??
-            initializeChapaCheckoutOnBackend;
-          const res = await initChapa(basePayload);
-          saveLocalGuestOrder({
-            id: res.order.id,
-            orderNumber: res.order.orderNumber,
-            buyerUid: res.order.buyerUid || 'guest-local',
-            customerName: res.order.customerName,
-            email: res.order.email,
-            customerPhone: res.order.customerPhone,
-            shippingAddress: res.order.shippingAddress,
-            deliveryNote: res.order.deliveryNote,
-            fulfillmentType: res.order.fulfillmentType,
-            branchId: res.order.branchId,
-            branchName: res.order.branchName,
-            paymentMethod: res.order.paymentMethod,
-            paymentStatus: res.order.paymentStatus,
-            verificationCode: res.order.verificationCode,
-            itemCount: res.order.itemCount,
-            subtotal: res.order.subtotal,
-            bundleDiscount: res.order.bundleDiscount,
-            shipping: res.order.shipping,
-            deliveryDistanceKm: res.order.deliveryDistanceKm,
-            driverDeliveryFee: res.order.driverDeliveryFee,
-            deliveryCoordinates: res.order.deliveryCoordinates,
-            total: res.order.total,
-            items: res.order.items,
-            status: res.order.status,
-            createdAtMs: res.order.createdAtMs,
-          });
-          clearPersistedDeliverySelection();
-          onClearBag();
-          redirectToUrl(res.checkoutUrl);
-        } catch (err) {
-          dispatch({
-            type: 'SET_CHECKOUT_ERROR',
-            error:
-              err instanceof Error
-                ? err.message
-                : 'Could not initialize Chapa Telebirr payment right now.',
-          });
-          if (!shouldPreserveIdempotencyKeyOnError(err)) {
-            idempotencyKeyRef.current = createIdempotencyKey();
-          }
-          dispatch({ type: 'SET_SUBMITTING', submitting: false });
-        }
-        return;
-      }
 
       if (state.paymentChoice === 'PAYPAL_BRAINTREE') {
         if (!state.paymentConfig?.braintreeConfigured) {
@@ -1176,8 +1073,7 @@ export function useCheckout({
           ...basePayload,
           paymentMethod: getPaymentMethodForFulfillment(
             state.fulfillmentType,
-            state.paymentChoice,
-            activeBranchGateway
+            state.paymentChoice
           ),
         });
         await finalizeConfirmedServerOrder(serverOrder);
@@ -1208,11 +1104,8 @@ export function useCheckout({
       statsMap,
       hasExclusiveAccess,
       activeShop,
-      activeBranchGateway,
       totals.deliveryDistanceKm,
-      displayCurrency,
       detailedItems,
-      onClearBag,
       finalizeConfirmedServerOrder,
     ]
   );
@@ -1239,7 +1132,6 @@ export function useCheckout({
     selectedMapPoint: state.selectedMapPoint,
     selectedMapLabel: state.selectedMapLabel,
     showBagMap: state.showBagMap,
-    effectiveRate,
     parsedDistanceKm,
     hasPickedMapDistance,
     isOutOfDeliveryZone,
@@ -1268,15 +1160,13 @@ export function useCheckout({
       dispatch({
         type: 'SET_FULFILLMENT',
         fulfillmentType: nextMode,
-        gateway: activeBranchGateway,
       }),
     handleSelectPaymentChoice: (nextChoice: CheckoutPaymentChoice) =>
       dispatch({
         type: 'SET_PAYMENT_CHOICE',
         paymentChoice: resolvePaymentChoiceForFulfillment(
           state.fulfillmentType,
-          nextChoice,
-          activeBranchGateway
+          nextChoice
         ),
       }),
     handleMapboxLocationSelect: (location: SelectedDeliveryLocation) =>

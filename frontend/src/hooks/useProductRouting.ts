@@ -6,6 +6,11 @@ import {
   parseStorefrontPath,
 } from '../utils/router';
 
+type PendingUrlSyncTarget =
+  | { type: 'PRODUCT'; productId: string }
+  | { type: 'PRIVACY' }
+  | null;
+
 export function useProductRouting(params: {
   products: ProductItem[];
   selectedProduct: ProductItem | null;
@@ -21,12 +26,14 @@ export function useProductRouting(params: {
     setIsPrivacyOpen,
   } = params;
   const hasHydratedUrlRef = useRef(false);
+  const pendingTargetRef = useRef<PendingUrlSyncTarget>(null);
 
   // Sync URL -> initial state + browser Back/Forward popstate
   useEffect(() => {
     const syncFromUrl = () => {
       const route = parseStorefrontPath(window.location.pathname);
       if (route.type === 'PRIVACY') {
+        pendingTargetRef.current = { type: 'PRIVACY' };
         setSelectedProduct(null);
         setIsPrivacyOpen(true);
         hasHydratedUrlRef.current = true;
@@ -34,6 +41,11 @@ export function useProductRouting(params: {
       }
       if (route.type === 'PRODUCT' && route.productId) {
         const matched = products.find((p) => p.id === route.productId) ?? null;
+        if (matched) {
+          pendingTargetRef.current = { type: 'PRODUCT', productId: matched.id };
+        } else {
+          pendingTargetRef.current = null;
+        }
         setIsPrivacyOpen(false);
         setSelectedProduct(matched);
         if (matched || products.length > 0) {
@@ -41,6 +53,7 @@ export function useProductRouting(params: {
         }
         return;
       }
+      pendingTargetRef.current = null;
       setIsPrivacyOpen(false);
       setSelectedProduct(null);
       hasHydratedUrlRef.current = true;
@@ -56,6 +69,21 @@ export function useProductRouting(params: {
     if (!hasHydratedUrlRef.current) {
       return;
     }
+
+    const pending = pendingTargetRef.current;
+    if (pending) {
+      if (pending.type === 'PRIVACY' && !isPrivacyOpen) {
+        return;
+      }
+      if (
+        pending.type === 'PRODUCT' &&
+        selectedProduct?.id !== pending.productId
+      ) {
+        return;
+      }
+      pendingTargetRef.current = null;
+    }
+
     const origin = window.location.origin;
     let targetPath = '/';
     let title = 'Bernos — Not made to fit in';

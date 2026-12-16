@@ -14,10 +14,7 @@ import {
   getEffectiveProductStock,
   type ProductStatsRecord,
 } from '../utils/adminOperations';
-import {
-  formatUsdPriceString,
-  type DisplayCurrency,
-} from '../utils/catalog';
+import { formatUsdPriceString } from '../utils/catalog';
 import { getSequentialScrollRange } from '../utils/navigation';
 import { ResponsiveImage } from './ResponsiveImage';
 
@@ -29,8 +26,6 @@ interface DropSectionProps {
   likedProductIds?: Set<string>;
   unsyncedLikedIds?: Set<string>;
   onToggleLike?: (productId: string) => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }
 
 function DropCard({
@@ -45,8 +40,6 @@ function DropCard({
   likesCount,
   stockCount,
   onToggleLike,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: {
   product: ProductItem;
   index: number;
@@ -59,8 +52,6 @@ function DropCard({
   likesCount: number;
   stockCount: number;
   onToggleLike?: (productId: string) => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }) {
   const isSoldOut = stockCount <= 0;
   const [imageError, setImageError] = useState(false);
@@ -164,7 +155,7 @@ function DropCard({
               {product.name}
             </h3>
             <span className="font-body text-[16px] sm:text-[18px] leading-[1.2] tracking-[0.03em] text-[#101010] tabular-nums shrink-0">
-              {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+              {formatUsdPriceString(product.price)}
             </span>
           </div>
 
@@ -233,8 +224,6 @@ export function DropSection({
   likedProductIds,
   unsyncedLikedIds,
   onToggleLike,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: DropSectionProps) {
   const sectionRef = useRef<HTMLElement>(null);
   const prefersReducedMotion = Boolean(useReducedMotion());
@@ -304,8 +293,6 @@ export function DropSection({
                 )}
                 stockCount={getEffectiveProductStock(product, statsMap)}
                 onToggleLike={onToggleLike}
-                displayCurrency={displayCurrency}
-                usdToEtbRate={usdToEtbRate}
               />
             ))}
           </div>

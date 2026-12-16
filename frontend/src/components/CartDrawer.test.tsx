@@ -60,16 +60,12 @@ const sampleBag = [
 
 const mockPaymentConfig: import('../utils/backendApi').BackendPaymentConfig = {
   braintreeConfigured: true,
-  chapaConfigured: false,
-  activeBranchGateway: 'PAYPAL_BRAINTREE',
   gateway: 'PAYPAL_BRAINTREE',
   currency: 'usd',
-  usdToEtbRate: 135,
   mode: 'sandbox',
   methods: ['PAY_ON_ARRIVAL', 'PAYPAL_BRAINTREE'],
   supportsPayPal: true,
   supportsCard: true,
-  supportsChapaTelebirr: false,
 };
 
 function makeServerOrder(
@@ -294,8 +290,6 @@ test('useCheckout preserves Braintree idempotencyKey across timeout retries and 
       authUser: null,
       statsMap: {},
       hasExclusiveAccess: true,
-      displayCurrency: 'USD',
-      usdToEtbRate: 135,
       onRemoveItem: () => undefined,
       onClearBag: () => undefined,
       services: {

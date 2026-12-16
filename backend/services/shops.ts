@@ -3,7 +3,7 @@ import {
   mergeShopLocations,
   resolveActiveShop,
   type ShopLocation,
-} from '../../frontend/src/data/shops.ts';
+} from '../../shared/shops.ts';
 import { DEFAULT_BACKEND_SHOP_ID, type BackendDatabaseState, type ServerOrderRecord } from '../store.ts';
 
 export function sanitizeBranchId(raw: unknown): string {
@@ -101,8 +101,6 @@ export function getCallerBranchId(caller?: { branchId?: string } | null): string
   return sanitizeBranchId(caller?.branchId) || DEFAULT_BACKEND_SHOP_ID;
 }
 
-// Braintree merchant entities are restricted to ~46 countries (US, UK, EEA, CA, SG, HK, MY, AU, NZ).
-// Ethiopia (Addis Ababa) and UAE/Japan branches require local gateways (e.g. Chapa / Telebirr in Ethiopia).
 const BRAINTREE_SUPPORTED_COUNTRIES = new Set([
   'united states',
   'united kingdom',
@@ -129,30 +127,19 @@ const BRAINTREE_SUPPORTED_COUNTRIES = new Set([
 ]);
 
 export function resolveBranchOnlineGateway(
-  country: string | undefined,
-  branchId?: string
+  country: string | undefined
 ): {
-  gateway: 'CHAPA' | 'PAYPAL_BRAINTREE';
+  gateway: 'PAYPAL_BRAINTREE';
   braintreeSupportedCountry: boolean;
   countryNote: string;
 } {
   const normCountry = (country ?? '').trim().toLowerCase();
-  const normBranch = sanitizeBranchId(branchId);
-  if (normCountry === 'ethiopia' || normBranch.startsWith('addis')) {
-    return {
-      gateway: 'CHAPA',
-      braintreeSupportedCountry: false,
-      countryNote:
-        'Ethiopia branches route online payments via Chapa (Telebirr, CBE Birr & ETB/USD cards); Braintree merchant onboarding excludes Ethiopia.',
-    };
-  }
   const braintreeSupportedCountry =
     normCountry.length > 0 && BRAINTREE_SUPPORTED_COUNTRIES.has(normCountry);
   return {
     gateway: 'PAYPAL_BRAINTREE',
     braintreeSupportedCountry,
-    countryNote: braintreeSupportedCountry
-      ? 'PayPal Braintree online checkout is supported for this studio country.'
-      : 'Braintree requires a merchant domicile in a supported country (~46 supported markets); use Pay on Arrival or local gateway.',
+    countryNote:
+      'All online payments settle in USD via PayPal Braintree (cards & PayPal). Pay on Arrival is available for courier delivery.',
   };
 }

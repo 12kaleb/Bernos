@@ -55,7 +55,6 @@ const TeamInviteAcceptModal = lazy(() =>
     default: m.TeamInviteAcceptModal,
   }))
 );
-import type { DisplayCurrency } from '../../shared/types';
 import type {
   FitPreset,
   ModelGender,
@@ -104,13 +103,8 @@ import {
   deleteRemoteStyledFit,
   updateRemoteCloth,
   updateRemoteStyledFit,
-} from './utils/firebaseCatalog';
-import {
-  deleteTeamMemberRemote,
-  toggleProductLikeRemote,
-  updateTeamMemberRemote,
-  upsertTeamMemberRemote,
-} from './utils/firebaseTeamStats';
+} from './utils/supabaseCatalog';
+import { toggleProductLikeRemote } from './utils/supabaseTeamStats';
 import {
   getActiveSectionId,
   scrollToSection,
@@ -123,24 +117,11 @@ import {
   type StyledFitWritePayload,
 } from './utils/styledFits';
 
-const DISPLAY_CURRENCY_STORAGE_KEY = 'bernos_display_currency_v1';
-
 const INITIAL_FIT_SELECTIONS: FitSelectionMap = {
   OUTERWEAR: { productId: 'signature-hoodie', size: 'L' },
   TOPS: { productId: 'everyday-tee', size: 'M' },
   BOTTOMS: { productId: 'utility-cargo', size: '32' },
 };
-
-function loadInitialDisplayCurrency(): DisplayCurrency {
-  if (typeof window === 'undefined') return 'USD';
-  try {
-    return window.localStorage.getItem(DISPLAY_CURRENCY_STORAGE_KEY) === 'ETB'
-      ? 'ETB'
-      : 'USD';
-  } catch {
-    return 'USD';
-  }
-}
 
 export default function App() {
   const [isExploreOpen, setIsExploreOpen] = useState(false);
@@ -160,9 +141,6 @@ export default function App() {
   );
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
-  const [displayCurrency, setDisplayCurrency] = useState<DisplayCurrency>(
-    loadInitialDisplayCurrency
-  );
   const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(
     null
   );
@@ -194,20 +172,6 @@ export default function App() {
       setHasOpenedCart(true);
     }
   }, [isCartOpen]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        DISPLAY_CURRENCY_STORAGE_KEY,
-        displayCurrency
-      );
-    } catch (err) {
-      console.warn(
-        'Could not persist display currency:',
-        err instanceof Error ? err.message : err
-      );
-    }
-  }, [displayCurrency]);
 
   useEffect(() => {
     const updateActiveSection = () => {
@@ -381,21 +345,23 @@ export default function App() {
   };
 
   const handleAddTeamMember = async (payload: TeamMemberWritePayload) => {
-    await upsertTeamMemberRemote(payload);
-    await addTeamMemberOnBackend({
-      email: payload.email,
-      name: payload.name,
-      role: payload.role,
-      status: payload.status,
-      branchId: payload.branchId,
-    }).catch(async () => {
+    try {
+      await addTeamMemberOnBackend({
+        email: payload.email,
+        name: payload.name,
+        role: payload.role,
+        status: payload.status,
+        branchId: payload.branchId,
+      });
+    } catch {
       await updateTeamMemberOnBackend(payload.email, {
         name: payload.name,
         role: payload.role,
         status: payload.status,
         branchId: payload.branchId,
-      }).catch(() => undefined);
-    });
+      });
+    }
+    await sync.refreshTeamMembers();
   };
 
   const handleUpdateTeamMember = async (
@@ -408,22 +374,24 @@ export default function App() {
     }
   ) => {
     const memberEmail = sync.teamMembers.find((m) => m.id === memberId)?.email;
-    await updateTeamMemberRemote(memberId, patch);
-    if (memberEmail) {
-      await updateTeamMemberOnBackend(memberEmail, {
-        role: patch.role,
-        status: patch.status,
-        branchId: patch.branchId,
-      }).catch(() => undefined);
+    if (!memberEmail) {
+      throw new Error('Team member not found in active roster.');
     }
+    await updateTeamMemberOnBackend(memberEmail, {
+      role: patch.role,
+      status: patch.status,
+      branchId: patch.branchId,
+    });
+    await sync.refreshTeamMembers();
   };
 
   const handleRemoveTeamMember = async (memberId: string) => {
     const memberEmail = sync.teamMembers.find((m) => m.id === memberId)?.email;
-    await deleteTeamMemberRemote(memberId);
-    if (memberEmail) {
-      await removeTeamMemberOnBackend(memberEmail).catch(() => undefined);
+    if (!memberEmail) {
+      throw new Error('Team member not found in active roster.');
     }
+    await removeTeamMemberOnBackend(memberEmail);
+    await sync.refreshTeamMembers();
   };
 
   const handleUpdateOrderStatus = async (
@@ -593,8 +561,6 @@ export default function App() {
             bagCount={bagManager.bagCount}
             bagPulseKey={bagManager.bagPulseByScope.navbar}
             activeSection={activeSection}
-            displayCurrency={displayCurrency}
-            onChangeDisplayCurrency={setDisplayCurrency}
           />
         </header>
 
@@ -607,8 +573,6 @@ export default function App() {
             likedProductIds={sync.likedProductIds}
             unsyncedLikedIds={sync.unsyncedLikedIds}
             onToggleLike={handleToggleLike}
-            displayCurrency={displayCurrency}
-            usdToEtbRate={sync.usdToEtbRate}
           />
 
           {sync.remoteClothes.length > 0 && (
@@ -734,16 +698,12 @@ export default function App() {
             likedProductIds={sync.likedProductIds}
             unsyncedLikedIds={sync.unsyncedLikedIds}
             onToggleLike={handleToggleLike}
-            displayCurrency={displayCurrency}
-            usdToEtbRate={sync.usdToEtbRate}
           />
           <LookbookSection
             products={sync.allClothes}
             looks={sync.activeLookbookEntries}
             onSelectProduct={setSelectedProduct}
             onExploreClothes={() => setIsExploreOpen(true)}
-            displayCurrency={displayCurrency}
-            usdToEtbRate={sync.usdToEtbRate}
           />
           <FitBuilderSection
             products={sync.allClothes}
@@ -757,8 +717,6 @@ export default function App() {
             statsMap={sync.statsMap}
             bag={bagManager.bag}
             hasExclusiveAccess={sync.hasExclusiveAccess}
-            displayCurrency={displayCurrency}
-            usdToEtbRate={sync.usdToEtbRate}
           />
           <StorySection />
         </main>
@@ -769,8 +727,6 @@ export default function App() {
           onOpenCart={() => setIsCartOpen(true)}
           onOpenAdmin={() => setIsAdminOpen(true)}
           onOpenPrivacy={() => setIsPrivacyOpen(true)}
-          displayCurrency={displayCurrency}
-          onChangeDisplayCurrency={setDisplayCurrency}
           isAdminManager={sync.isAdminManager}
           isTeamAuthorized={sync.isTeamAuthorized}
           isRootAdmin={sync.isRootAdmin}
@@ -801,8 +757,6 @@ export default function App() {
               unsyncedLikedIds={sync.unsyncedLikedIds}
               hasExclusiveAccess={sync.hasExclusiveAccess}
               onToggleLike={handleToggleLike}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={sync.usdToEtbRate}
               disableEscape={
                 Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
               }
@@ -823,8 +777,6 @@ export default function App() {
               initialTab={authModalTab}
               topCustomerEval={sync.topCustomerEval}
               waitlistEntry={sync.waitlistEntry}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={sync.usdToEtbRate}
               onGoToWaitlist={() => scrollToSection('contact')}
               onOpenAdmin={() => setIsAdminOpen(true)}
               onRefreshUser={sync.handleRefreshAuthUser}
@@ -835,7 +787,6 @@ export default function App() {
                 handleOpenTrackOrder(orderNumber, verificationCode)
               }
               onAccountDeleted={() => {
-                sync.setUserOrders([]);
                 sync.setBackendMyOrders([]);
               }}
               disableEscape={
@@ -864,8 +815,6 @@ export default function App() {
               waitlistEntries={sync.waitlistEntries}
               lookbookFrames={sync.activeLookbookEntries}
               deletedDefaultLookbookIds={sync.backendLookbook.deletedDefaultIds}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={sync.usdToEtbRate}
               onCreateCloth={handleCreateRemoteCloth}
               onUpdateCloth={handleUpdateRemoteCloth}
               onDeleteCloth={handleDeleteRemoteCloth}
@@ -930,8 +879,6 @@ export default function App() {
                 handleOpenAuthModal('OVERVIEW');
               }}
               onToggleLike={handleToggleLike}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={sync.usdToEtbRate}
               disableEscape={isCartOpen || isTrackOrderOpen}
             />
           )}
@@ -948,8 +895,6 @@ export default function App() {
               statsMap={sync.statsMap}
               hasExclusiveAccess={sync.hasExclusiveAccess}
               ordersCount={sync.mergedUserOrders.length}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={sync.usdToEtbRate}
               onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
               onOpenOrderHistory={() => handleOpenAuthModal('ORDERS')}
               onTrackOrder={(orderNumber, verificationCode) =>
@@ -970,8 +915,6 @@ export default function App() {
               onClose={() => setIsTrackOrderOpen(false)}
               orders={sync.mergedUserOrders}
               isSignedIn={Boolean(sync.authUser)}
-              displayCurrency={displayCurrency}
-              usdToEtbRate={sync.usdToEtbRate}
               onOpenAuth={() => {
                 setIsTrackOrderOpen(false);
                 handleOpenAuthModal('OVERVIEW');

@@ -296,7 +296,8 @@ const STUDIO_PHOTO_LOOK_SPECS: Array<{
 
 export function resolveStudioModelPhoto(
   selections: FitSelectionMap,
-  gender: ModelGender
+  gender: ModelGender,
+  viewAngle: ModelViewAngle = 'PHOTO'
 ): StudioModelPhotoResolution {
   const outerId = selections.OUTERWEAR?.productId;
   const topId = selections.TOPS?.productId;
@@ -334,10 +335,23 @@ export function resolveStudioModelPhoto(
   }
 
   const asset = STUDIO_MODEL_PHOTOS[gender][bestSpec.lookKey];
+  const photoSrc =
+    viewAngle === 'SIDE'
+      ? asset.sideSrc
+      : viewAngle === 'LAYERS'
+        ? asset.layersSrc
+        : asset.src;
+  const photoAlt =
+    viewAngle === 'SIDE'
+      ? asset.sideAlt
+      : viewAngle === 'LAYERS'
+        ? asset.layersAlt
+        : asset.alt;
+
   return {
     lookKey: bestSpec.lookKey,
-    photoSrc: asset.src,
-    photoAlt: asset.alt,
+    photoSrc,
+    photoAlt,
     isExactMatch: swappedSlots.length === 0,
     matchedLookLabel: bestSpec.label,
     swappedSlots,

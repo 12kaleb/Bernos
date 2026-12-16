@@ -1,18 +1,18 @@
-import type { User } from 'firebase/auth';
+import type { BernosAuthUser } from '../supabase';
 import { evaluatePasswordPolicy } from './passwordPolicy';
 
 export type AuthProviderKind = 'google' | 'password' | 'phone' | 'unknown';
 
-export function getAuthProviderKind(user: User | null | undefined): AuthProviderKind {
+export function getAuthProviderKind(user: BernosAuthUser | null | undefined): AuthProviderKind {
   if (!user) return 'unknown';
-  const ids = user.providerData?.map((p) => p.providerId) ?? [];
-  if (ids.includes('google.com')) return 'google';
+  const ids = user.providerIds ?? [];
+  if (ids.includes('google') || ids.includes('google.com')) return 'google';
   if (ids.includes('phone') || (user.phoneNumber && !user.email)) return 'phone';
-  if (ids.includes('password') || Boolean(user.email)) return 'password';
+  if (ids.includes('email') || ids.includes('password') || Boolean(user.email)) return 'password';
   return 'unknown';
 }
 
-export function isVerifiedFirebaseUser(user: User | null | undefined): boolean {
+export function isVerifiedAuthUser(user: BernosAuthUser | null | undefined): boolean {
   if (!user) return false;
   if (user.emailVerified) return true;
   if (typeof user.phoneNumber === 'string' && user.phoneNumber.trim().length >= 7) {
@@ -21,12 +21,12 @@ export function isVerifiedFirebaseUser(user: User | null | undefined): boolean {
   return false;
 }
 
-export function isPendingEmailVerification(user: User | null | undefined): boolean {
+export function isPendingEmailVerification(user: BernosAuthUser | null | undefined): boolean {
   if (!user) return false;
   return Boolean(user.email) && !user.emailVerified && !user.phoneNumber;
 }
 
-export function getUserDisplayHandle(user: User | null | undefined): string {
+export function getUserDisplayHandle(user: BernosAuthUser | null | undefined): string {
   if (!user) return 'BERNOS MEMBER';
   const name = user.displayName?.trim();
   if (name) return name;
@@ -36,7 +36,7 @@ export function getUserDisplayHandle(user: User | null | undefined): string {
   return 'BERNOS MEMBER';
 }
 
-export function getUserSecondaryContact(user: User | null | undefined): string {
+export function getUserSecondaryContact(user: BernosAuthUser | null | undefined): string {
   if (!user) return '';
   if (user.email) return user.email;
   if (user.phoneNumber) return user.phoneNumber;

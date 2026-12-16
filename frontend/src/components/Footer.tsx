@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
+import type { BernosAuthUser } from '../supabase';
 import { Crown, Lock } from 'lucide-react';
 import { motion } from 'motion/react';
 import { FOOTER_CONTENT } from '../data/collection';
 import {
   getUserSecondaryContact,
-  isVerifiedFirebaseUser,
+  isVerifiedAuthUser,
 } from '../utils/authVerification';
 import {
   TOP_CUSTOMER_MIN_ORDERS,
@@ -15,7 +15,6 @@ import {
   type TopCustomerEvaluation,
   type WaitlistPreferredCategory,
 } from '../utils/exclusiveWaitlist';
-import type { DisplayCurrency } from '../utils/catalog';
 import { scrollToSection } from '../utils/navigation';
 import { getStudioTriggerLabel } from '../utils/rolePermissions';
 
@@ -39,13 +38,11 @@ interface FooterProps {
   onOpenCart: () => void;
   onOpenAdmin: () => void;
   onOpenPrivacy?: () => void;
-  displayCurrency?: DisplayCurrency;
-  onChangeDisplayCurrency?: (currency: DisplayCurrency) => void;
   isAdminManager?: boolean;
   isTeamAuthorized?: boolean;
   isRootAdmin?: boolean;
   bagCount: number;
-  user: User | null;
+  user: BernosAuthUser | null;
   topCustomerEval: TopCustomerEvaluation;
   waitlistEntry: ExclusiveWaitlistEntry | null;
   exclusiveClothesCount: number;
@@ -63,8 +60,6 @@ export function Footer({
   onOpenCart,
   onOpenAdmin,
   onOpenPrivacy,
-  displayCurrency = 'USD',
-  onChangeDisplayCurrency,
   isAdminManager = false,
   isTeamAuthorized = false,
   isRootAdmin = false,
@@ -96,7 +91,7 @@ export function Footer({
     }
   }, [waitlistEntry]);
 
-  const isVerifiedMember = isVerifiedFirebaseUser(user);
+  const isVerifiedMember = isVerifiedAuthUser(user);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -512,19 +507,6 @@ export function Footer({
                   className="text-left font-body text-[11px] font-semibold tracking-[0.04em] underline underline-offset-4 cursor-pointer"
                 >
                   PRIVACY POLICY &amp; DATA
-                </button>
-              )}
-              {onChangeDisplayCurrency && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeDisplayCurrency(
-                      displayCurrency === 'USD' ? 'ETB' : 'USD'
-                    )
-                  }
-                  className="border border-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em] hover:bg-[#101010] hover:text-[#C1FF00] transition-colors cursor-pointer"
-                >
-                  {displayCurrency === 'USD' ? 'USD ($)' : 'ETB (Br)'}
                 </button>
               )}
             </div>

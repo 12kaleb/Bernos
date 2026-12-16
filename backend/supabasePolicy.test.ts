@@ -3,82 +3,92 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createAuthMiddleware, type AuthenticatedRequest } from './middleware/auth.ts';
-import { emailToMemberKey } from '../frontend/src/utils/adminOperations.ts';
+import { emailToMemberKey } from '../shared/catalog.ts';
 
 function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
-function applyFirestoreRulesMemberKey(email: string): string {
-  // Mirrors firestore.rules: request.auth.token.email.lower().replace('[^a-z0-9_\\-]', '_')
-  return email.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-}
-
-describe('Firestore security rules static policy & RBAC invariants', () => {
-  const rulesText = readRepoFile('backend/firestore.rules');
+describe('Supabase PostgreSQL schema RLS policy & RBAC invariants', () => {
+  const schemaText = readRepoFile('supabase/schema.sql');
   const specText = readRepoFile('backend/security_spec.md');
   const authText = readRepoFile('backend/middleware/auth.ts');
 
-  it('enforces a global default-deny catch-all rule at the top of firestore.rules', () => {
-    assert.match(
-      rulesText,
-      /match\s+\/\{document=\*\*\}\s*\{\s*allow\s+read,\s*write:\s*if\s+false;\s*\}/
-    );
+  it('enables Row-Level Security on all 11 storefront and operational tables', () => {
+    const tables = [
+      'profiles',
+      'clothes',
+      'styled_fits',
+      'product_stats',
+      'product_likes',
+      'product_reviews',
+      'saved_fits',
+      'team_members',
+      'orders',
+      'exclusive_waitlist',
+      'app_state',
+    ];
+    for (const table of tables) {
+      assert.match(
+        schemaText,
+        new RegExp(`alter\\s+table\\s+public\\.${table}\\s+enable\\s+row\\s+level\\s+security;`, 'i'),
+        `Expected RLS enabled on public.${table}`
+      );
+    }
   });
 
-  it('keeps firestore.rules, server auth, and security spec free of hardcoded personal Gmail addresses', () => {
-    assert.equal(/kalebteshome|@gmail\.com/i.test(rulesText), false);
-    assert.equal(/kalebteshome/i.test(specText), false);
+  it('keeps supabase schema, server auth, and security spec free of hardcoded personal Gmail addresses', () => {
+    assert.equal(/kalebteshome|@gmail\.com/i.test(schemaText), false);
+    assert.equal(/kalebteshome|@gmail\.com/i.test(specText), false);
     assert.equal(/kalebteshome|@gmail\.com/i.test(authText), false);
   });
 
-  it('authorizes Root Admin via email-verified custom claims or /admins/{uid} and Branch Admin via ACTIVE branch teamMembers', () => {
-    assert.match(rulesText, /function hasRootClaim\(\)\s*\{\s*return isValidEmailToken\(\)/);
-    assert.match(rulesText, /request\.auth\.token\.role == 'ROOT_ADMIN'/);
-    assert.match(rulesText, /function hasAdminDoc\(\)\s*\{\s*return isValidEmailToken\(\)\s*&& exists\(\/databases\/\$\(database\)\/documents\/admins\/\$\(request\.auth\.uid\)\);/);
-    assert.match(rulesText, /function isRootAdmin\(\)[\s\S]*hasRootClaim\(\)[\s\S]*hasAdminDoc\(\)[\s\S]*ROOT_ADMIN/);
-    assert.match(rulesText, /function isAdminManager\(\)[\s\S]*hasRootClaim\(\)[\s\S]*hasAdminDoc\(\)[\s\S]*(?:hasActiveTeamRecord|activeTeamDataFor)\([\s\S]*role == 'ADMIN'/);
-    assert.match(rulesText, /match \/admins\/\{userId\}[\s\S]*allow list, create, update, delete: if false;/);
+  it('authorizes admins via server-controlled app_metadata claims only, never user_metadata', () => {
+    assert.match(schemaText, /create\s+or\s+replace\s+function\s+public\.is_bernos_root_admin\(\)/i);
+    assert.match(schemaText, /auth\.jwt\(\)\s*->\s*'app_metadata'\s*->>\s*'role'/);
+    assert.match(schemaText, /auth\.jwt\(\)\s*->\s*'app_metadata'\s*->>\s*'rootAdmin'/);
+    assert.match(schemaText, /create\s+or\s+replace\s+function\s+public\.is_bernos_admin\(\)/i);
+    assert.equal(
+      /is_bernos_(root_)?admin[\s\S]*user_metadata/i.test(
+        schemaText.slice(0, schemaText.indexOf('create or replace function public.is_bernos_verified_user'))
+      ),
+      false
+    );
   });
 
-  it('requires email_verified == true, HTTPS external image URLs, and server-only locks on orders, stock, and waitlist', () => {
-    assert.match(rulesText, /request\.auth\.token\.email_verified == true/);
-    assert.equal(rulesText.includes('https?://'), false);
-    assert.ok(rulesText.includes('^https://.*'));
-
-    for (const fieldCheck of [
-      "affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])",
-      "affectedKeys().hasOnly(['name', 'role', 'status', 'branchId', 'branchName', 'updatedAt'])",
-      "affectedKeys().hasOnly(['name', 'status', 'updatedAt'])",
-      "affectedKeys().hasOnly(['likesCount', 'updatedAt'])",
-    ]) {
-      assert.ok(
-        rulesText.includes(fieldCheck),
-        `Expected firestore.rules to enforce ${fieldCheck}`
+  it('keeps operational tables (team_members, orders, exclusive_waitlist, app_state) and product_stats write-locked from client JWTs', () => {
+    for (const lockedTable of ['team_members', 'orders', 'exclusive_waitlist', 'app_state', 'product_stats']) {
+      assert.equal(
+        new RegExp(`on\\s+public\\.${lockedTable}[\\s\\S]{0,120}for\\s+(insert|update|delete)`, 'i').test(
+          schemaText
+        ),
+        false,
+        `Client write policy unexpectedly present on public.${lockedTable}`
       );
     }
 
-    for (const lockedCollection of [
-      /match \/orders\/\{orderId\}[\s\S]*?allow create, update, delete: if false;/,
-      /match \/orderCodes\/\{codeId\}[\s\S]*?allow list, create, update, delete: if false;/,
-      /match \/customerStats\/\{userId\}[\s\S]*?allow create, update, delete: if false;/,
-      /match \/exclusiveWaitlist\/\{userId\}[\s\S]*?allow create, update, delete: if false;/,
-    ]) {
-      assert.match(rulesText, lockedCollection);
-    }
+    // app_state must have zero client policies (even SELECT)
+    assert.equal(/on\s+public\.app_state/i.test(schemaText), false);
+
+    // product_likes count maintenance runs via SECURITY DEFINER trigger
+    assert.match(schemaText, /create\s+trigger\s+trg_product_likes_count/i);
+    assert.match(schemaText, /security\s+definer/i);
   });
 
-  it('aligns Firestore memberKeyFromAuth regex replacement with emailToMemberKey for typical studio emails', () => {
+  it('enforces verified user gate on reviews and strict ownership on user tables', () => {
+    assert.match(schemaText, /on\s+public\.product_reviews\s+for\s+insert[\s\S]*is_bernos_verified_user\(\)/i);
+    assert.match(schemaText, /on\s+public\.profiles\s+for\s+select[\s\S]*auth\.uid\(\)\s*=\s*id/i);
+    assert.match(schemaText, /on\s+public\.saved_fits\s+for\s+select[\s\S]*auth\.uid\(\)\s*=\s*owner_id/i);
+    assert.match(schemaText, /on\s+public\.product_likes\s+for\s+insert[\s\S]*auth\.uid\(\)\s*=\s*user_id/i);
+  });
+
+  it('produces safe alphanumeric member keys via emailToMemberKey', () => {
     const samples = [
       'alex@bernos.test',
       'Alex.Mercer+ops@Example.com',
       'london-lead_01@bernos.shop',
     ];
     for (const email of samples) {
-      assert.equal(
-        applyFirestoreRulesMemberKey(email.trim()),
-        emailToMemberKey(email)
-      );
       assert.match(emailToMemberKey(email), /^[a-zA-Z0-9_-]+$/);
     }
   });
@@ -177,5 +187,15 @@ describe('Server RBAC middleware hierarchy (Root Admin > Branch Admin > Team > C
     assert.equal(envRoot.calledNext, true);
     assert.equal(envRoot.req.caller?.isRootAdmin, true);
     assert.equal(envRoot.req.caller?.isAdminManager, true);
+
+    // Optional auth passes anonymous callers when Authorization header is absent
+    const optionalAnon = await runMiddleware(auth.attachOptionalAuth);
+    assert.equal(optionalAnon.calledNext, true);
+    assert.equal(optionalAnon.req.caller, null);
+
+    // Optional auth rejects invalid/expired tokens with 401 instead of silently degrading to guest
+    const optionalExpired = await runMiddleware(auth.attachOptionalAuth, 'Bearer expired-token');
+    assert.equal(optionalExpired.calledNext, false);
+    assert.equal(optionalExpired.statusCode, 401);
   });
 });

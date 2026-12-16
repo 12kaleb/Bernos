@@ -9,6 +9,10 @@ import type {
   ProductStockEntry,
   SharedOrderRecord,
 } from '../shared/types.ts';
+import {
+  loadBackendStateFromSupabase,
+  queuePersistBackendStateToSupabase,
+} from './services/supabaseStore.ts';
 
 export type ServerOrderStatus = OrderStatus;
 export type ServerOrderLineItem = OrderLineItem;
@@ -41,9 +45,6 @@ export type ServerAuditAction =
   | 'BRAINTREE_WEBHOOK_DISPUTED'
   | 'BRAINTREE_TRANSACTION_VOIDED'
   | 'BRAINTREE_TRANSACTION_REFUNDED'
-  | 'CHAPA_PAYMENT_INITIALIZED'
-  | 'CHAPA_PAYMENT_SUCCEEDED'
-  | 'CHAPA_WEBHOOK_VERIFIED'
   | 'STOCK_UPDATED'
   | 'ORDERS_CSV_EXPORTED'
   | 'ACCOUNT_DELETED'
@@ -134,8 +135,11 @@ export interface IdempotencyRecord {
   key: string;
   route: string;
   orderId: string;
+  buyerUid?: string;
+  email?: string;
   createdAtMs: number;
-  status: 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
+  updatedAtMs?: number;
+  status: 'IN_PROGRESS' | 'PENDING_GATEWAY' | 'COMPLETED' | 'FAILED';
   errorMessage?: string;
 }
 
@@ -271,7 +275,7 @@ function normalizeLoadedOrder(raw: Record<string, unknown>): ServerOrderRecord {
   return {
     ...(rec as ServerOrderRecord),
     branchId: rec.branchId || DEFAULT_BACKEND_SHOP_ID,
-    currency: rec.currency === 'ETB' ? 'ETB' : 'USD',
+    currency: 'USD',
     subtotalCents,
     bundleDiscountCents,
     shippingCents,
@@ -286,6 +290,39 @@ function normalizeLoadedOrder(raw: Record<string, unknown>): ServerOrderRecord {
   };
 }
 
+function normalizeLoadedState(parsed: Partial<BackendDatabaseState>): BackendDatabaseState {
+  return {
+    orders: Array.isArray(parsed.orders)
+      ? parsed.orders.map((o) => normalizeLoadedOrder(o as unknown as Record<string, unknown>))
+      : [],
+    lookbook: Array.isArray(parsed.lookbook) ? parsed.lookbook : [],
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+    teamAccess: Array.isArray(parsed.teamAccess) ? parsed.teamAccess : [],
+    teamInvites: Array.isArray(parsed.teamInvites) ? parsed.teamInvites : [],
+    deletedDefaultLookbookIds: Array.isArray(parsed.deletedDefaultLookbookIds)
+      ? parsed.deletedDefaultLookbookIds
+      : [],
+    shops: Array.isArray(parsed.shops) ? parsed.shops : [],
+    deletedDefaultShopIds: Array.isArray(parsed.deletedDefaultShopIds)
+      ? parsed.deletedDefaultShopIds
+      : [],
+    activeShopId:
+      typeof parsed.activeShopId === 'string' && parsed.activeShopId.trim()
+        ? parsed.activeShopId.trim()
+        : DEFAULT_BACKEND_SHOP_ID,
+    productStock:
+      parsed.productStock &&
+      typeof parsed.productStock === 'object' &&
+      !Array.isArray(parsed.productStock)
+        ? parsed.productStock
+        : {},
+    idempotencyRecords: Array.isArray(parsed.idempotencyRecords)
+      ? parsed.idempotencyRecords
+      : [],
+    waitlist: Array.isArray(parsed.waitlist) ? parsed.waitlist : [],
+  };
+}
+
 export function loadBackendState(): BackendDatabaseState {
   if (cachedState) return cachedState;
   ensureDirectories();
@@ -296,41 +333,26 @@ export function loadBackendState(): BackendDatabaseState {
     }
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<BackendDatabaseState>;
-    cachedState = {
-      orders: Array.isArray(parsed.orders)
-        ? parsed.orders.map((o) => normalizeLoadedOrder(o as unknown as Record<string, unknown>))
-        : [],
-      lookbook: Array.isArray(parsed.lookbook) ? parsed.lookbook : [],
-      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-      teamAccess: Array.isArray(parsed.teamAccess) ? parsed.teamAccess : [],
-      teamInvites: Array.isArray(parsed.teamInvites) ? parsed.teamInvites : [],
-      deletedDefaultLookbookIds: Array.isArray(parsed.deletedDefaultLookbookIds)
-        ? parsed.deletedDefaultLookbookIds
-        : [],
-      shops: Array.isArray(parsed.shops) ? parsed.shops : [],
-      deletedDefaultShopIds: Array.isArray(parsed.deletedDefaultShopIds)
-        ? parsed.deletedDefaultShopIds
-        : [],
-      activeShopId:
-        typeof parsed.activeShopId === 'string' && parsed.activeShopId.trim()
-          ? parsed.activeShopId.trim()
-          : DEFAULT_BACKEND_SHOP_ID,
-      productStock:
-        parsed.productStock &&
-        typeof parsed.productStock === 'object' &&
-        !Array.isArray(parsed.productStock)
-          ? parsed.productStock
-          : {},
-      idempotencyRecords: Array.isArray(parsed.idempotencyRecords)
-        ? parsed.idempotencyRecords
-        : [],
-      waitlist: Array.isArray(parsed.waitlist) ? parsed.waitlist : [],
-    };
+    cachedState = normalizeLoadedState(parsed);
     return cachedState;
   } catch {
     cachedState = createEmptyState();
     return cachedState;
   }
+}
+
+export async function hydrateBackendStateFromSupabase(): Promise<void> {
+  const remote = await loadBackendStateFromSupabase();
+  if (!remote) return;
+  const normalized = normalizeLoadedState(remote);
+  ensureDirectories();
+  cachedState = normalized;
+  const tempPath = path.resolve(
+    DATA_DIR,
+    `bernos-backend.${crypto.randomBytes(6).toString('hex')}.tmp`
+  );
+  fs.writeFileSync(tempPath, JSON.stringify(normalized), 'utf8');
+  fs.renameSync(tempPath, DB_FILE);
 }
 
 export function saveBackendState(state: BackendDatabaseState): void {
@@ -342,6 +364,7 @@ export function saveBackendState(state: BackendDatabaseState): void {
   );
   fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
   fs.renameSync(tempPath, DB_FILE);
+  queuePersistBackendStateToSupabase(state);
 }
 
 export function resetBackendStateCacheForTests(): void {

@@ -1,16 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import {
-  RecaptchaVerifier,
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  signInWithEmailAndPassword,
-  signInWithPhoneNumber,
-  signInWithPopup,
-  signOut,
-  updateProfile,
-  type ConfirmationResult,
-  type User,
-} from 'firebase/auth';
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -31,9 +19,17 @@ import {
   X,
 } from 'lucide-react';
 import { ALL_CLOTHES, type ProductItem } from '../data/collection';
-import type { DisplayCurrency } from '../../../shared/types';
-import { DEFAULT_USD_TO_ETB_RATE } from '../../../shared/money';
-import { auth, googleProvider } from '../firebase';
+import {
+  refreshCurrentBernosUser,
+  resendEmailVerificationSupabase,
+  sendPhoneOtpSupabase,
+  signInWithEmailSupabase,
+  signInWithGoogleSupabase,
+  signOutSupabase,
+  signUpWithEmailSupabase,
+  verifyPhoneOtpSupabase,
+  type BernosAuthUser,
+} from '../supabase';
 import {
   clearLocalGuestOrders,
   clearPersistedDeliverySelection,
@@ -45,7 +41,7 @@ import {
   getUserDisplayHandle,
   getUserSecondaryContact,
   isPendingEmailVerification,
-  isVerifiedFirebaseUser,
+  isVerifiedAuthUser,
   normalizeE164Phone,
   validateEmailPasswordInputs,
   validatePhoneE164,
@@ -62,7 +58,7 @@ import {
   type ExclusiveWaitlistEntry,
   type TopCustomerEvaluation,
 } from '../utils/exclusiveWaitlist';
-import { deleteAllUserFirestoreData } from '../utils/firebaseTeamStats';
+import { deleteAllUserSupabaseData } from '../utils/supabaseTeamStats';
 import {
   buildGoogleMapsPinUrl,
   formatCoordinatesShort,
@@ -87,7 +83,7 @@ type AuthMethodTab = 'GOOGLE' | 'EMAIL' | 'PHONE';
 interface AccountAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  user: User | null;
+  user: BernosAuthUser | null;
   isAdmin?: boolean;
   isAdminManager?: boolean;
   isRootAdmin?: boolean;
@@ -97,8 +93,6 @@ interface AccountAuthModalProps {
   initialTab?: AccountModalTab;
   topCustomerEval?: TopCustomerEvaluation;
   waitlistEntry?: ExclusiveWaitlistEntry | null;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
   onGoToWaitlist?: () => void;
   onOpenAdmin?: () => void;
   onRefreshUser?: () => Promise<void>;
@@ -111,55 +105,48 @@ interface AccountAuthModalProps {
 }
 
 function getFriendlyAuthError(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : '';
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message?: unknown }).message)
+        : '';
+  const normalized = message.toLowerCase();
 
-  if (code === 'auth/popup-closed-by-user') {
-    return 'Sign-up window was closed before completing. Click below to try again.';
+  if (normalized.includes('supabase client is not configured')) {
+    return 'Authentication is awaiting Supabase credentials (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY).';
   }
-  if (code === 'auth/popup-blocked') {
-    return 'Browser blocked the sign-in popup. Allow popups for this site and try again.';
-  }
-  if (code === 'auth/email-already-in-use') {
+  if (normalized.includes('already registered') || normalized.includes('user already exists')) {
     return 'Could not complete registration with that email. If you already have a Bernos member account, switch to Sign In or reset your password.';
   }
-  if (
-    code === 'auth/invalid-credential' ||
-    code === 'auth/wrong-password' ||
-    code === 'auth/user-not-found'
-  ) {
+  if (normalized.includes('invalid login credentials')) {
     return 'Email or password does not match an active account.';
   }
-  if (code === 'auth/weak-password') {
+  if (normalized.includes('email not confirmed')) {
+    return 'Your email address is not verified yet. Click the verification link in your inbox first.';
+  }
+  if (normalized.includes('password') && normalized.includes('short')) {
     return 'Use a stronger password (at least 6 characters).';
   }
-  if (code === 'auth/invalid-email') {
+  if (normalized.includes('invalid email') || normalized.includes('unable to validate email')) {
     return 'Enter a valid email address.';
   }
-  if (code === 'auth/invalid-phone-number') {
+  if (normalized.includes('phone') && normalized.includes('invalid')) {
     return 'Enter a valid international phone number including country code (e.g. +44 7700 900077).';
   }
-  if (code === 'auth/invalid-verification-code') {
-    return 'That 6-digit SMS code is incorrect. Check your messages and try again.';
+  if (normalized.includes('otp') || normalized.includes('token has expired') || normalized.includes('invalid token')) {
+    return 'That 6-digit SMS code is incorrect or expired. Check your messages or request a new code.';
   }
-  if (code === 'auth/code-expired') {
-    return 'SMS verification code expired. Request a new code below.';
-  }
-  if (code === 'auth/too-many-requests') {
+  if (normalized.includes('rate limit') || normalized.includes('too many requests')) {
     return 'Too many verification attempts. Wait a moment and try again.';
   }
-  if (code === 'auth/operation-not-allowed') {
-    return 'This sign-in method must be enabled in Firebase Console -> Authentication -> Sign-in method.';
+  if (normalized.includes('provider is not enabled') || normalized.includes('unsupported provider')) {
+    return 'This sign-in method must be enabled in Supabase Dashboard -> Authentication -> Providers.';
   }
-  if (code === 'auth/captcha-check-failed' || code === 'auth/missing-client-identifier') {
-    return 'reCAPTCHA phone check could not verify this domain. Add localhost to Firebase Authorized Domains or try again.';
+  if (normalized.includes('network') || normalized.includes('fetch')) {
+    return 'Network error while connecting to Bernos Auth. Check your connection and retry.';
   }
-  if (code === 'auth/network-request-failed') {
-    return 'Network error while connecting to Firebase Auth. Check your connection and retry.';
-  }
-  return 'Could not complete authentication right now. Please try again.';
+  return message || 'Could not complete authentication right now. Please try again.';
 }
 
 function getOrderStatusBadgeClass(status: OrderRecordSummary['status']): string {
@@ -188,8 +175,6 @@ export function AccountAuthModal({
   initialTab = 'OVERVIEW',
   topCustomerEval,
   waitlistEntry = null,
-  displayCurrency = 'USD',
-  usdToEtbRate = DEFAULT_USD_TO_ETB_RATE,
   onGoToWaitlist,
   onOpenAdmin,
   onRefreshUser,
@@ -212,8 +197,7 @@ export function AccountAuthModal({
   const [showEmailPassword, setShowEmailPassword] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
-  const [phoneConfirmResult, setPhoneConfirmResult] =
-    useState<ConfirmationResult | null>(null);
+  const [pendingOtpPhone, setPendingOtpPhone] = useState<string | null>(null);
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [orderActionError, setOrderActionError] = useState<string | null>(null);
@@ -222,8 +206,6 @@ export function AccountAuthModal({
   const [showDeletePanel, setShowDeletePanel] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
-  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
-  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const passwordPolicyEvaluation = useMemo(
     () => evaluatePasswordPolicy(passwordInput, emailInput),
     [passwordInput, emailInput]
@@ -234,26 +216,6 @@ export function AccountAuthModal({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
-
-  const clearRecaptcha = () => {
-    if (recaptchaVerifierRef.current) {
-      try {
-        recaptchaVerifierRef.current.clear();
-      } catch {
-        // Ignore cleanup errors
-      }
-      recaptchaVerifierRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    if (!isOpen || authMethodTab !== 'PHONE' || user) {
-      clearRecaptcha();
-    }
-    return () => {
-      clearRecaptcha();
-    };
-  }, [isOpen, authMethodTab, user]);
 
   const handleCopyCode = async (orderId: string, code: string) => {
     try {
@@ -273,7 +235,7 @@ export function AccountAuthModal({
       setNoticeMessage(null);
       setOrderActionError(null);
       setSubmitting(false);
-      setPhoneConfirmResult(null);
+      setPendingOtpPhone(null);
       setOtpInput('');
       setOrderSearchQuery('');
       setOrderDateFilter('');
@@ -302,6 +264,14 @@ export function AccountAuthModal({
     [orders, orderSearchQuery, orderDateFilter]
   );
 
+  const activeInFlightOrdersCount = useMemo(
+    () =>
+      orders.filter(
+        (order) => order.status !== 'COMPLETED' && order.status !== 'CANCELLED'
+      ).length,
+    [orders]
+  );
+
   if (!isOpen) return null;
 
   const handleGoogleSignUp = async () => {
@@ -309,8 +279,7 @@ export function AccountAuthModal({
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-      onClose();
+      await signInWithGoogleSupabase();
     } catch (error) {
       setErrorMessage(getFriendlyAuthError(error));
     } finally {
@@ -322,31 +291,29 @@ export function AccountAuthModal({
     if (!user || deletingAccount || deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
       return;
     }
+    if (activeInFlightOrdersCount > 0) {
+      setErrorMessage(
+        'Complete or cancel your active orders before deleting your account so in-flight shipments keep your contact and address details.'
+      );
+      return;
+    }
     setDeletingAccount(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
       await deleteAccountOnBackend();
-      await deleteAllUserFirestoreData(user.uid);
-      await user.delete();
+      await deleteAllUserSupabaseData(user.uid).catch(() => undefined);
+      await signOutSupabase().catch(() => undefined);
+      clearLocalGuestOrders();
+      clearPersistedDeliverySelection();
       onAccountDeleted?.();
       onClose();
     } catch (error) {
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/requires-recent-login') {
-        setErrorMessage(
-          'Your order PII and profile records were erased. For security, sign out and sign back in once to complete deleting your Firebase login credential.'
-        );
-      } else {
-        setErrorMessage(
-          error instanceof Error
-            ? error.message
-            : 'Could not erase your account data right now. Please try again.'
-        );
-      }
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : 'Could not erase your account data right now. Please try again.'
+      );
     } finally {
       setDeletingAccount(false);
     }
@@ -374,27 +341,23 @@ export function AccountAuthModal({
     setNoticeMessage(null);
     try {
       if (emailMode === 'SIGNUP') {
-        const cred = await createUserWithEmailAndPassword(
-          auth,
-          emailInput.trim(),
-          passwordInput
-        );
-        if (emailName.trim()) {
-          await updateProfile(cred.user, { displayName: emailName.trim() });
+        const res = await signUpWithEmailSupabase({
+          email: emailInput.trim(),
+          password: passwordInput,
+          displayName: emailName.trim() || undefined,
+        });
+        await onRefreshUser?.();
+        if (res.user && isVerifiedAuthUser(res.user)) {
+          onClose();
+        } else {
+          setNoticeMessage(
+            `Verification link sent to ${emailInput.trim()}. Click the link in your inbox, then tap "I Verified — Refresh".`
+          );
         }
-        await sendEmailVerification(cred.user);
-        await onRefreshUser?.();
-        setNoticeMessage(
-          `Verification link sent to ${cred.user.email}. Click the link in your inbox, then tap "I Verified — Refresh".`
-        );
       } else {
-        const cred = await signInWithEmailAndPassword(
-          auth,
-          emailInput.trim(),
-          passwordInput
-        );
+        const res = await signInWithEmailSupabase(emailInput.trim(), passwordInput);
         await onRefreshUser?.();
-        if (isVerifiedFirebaseUser(cred.user)) {
+        if (isVerifiedAuthUser(res.user)) {
           onClose();
         } else {
           setNoticeMessage(
@@ -419,27 +382,15 @@ export function AccountAuthModal({
       return;
     }
 
-    const containerEl = recaptchaContainerRef.current;
-    if (!containerEl) {
-      setErrorMessage('Phone verification widget is not ready. Retry in a second.');
-      return;
-    }
-
     setSubmitting(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      clearRecaptcha();
-      const verifier = new RecaptchaVerifier(auth, containerEl, {
-        size: 'invisible',
-      });
-      recaptchaVerifierRef.current = verifier;
       const normalized = normalizeE164Phone(phoneInput);
-      const confirmation = await signInWithPhoneNumber(auth, normalized, verifier);
-      setPhoneConfirmResult(confirmation);
+      await sendPhoneOtpSupabase(normalized);
+      setPendingOtpPhone(normalized);
       setNoticeMessage(`SMS verification code sent to ${normalized}.`);
     } catch (error) {
-      clearRecaptcha();
       setErrorMessage(getFriendlyAuthError(error));
     } finally {
       setSubmitting(false);
@@ -448,7 +399,7 @@ export function AccountAuthModal({
 
   const handleConfirmPhoneOtp = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || !phoneConfirmResult) return;
+    if (submitting || !pendingOtpPhone) return;
 
     const cleanCode = otpInput.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
@@ -460,10 +411,9 @@ export function AccountAuthModal({
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await phoneConfirmResult.confirm(cleanCode);
+      await verifyPhoneOtpSupabase(pendingOtpPhone, cleanCode);
       await onRefreshUser?.();
-      clearRecaptcha();
-      setPhoneConfirmResult(null);
+      setPendingOtpPhone(null);
       setOtpInput('');
       onClose();
     } catch (error) {
@@ -474,14 +424,14 @@ export function AccountAuthModal({
   };
 
   const handleResendEmailVerification = async () => {
-    if (!user || submitting) return;
+    if (!user?.email || submitting) return;
     setSubmitting(true);
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await sendEmailVerification(user);
+      await resendEmailVerificationSupabase(user.email);
       setNoticeMessage(
-        `Fresh Firebase verification email sent to ${user.email}.`
+        `Fresh verification email sent to ${user.email}.`
       );
     } catch (error) {
       setErrorMessage(getFriendlyAuthError(error));
@@ -496,17 +446,17 @@ export function AccountAuthModal({
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await user.reload();
+      const refreshed = await refreshCurrentBernosUser();
       await onRefreshUser?.();
-      if (auth.currentUser?.emailVerified) {
+      if (refreshed?.emailVerified) {
         setNoticeMessage('Email verified. Your Bernos member account is now unlocked.');
       } else {
         setErrorMessage(
-          'Email is still marked unverified by Firebase. Click the verification link in your inbox first, then refresh.'
+          'Email is still marked unverified. Click the verification link in your inbox first, then refresh.'
         );
       }
     } catch {
-      setErrorMessage('Could not refresh Firebase verification status right now.');
+      setErrorMessage('Could not refresh your email verification status right now.');
     } finally {
       setSubmitting(false);
     }
@@ -517,7 +467,7 @@ export function AccountAuthModal({
     setErrorMessage(null);
     setNoticeMessage(null);
     try {
-      await signOut(auth);
+      await signOutSupabase();
       clearLocalGuestOrders();
       clearPersistedDeliverySelection();
       onClose();
@@ -531,7 +481,7 @@ export function AccountAuthModal({
   const displayName = getUserDisplayHandle(user);
   const secondaryContact = getUserSecondaryContact(user);
   const providerKind = getAuthProviderKind(user);
-  const userIsVerified = isVerifiedFirebaseUser(user);
+  const userIsVerified = isVerifiedAuthUser(user);
   const pendingEmailVerification = isPendingEmailVerification(user);
   const initials = displayName
     .split(/\s+/)
@@ -630,10 +580,10 @@ export function AccountAuthModal({
                       />
                       <div className="min-w-0">
                         <p className="font-body text-[11px] font-semibold tracking-[0.04em] text-[#C1FF00]">
-                          FIREBASE EMAIL VERIFICATION PENDING
+                          EMAIL VERIFICATION PENDING
                         </p>
                         <p className="mt-1 font-body text-[12px] leading-[1.45] text-[#F1F0EA]/85">
-                          Firebase sent a verification link to{' '}
+                          We sent a verification link to{' '}
                           <strong className="text-white">{user.email}</strong>.
                           Verify your email to unlock cloud orders, likes, reviews,
                           and VIP eligibility.
@@ -746,8 +696,6 @@ export function AccountAuthModal({
                 >
                   <LazyPurchaseTrendsSection
                     orders={orders}
-                    displayCurrency={displayCurrency}
-                    usdToEtbRate={usdToEtbRate}
                     onExploreClothes={
                       onExploreClothes
                         ? () => {
@@ -924,6 +872,13 @@ export function AccountAuthModal({
 
                   {showDeletePanel && (
                     <div className="border-t border-[#991b1b]/20 pt-3 flex flex-col gap-2.5">
+                      {activeInFlightOrdersCount > 0 && (
+                        <p className="bg-[#fee2e2] border border-[#991b1b]/35 px-3 py-2 font-body text-[11px] text-[#991b1b]">
+                          You have {activeInFlightOrdersCount} active order
+                          {activeInFlightOrdersCount === 1 ? '' : 's'} in flight. Complete or cancel{' '}
+                          {activeInFlightOrdersCount === 1 ? 'it' : 'them'} before deleting your account.
+                        </p>
+                      )}
                       <label
                         htmlFor="delete-account-confirm"
                         className="font-body text-[11px] font-semibold text-[#101010]"
@@ -943,6 +898,7 @@ export function AccountAuthModal({
                           type="button"
                           disabled={
                             deletingAccount ||
+                            activeInFlightOrdersCount > 0 ||
                             deleteConfirmText.trim().toUpperCase() !== 'DELETE'
                           }
                           onClick={() => void handleDeleteAccount()}
@@ -1050,13 +1006,13 @@ export function AccountAuthModal({
                                   : 'GOODS TOTAL (TO BERNOS)'}
                             </p>
                             <p className="font-display font-black text-[17px] tracking-[-0.02em] text-[#101010] tabular-nums">
-                              {formatCurrency(order.total, displayCurrency, usdToEtbRate)}
+                              {formatCurrency(order.total)}
                             </p>
                             {order.fulfillmentType === 'DELIVERY' &&
                               typeof order.driverDeliveryFee === 'number' &&
                               order.driverDeliveryFee > 0 && (
                                 <p className="font-body text-[10px] tracking-[0.03em] text-[#101010]/70 tabular-nums">
-                                  + {formatCurrency(order.driverDeliveryFee, displayCurrency, usdToEtbRate)} TO DRIVER ({order.deliveryDistanceKm ?? 0} KM)
+                                  + {formatCurrency(order.driverDeliveryFee)} TO DRIVER ({order.deliveryDistanceKm ?? 0} KM)
                                 </p>
                               )}
                           </div>
@@ -1069,7 +1025,7 @@ export function AccountAuthModal({
                                 ? `STUDIO PICK UP · ${formatPaymentMethodLabel(order.paymentMethod, order.paymentStatus)}`
                                 : typeof order.driverDeliveryFee === 'number' &&
                                     order.driverDeliveryFee > 0
-                                  ? `DELIVERY (${order.deliveryDistanceKm ?? 0} KM) · ${formatCurrency(order.driverDeliveryFee, displayCurrency, usdToEtbRate)} TO DRIVER`
+                                  ? `DELIVERY (${order.deliveryDistanceKm ?? 0} KM) · ${formatCurrency(order.driverDeliveryFee)} TO DRIVER`
                                   : 'DELIVERY · DRIVER FEE PAID BY CUSTOMER'}
                             </span>
                             {order.paymentMethod === 'PAYPAL_BRAINTREE' && (
@@ -1283,7 +1239,7 @@ export function AccountAuthModal({
                                   <p className="font-body text-[11px] text-[#101010]/60 tabular-nums">
                                     {item.sku} · SIZE {item.size} · QTY{' '}
                                     {item.quantity} ·{' '}
-                                    {formatCurrency(item.lineTotal, displayCurrency, usdToEtbRate)}
+                                    {formatCurrency(item.lineTotal)}
                                   </p>
                                 </div>
 
@@ -1320,7 +1276,7 @@ export function AccountAuthModal({
             <>
               <div className="flex flex-col gap-2">
                 <p className="font-body text-[13px] leading-[1.5] text-[#101010]/85">
-                  Verify once with Google, standard Email &amp; Password (Firebase verification link), or Phone SMS OTP to track orders, post reviews, and unlock VIP member drops.
+                  Verify once with Google, standard Email &amp; Password (verified link), or Phone SMS OTP to track orders, post reviews, and unlock VIP member drops.
                 </p>
               </div>
 
@@ -1429,7 +1385,7 @@ export function AccountAuthModal({
                         aria-hidden="true"
                       />
                       <span className="font-body text-[12px] text-[#101010]/85">
-                        Instant Firebase identity verification — zero extra passwords.
+                        Instant Supabase Google identity verification — zero extra passwords.
                       </span>
                     </li>
                   </ul>
@@ -1568,7 +1524,7 @@ export function AccountAuthModal({
 
                   <p className="font-body text-[11px] leading-[1.4] text-[#101010]/70">
                     {emailMode === 'SIGNUP'
-                      ? 'Firebase will email a verification link immediately after sign-up to activate your account.'
+                      ? 'Supabase will email a verification link immediately after sign-up to activate your account.'
                       : 'Sign in with your verified email & password.'}
                   </p>
 
@@ -1588,8 +1544,7 @@ export function AccountAuthModal({
 
               {authMethodTab === 'PHONE' && (
                 <div className="bg-[#E8E7E0] border border-[#101010]/20 p-4 flex flex-col gap-3.5">
-                  <div ref={recaptchaContainerRef} id="firebase-phone-recaptcha" />
-                  {!phoneConfirmResult ? (
+                  {!pendingOtpPhone ? (
                     <form
                       onSubmit={handleSendPhoneOtp}
                       noValidate
@@ -1612,7 +1567,7 @@ export function AccountAuthModal({
                         />
                       </div>
                       <p className="font-body text-[11px] leading-[1.4] text-[#101010]/70">
-                        Firebase Phone Auth sends a one-time 6-digit SMS code to verify your mobile number.
+                        Supabase Phone Auth sends a one-time 6-digit SMS code to verify your mobile number.
                       </p>
                       <button
                         type="submit"
@@ -1660,7 +1615,7 @@ export function AccountAuthModal({
                           type="button"
                           disabled={submitting}
                           onClick={() => {
-                            setPhoneConfirmResult(null);
+                            setPendingOtpPhone(null);
                             setOtpInput('');
                             setNoticeMessage(null);
                             setErrorMessage(null);

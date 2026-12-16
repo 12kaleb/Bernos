@@ -1,3 +1,4 @@
+import { emailToMemberKey } from '../../../shared/catalog';
 import type { FitSlotCategory, ProductItem } from '../data/collection';
 import {
   ADMIN_EMAIL,
@@ -209,14 +210,7 @@ export type StorefrontSummary = StorefrontSummaryMetrics;
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function emailToMemberKey(email: string): string {
-  const normalized = email
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_')
-    .slice(0, 128);
-  return normalized || 'member';
-}
+export { emailToMemberKey };
 
 export function validateTeamMemberInput(
   input: NewTeamMemberInput,
@@ -419,8 +413,7 @@ export function parseOrderRecordDoc(
   const paymentMethod: PaymentMethod =
     data.paymentMethod === 'PAY_AT_PICKUP' ||
     data.paymentMethod === 'PAY_CARRIER_AT_ARRIVAL' ||
-    data.paymentMethod === 'PAYPAL_BRAINTREE' ||
-    data.paymentMethod === 'CHAPA_TELEBIRR'
+    data.paymentMethod === 'PAYPAL_BRAINTREE'
       ? data.paymentMethod
       : fulfillmentType === 'PICKUP'
         ? 'PAYPAL_BRAINTREE'
@@ -431,15 +424,12 @@ export function parseOrderRecordDoc(
     data.paymentStatus === 'REFUNDED' ||
     data.paymentStatus === 'PENDING_PAYMENT' ||
     data.paymentStatus === 'PENDING_BRAINTREE' ||
-    data.paymentStatus === 'PENDING_CHAPA' ||
     data.paymentStatus === 'UNPAID_ON_ARRIVAL' ||
     data.paymentStatus === 'CANCELLED'
       ? data.paymentStatus
-      : paymentMethod === 'CHAPA_TELEBIRR'
-        ? 'PENDING_CHAPA'
-        : paymentMethod === 'PAYPAL_BRAINTREE'
-          ? 'PENDING_BRAINTREE'
-          : 'UNPAID_ON_ARRIVAL';
+      : paymentMethod === 'PAYPAL_BRAINTREE'
+        ? 'PENDING_BRAINTREE'
+        : 'UNPAID_ON_ARRIVAL';
 
   const braintreeTransactionId =
     typeof data.braintreeTransactionId === 'string' &&

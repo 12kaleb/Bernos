@@ -13,19 +13,15 @@ export type OrderStatus =
 export type PaymentMethod =
   | 'PAY_AT_PICKUP'
   | 'PAY_CARRIER_AT_ARRIVAL'
-  | 'PAYPAL_BRAINTREE'
-  | 'CHAPA_TELEBIRR';
+  | 'PAYPAL_BRAINTREE';
 
 export type PaymentStatus =
   | 'UNPAID_ON_ARRIVAL'
   | 'PENDING_PAYMENT'
   | 'PENDING_BRAINTREE'
-  | 'PENDING_CHAPA'
   | 'PAID'
   | 'REFUNDED'
   | 'CANCELLED';
-
-export type DisplayCurrency = 'USD' | 'ETB';
 
 export interface CoordinatesPoint {
   lng: number;
@@ -57,11 +53,9 @@ export interface SharedOrderRecord {
   fulfillmentType: FulfillmentType;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
-  paymentGateway?: 'PAYPAL_BRAINTREE' | 'CHAPA' | 'COD';
+  paymentGateway?: 'PAYPAL_BRAINTREE' | 'COD';
   braintreeTransactionId?: string;
   braintreePaymentInstrument?: string;
-  chapaTxRef?: string;
-  chapaReferenceId?: string;
   refundReferenceId?: string;
   refundedAtMs?: number;
   paidAtMs?: number;
@@ -82,7 +76,7 @@ export interface SharedOrderRecord {
   deliveryDistanceKm: number;
   driverDeliveryFee: number;
   total: number;
-  currency: 'USD' | 'ETB';
+  currency: 'USD';
   items: OrderLineItem[];
   status: OrderStatus;
   createdAtMs: number;

@@ -66,7 +66,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
               2. CREDENTIAL &amp; TRACKING PRIVACY
             </h3>
             <p className="mt-1.5 text-[#101010]/85">
-              Payment tokens are processed directly by PayPal Braintree or Chapa; Bernos never
+              Payment tokens are processed directly by PayPal Braintree; Bernos never
               stores raw card numbers. Pickup verification codes are excluded from bulk order
               exports and operational audit logs, and public order tracking masks street-level
               addresses.
@@ -90,7 +90,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
             </h3>
             <p className="mt-1.5 text-[#101010]/85">
               You may permanently delete your Bernos account from your Account panel at any
-              time. Deletion removes your Firebase profile, saved fits, product likes, waitlist
+              time. Deletion removes your Supabase profile, saved fits, product likes, waitlist
               entry, and permanently anonymizes your name, email, phone, street address, and
               map coordinates across all backend order records.
             </p>

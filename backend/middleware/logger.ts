@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { getServerEnv } from '../config/env.ts';
+import { captureBackendException } from '../services/sentry.ts';
 
 export interface RequestWithId extends Request {
   requestId?: string;
@@ -57,20 +58,5 @@ export async function reportBackendError(
       })
     );
   }
-  if (env.SENTRY_DSN) {
-    try {
-      await fetch(env.SENTRY_DSN, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId: context.requestId,
-          route: context.route,
-          message,
-          timestamp: new Date().toISOString(),
-        }),
-      });
-    } catch {
-      // Never block request lifecycle if error webhook fails
-    }
-  }
+  captureBackendException(error, context);
 }

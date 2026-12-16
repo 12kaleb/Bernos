@@ -56,7 +56,10 @@ interface AdminDispatchTabProps {
   canManageLookbook?: boolean;
   branchFilter?: string;
   onRefreshLookbook?: () => Promise<void>;
-  onUpdateOrderStatus?: (orderId: string, status: 'COMPLETED') => Promise<void>;
+  onUpdateOrderStatus?: (
+    orderId: string,
+    status: 'OUT_FOR_DELIVERY' | 'COMPLETED'
+  ) => Promise<void>;
 }
 
 interface LookbookFormState {
@@ -95,6 +98,7 @@ export function AdminDispatchTab({
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [handoffCodes, setHandoffCodes] = useState<Record<string, string>>({});
   const [settlingId, setSettlingId] = useState<string | null>(null);
+  const [markingDispatchId, setMarkingDispatchId] = useState<string | null>(null);
   const [handoffMessage, setHandoffMessage] = useState<string | null>(null);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [qrTargetOrder, setQrTargetOrder] =
@@ -131,6 +135,28 @@ export function AdminDispatchTab({
   useEffect(() => {
     void loadDispatch(branchFilter);
   }, [branchFilter]);
+
+  const handleMarkOutForDelivery = async (orderId: string, orderNumber: string) => {
+    if (!onUpdateOrderStatus) return;
+    setMarkingDispatchId(orderId);
+    setDispatchError(null);
+    setHandoffMessage(null);
+    try {
+      await onUpdateOrderStatus(orderId, 'OUT_FOR_DELIVERY');
+      setHandoffMessage(
+        `ORDER #${orderNumber} MARKED OUT FOR DELIVERY — READY FOR COURIER HANDOFF.`
+      );
+      await loadDispatch();
+    } catch (err) {
+      setDispatchError(
+        err instanceof Error
+          ? err.message
+          : 'Could not mark order out for delivery.'
+      );
+    } finally {
+      setMarkingDispatchId(null);
+    }
+  };
 
   const handleSettleHandoff = async (orderId: string, orderNumber: string) => {
     const rawCode = handoffCodes[orderId] ?? '';
@@ -445,6 +471,28 @@ export function AdminDispatchTab({
                       .join(', ')}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(order.status === 'CONFIRMED' ||
+                      order.status === 'PROCESSING') &&
+                      onUpdateOrderStatus && (
+                        <button
+                          type="button"
+                          disabled={markingDispatchId === order.id}
+                          onClick={() =>
+                            void handleMarkOutForDelivery(
+                              order.id,
+                              order.orderNumber
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 border border-[#101010] bg-[#C1FF00] hover:bg-[#d2ff47] text-[#101010] px-3 py-2 font-body text-[11px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {markingDispatchId === order.id
+                              ? 'DISPATCHING...'
+                              : 'MARK OUT FOR DELIVERY'}
+                          </span>
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => {
@@ -478,11 +526,19 @@ export function AdminDispatchTab({
                     />
                     <button
                       type="button"
-                      disabled={settlingId === order.id}
+                      disabled={
+                        settlingId === order.id ||
+                        order.status !== 'OUT_FOR_DELIVERY'
+                      }
+                      title={
+                        order.status !== 'OUT_FOR_DELIVERY'
+                          ? 'Mark order OUT FOR DELIVERY before settling handoff'
+                          : 'Confirm code and complete courier handoff'
+                      }
                       onClick={() =>
                         void handleSettleHandoff(order.id, order.orderNumber)
                       }
-                      className="inline-flex items-center gap-1.5 bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3.5 py-2 font-body text-[11px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3.5 py-2 font-body text-[11px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                     >
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>

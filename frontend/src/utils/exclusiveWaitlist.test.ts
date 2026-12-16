@@ -37,17 +37,28 @@ function makeOrder(overrides: Partial<OrderRecordSummary>): OrderRecordSummary {
         lineTotal: 95,
       },
     ],
-    status: 'CONFIRMED',
+    status: 'COMPLETED',
+    paymentStatus: 'PAID',
     ...overrides,
   };
 }
 
-test('evaluateTopCustomerEligibility blocks new or single low-spend shoppers and unlocks repeat/high-spend VIPs', () => {
+test('evaluateTopCustomerEligibility blocks unpaid/incomplete/single low-spend shoppers and unlocks completed+paid VIPs', () => {
   const zeroOrders = evaluateTopCustomerEligibility([]);
   assert.equal(zeroOrders.isEligible, false);
   assert.equal(zeroOrders.ordersCount, 0);
   assert.equal(zeroOrders.totalSpent, 0);
   assert.equal(zeroOrders.qualifiedBy, null);
+
+  // Unpaid or non-completed orders must never unlock VIP waitlist
+  const fakeUnpaidHighSpend = evaluateTopCustomerEligibility([
+    makeOrder({ id: 'ord-cod', status: 'CONFIRMED', paymentStatus: 'UNPAID_ON_ARRIVAL', total: 600, itemCount: 5 }),
+    makeOrder({ id: 'ord-pending', status: 'CONFIRMED', paymentStatus: 'PENDING_BRAINTREE', total: 450, itemCount: 4 }),
+    makeOrder({ id: 'ord-cancelled', status: 'CANCELLED', paymentStatus: 'REFUNDED', total: 500, itemCount: 4 }),
+  ]);
+  assert.equal(fakeUnpaidHighSpend.isEligible, false);
+  assert.equal(fakeUnpaidHighSpend.ordersCount, 0);
+  assert.equal(fakeUnpaidHighSpend.totalSpent, 0);
 
   const singleSmallOrder = evaluateTopCustomerEligibility([
     makeOrder({ id: 'ord-small', total: 95, itemCount: 1 }),
@@ -129,11 +140,12 @@ test('parseCustomerStatsDoc and parseExclusiveWaitlistDoc validate fields cleanl
   assert.equal(parseExclusiveWaitlistDoc('bad', { email: '' }), null);
 });
 
-test('buildTopCustomerLeaderboard aggregates customer spend and joins waitlist status', () => {
+test('buildTopCustomerLeaderboard aggregates only completed+paid customer spend and joins waitlist status', () => {
   const orders: OrderRecordSummary[] = [
     makeOrder({ id: 'o1', buyerUid: 'u1', email: 'vip@bernos.studio', customerName: 'VIP Buyer', total: 212, itemCount: 3 }),
     makeOrder({ id: 'o2', buyerUid: 'u1', email: 'vip@bernos.studio', customerName: 'VIP Buyer', total: 120, itemCount: 1 }),
     makeOrder({ id: 'o3', buyerUid: 'u2', email: 'new@bernos.studio', customerName: 'New Buyer', total: 45, itemCount: 1 }),
+    makeOrder({ id: 'o4', buyerUid: 'u3', email: 'unpaid@bernos.studio', customerName: 'Fake COD', status: 'CONFIRMED', paymentStatus: 'UNPAID_ON_ARRIVAL', total: 999, itemCount: 10 }),
   ];
 
   const waitlist = [

@@ -1,17 +1,15 @@
 import { lazy, Suspense, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
+import type { BernosAuthUser } from '../../supabase';
 import type { BraintreeDropinInstance } from 'braintree-web-drop-in';
 import {
   ArrowLeft,
   CreditCard,
   MapPin,
   ShieldCheck,
-  Smartphone,
   Store,
   Truck,
 } from 'lucide-react';
 import type { ShopLocation } from '../../data/shops';
-import type { DisplayCurrency } from '../../../../shared/types';
 import type { BagStockValidationResult } from '../../utils/adminOperations';
 import { getUserSecondaryContact } from '../../utils/authVerification';
 import type { BackendPaymentConfig } from '../../utils/backendApi';
@@ -43,7 +41,7 @@ const LazyDeliveryMapboxPicker = lazy(() =>
 
 interface CartCheckoutFormProps {
   activeShop: ShopLocation;
-  authUser: User | null;
+  authUser: BernosAuthUser | null;
   isVerifiedMember: boolean;
   signingIn: boolean;
   fulfillmentType: FulfillmentType;
@@ -66,8 +64,6 @@ interface CartCheckoutFormProps {
   stockValidation: BagStockValidationResult;
   checkoutError: string | null;
   submittingOrder: boolean;
-  displayCurrency: DisplayCurrency;
-  usdToEtbRate: number;
   hasOpenAuthHandler: boolean;
   onBackToBag: () => void;
   onCheckoutSignIn: () => void;
@@ -108,8 +104,6 @@ export function CartCheckoutForm({
   stockValidation,
   checkoutError,
   submittingOrder,
-  displayCurrency,
-  usdToEtbRate,
   hasOpenAuthHandler,
   onBackToBag,
   onCheckoutSignIn,
@@ -124,24 +118,10 @@ export function CartCheckoutForm({
   onRemoveBlockedItems,
   onSubmit,
 }: CartCheckoutFormProps) {
-  const fmt = (amountUsd: number) =>
-    formatCurrency(amountUsd, displayCurrency, usdToEtbRate);
+  const fmt = (amountUsd: number) => formatCurrency(amountUsd);
 
-  const isChapaBranch =
-    paymentConfig?.activeBranchGateway === 'CHAPA' ||
-    activeShop.country.toLowerCase() === 'ethiopia' ||
-    activeShop.id.startsWith('addis');
-
-  const onlineChoice: CheckoutPaymentChoice = isChapaBranch
-    ? 'CHAPA_TELEBIRR'
-    : 'PAYPAL_BRAINTREE';
-
-  const onlineConfigured = isChapaBranch
-    ? Boolean(paymentConfig?.chapaConfigured)
-    : Boolean(paymentConfig?.braintreeConfigured);
-
-  const isOnlineSelected =
-    paymentChoice === 'CHAPA_TELEBIRR' || paymentChoice === 'PAYPAL_BRAINTREE';
+  const onlineConfigured = Boolean(paymentConfig?.braintreeConfigured);
+  const isOnlineSelected = paymentChoice === 'PAYPAL_BRAINTREE';
 
   const braintreeSubmitBlocked =
     paymentChoice === 'PAYPAL_BRAINTREE' &&
@@ -149,10 +129,6 @@ export function CartCheckoutForm({
       !paymentConfig?.braintreeConfigured ||
       loadingBraintreeToken ||
       !braintreeClientToken);
-
-  const chapaSubmitBlocked =
-    paymentChoice === 'CHAPA_TELEBIRR' &&
-    (loadingPaymentConfig || !paymentConfig?.chapaConfigured);
 
   return (
     <form
@@ -275,13 +251,9 @@ export function CartCheckoutForm({
             <span className="font-body text-[10px] tracking-[0.04em] text-[#101010]/65">
               {loadingPaymentConfig
                 ? 'CHECKING GATEWAY...'
-                : isChapaBranch
-                  ? paymentConfig?.chapaConfigured
-                    ? 'ETHIOPIA BRANCH · CHAPA / TELEBIRR ACTIVE'
-                    : 'ETHIOPIA BRANCH · CHAPA READY'
-                  : paymentConfig?.braintreeConfigured
-                    ? `BRAINTREE ${paymentConfig.mode.toUpperCase()} MODE`
-                    : 'BRAINTREE READY FOR API KEYS'}
+                : paymentConfig?.braintreeConfigured
+                  ? `BRAINTREE ${paymentConfig.mode.toUpperCase()} MODE`
+                  : 'BRAINTREE READY FOR API KEYS'}
             </span>
           </div>
 
@@ -324,13 +296,9 @@ export function CartCheckoutForm({
 
             <button
               type="button"
-              data-testid={
-                isChapaBranch
-                  ? 'payment-option-chapa'
-                  : 'payment-option-braintree'
-              }
+              data-testid="payment-option-braintree"
               aria-pressed={isOnlineSelected}
-              onClick={() => onSelectPaymentChoice(onlineChoice)}
+              onClick={() => onSelectPaymentChoice('PAYPAL_BRAINTREE')}
               className={`border p-3 text-left transition-colors cursor-pointer ${
                 isOnlineSelected
                   ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
@@ -339,20 +307,11 @@ export function CartCheckoutForm({
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="inline-flex items-center gap-1 font-body text-[11px] font-semibold tracking-[0.03em]">
-                  {isChapaBranch ? (
-                    <Smartphone
-                      className="w-3.5 h-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <CreditCard
-                      className="w-3.5 h-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>
-                    {isChapaBranch ? 'CHAPA / TELEBIRR' : 'PAYPAL / BRAINTREE'}
-                  </span>
+                  <CreditCard
+                    className="w-3.5 h-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>PAYPAL / BRAINTREE</span>
                 </span>
                 <span
                   className={`px-1.5 py-0.5 font-body text-[9px] tracking-[0.04em] shrink-0 ${
@@ -366,78 +325,25 @@ export function CartCheckoutForm({
                   }`}
                 >
                   {onlineConfigured
-                    ? isChapaBranch
-                      ? 'ETB'
-                      : paymentConfig?.mode === 'live'
-                        ? 'LIVE'
-                        : 'SANDBOX'
+                    ? paymentConfig?.mode === 'live'
+                      ? 'LIVE'
+                      : 'SANDBOX'
                     : 'API KEYS'}
                 </span>
               </div>
               <p className="mt-1 font-body text-[11px] opacity-80 leading-[1.3]">
-                {isChapaBranch
-                  ? 'Telebirr, CBE Birr & local ETB cards'
-                  : fulfillmentType === 'DELIVERY'
-                    ? 'PayPal or card · Driver fee arrival'
-                    : 'Prepaid online · Required for Studio Pick Up'}
+                {fulfillmentType === 'DELIVERY'
+                  ? 'PayPal or card · Driver fee arrival'
+                  : 'Prepaid online · Required for Studio Pick Up'}
               </p>
             </button>
           </div>
 
           {fulfillmentType === 'PICKUP' && (
             <p className="mt-2 font-body text-[11px] leading-[1.4] text-[#101010]/75">
-              Studio pick-up orders must be settled online via{' '}
-              {isChapaBranch
-                ? 'Chapa (Telebirr / CBE Birr)'
-                : 'PayPal / Braintree'}{' '}
+              Studio pick-up orders must be settled online via PayPal / Braintree
               before collection.
             </p>
-          )}
-
-          {paymentChoice === 'CHAPA_TELEBIRR' && (
-            <div className="mt-2.5 flex flex-col gap-2">
-              <div className="border border-[#101010]/25 bg-[#E8E7E0] px-3 py-2 font-body text-[11px] leading-[1.4] text-[#101010]">
-                Chapa charges garments in Ethiopian Birr (
-                <strong className="tabular-nums">
-                  {formatCurrency(totals.total, 'ETB', usdToEtbRate)}
-                </strong>{' '}
-                at 1 USD = {usdToEtbRate} ETB) via Telebirr, CBE Birr, or local
-                cards.
-                {fulfillmentType === 'DELIVERY'
-                  ? ` Your ${hasPickedMapDistance ? fmt(totals.driverDeliveryFee) : `${fmt(DELIVERY_BASE_FEE)}+`} driver fee is paid separately at arrival.`
-                  : ''}
-              </div>
-
-              {!loadingPaymentConfig && !paymentConfig?.chapaConfigured && (
-                <div
-                  data-testid="chapa-awaiting-key-notice"
-                  className="border border-[#101010] bg-[#FEF3C7] text-[#101010] p-3 flex flex-col gap-2"
-                >
-                  <p className="font-body text-[11px] font-semibold tracking-[0.03em]">
-                    CHAPA GATEWAY READY — ADD CHAPA_SECRET_KEY TO ACTIVATE
-                  </p>
-                  <p className="font-body text-[11.5px] leading-[1.4] text-[#101010]/85">
-                    Add CHAPA_SECRET_KEY in environment secrets to settle
-                    Telebirr / CBE Birr payments, or choose Delivery + Pay on
-                    Arrival now.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (fulfillmentType === 'PICKUP') {
-                        onSelectFulfillment('DELIVERY');
-                      }
-                      onSelectPaymentChoice('PAY_ON_ARRIVAL');
-                    }}
-                    className="self-start bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3 py-1.5 font-body text-[10px] tracking-[0.04em] cursor-pointer"
-                  >
-                    {fulfillmentType === 'PICKUP'
-                      ? 'SWITCH TO DELIVERY (PAY ON ARRIVAL)'
-                      : 'SWITCH TO PAY ON ARRIVAL'}
-                  </button>
-                </div>
-              )}
-            </div>
           )}
 
           {paymentChoice === 'PAYPAL_BRAINTREE' && (
@@ -594,10 +500,9 @@ export function CartCheckoutForm({
                   {activeShop.postalCode} ({activeShop.country})
                 </p>
                 <p className="font-body text-[12px] leading-[1.45] text-[#101010]/80">
-                  No shipping fee. Settle {fmt(totals.total)} via{' '}
-                  {isChapaBranch ? 'Chapa / Telebirr' : 'PayPal / Braintree'}{' '}
-                  now, then show your generated verification code at the{' '}
-                  {activeShop.city} studio counter to collect your garments.
+                  No shipping fee. Settle {fmt(totals.total)} via PayPal /
+                  Braintree now, then show your generated verification code at
+                  the {activeShop.city} studio counter to collect your garments.
                 </p>
               </div>
             </div>
@@ -787,13 +692,11 @@ export function CartCheckoutForm({
         </div>
         <div className="flex justify-between font-display font-black text-[16px] tracking-[-0.02em] text-[#101010] pt-1.5 border-t border-[#101010]/15">
           <span>
-            {paymentChoice === 'CHAPA_TELEBIRR'
-              ? 'GOODS DUE VIA CHAPA'
-              : paymentChoice === 'PAYPAL_BRAINTREE'
-                ? 'GOODS DUE VIA BRAINTREE'
-                : fulfillmentType === 'PICKUP'
-                  ? 'DUE AT PICK UP'
-                  : 'GOODS TOTAL (TO BERNOS)'}
+            {paymentChoice === 'PAYPAL_BRAINTREE'
+              ? 'GOODS DUE VIA BRAINTREE'
+              : fulfillmentType === 'PICKUP'
+                ? 'DUE AT PICK UP'
+                : 'GOODS TOTAL (TO BERNOS)'}
           </span>
           <span className="tabular-nums">{fmt(totals.total)}</span>
         </div>
@@ -825,42 +728,33 @@ export function CartCheckoutForm({
             submittingOrder ||
             !stockValidation.isValid ||
             isOutOfDeliveryZone ||
-            braintreeSubmitBlocked ||
-            chapaSubmitBlocked
+            braintreeSubmitBlocked
           }
           className="w-full bg-[#C1FF00] hover:bg-[#d2ff47] active:bg-[#b2eb00] disabled:bg-[#D8D7D2] disabled:text-[#101010]/50 text-[#101010] py-4 px-4 sm:px-6 font-body text-[12px] sm:text-[13px] tracking-[0.03em] text-center transition-colors cursor-pointer disabled:cursor-not-allowed"
         >
           {submittingOrder
-            ? paymentChoice === 'CHAPA_TELEBIRR'
-              ? 'REDIRECTING TO CHAPA TELEBIRR...'
-              : paymentChoice === 'PAYPAL_BRAINTREE'
-                ? 'SETTLING PAYPAL BRAINTREE PAYMENT...'
-                : 'RECORDING AUTHORITATIVE ORDER...'
+            ? paymentChoice === 'PAYPAL_BRAINTREE'
+              ? 'SETTLING PAYPAL BRAINTREE PAYMENT...'
+              : 'RECORDING AUTHORITATIVE ORDER...'
             : !stockValidation.isValid
               ? 'CHECKOUT BLOCKED BY STOCK'
               : isOutOfDeliveryZone
                 ? `OUTSIDE ${MAX_COURIER_DELIVERY_RADIUS_KM} KM ZONE — MOVE PIN OR PICK UP`
-                : paymentChoice === 'CHAPA_TELEBIRR'
+                : paymentChoice === 'PAYPAL_BRAINTREE'
                   ? loadingPaymentConfig
-                    ? 'CHECKING CHAPA STATUS...'
-                    : !paymentConfig?.chapaConfigured
-                      ? 'ADD CHAPA KEY OR USE PAY ON ARRIVAL'
-                      : `PAY ${formatCurrency(totals.total, 'ETB', usdToEtbRate)} VIA CHAPA / TELEBIRR`
-                  : paymentChoice === 'PAYPAL_BRAINTREE'
-                    ? loadingPaymentConfig
-                      ? 'CHECKING BRAINTREE STATUS...'
-                      : !paymentConfig?.braintreeConfigured
-                        ? 'ADD BRAINTREE KEYS OR PICK PAY ON ARRIVAL'
-                        : loadingBraintreeToken || !braintreeClientToken
-                          ? 'LOADING PAYPAL & CARD WIDGET...'
-                          : !braintreeRequestable
-                            ? braintreePaypalReady
-                              ? `SELECT PAYPAL OR CARD TO PAY ${fmt(totals.total)}`
-                              : `COMPLETE CARD DETAILS TO PAY ${fmt(totals.total)}`
-                            : `PAY ${fmt(totals.total)} WITH PAYPAL / BRAINTREE`
-                    : !isVerifiedMember
-                      ? `PLACE GUEST COD ORDER (${fmt(totals.total)})`
-                      : `CONFIRM DELIVERY (${fmt(totals.total)})`}
+                    ? 'CHECKING BRAINTREE STATUS...'
+                    : !paymentConfig?.braintreeConfigured
+                      ? 'ADD BRAINTREE KEYS OR PICK PAY ON ARRIVAL'
+                      : loadingBraintreeToken || !braintreeClientToken
+                        ? 'LOADING PAYPAL & CARD WIDGET...'
+                        : !braintreeRequestable
+                          ? braintreePaypalReady
+                            ? `SELECT PAYPAL OR CARD TO PAY ${fmt(totals.total)}`
+                            : `COMPLETE CARD DETAILS TO PAY ${fmt(totals.total)}`
+                          : `PAY ${fmt(totals.total)} WITH PAYPAL / BRAINTREE`
+                  : !isVerifiedMember
+                    ? `PLACE GUEST COD ORDER (${fmt(totals.total)})`
+                    : `CONFIRM DELIVERY (${fmt(totals.total)})`}
         </button>
       </div>
     </form>

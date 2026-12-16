@@ -14,10 +14,7 @@ import {
   getEffectiveProductStock,
   type ProductStatsRecord,
 } from '../utils/adminOperations';
-import {
-  formatUsdPriceString,
-  type DisplayCurrency,
-} from '../utils/catalog';
+import { formatUsdPriceString } from '../utils/catalog';
 import { getSequentialScrollRange } from '../utils/navigation';
 import { ResponsiveImage } from './ResponsiveImage';
 
@@ -30,8 +27,6 @@ interface BestSellersSectionProps {
   likedProductIds?: Set<string>;
   unsyncedLikedIds?: Set<string>;
   onToggleLike?: (productId: string) => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }
 
 function BestSellerCard({
@@ -46,8 +41,6 @@ function BestSellerCard({
   likesCount,
   stockCount,
   onToggleLike,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: {
   product: ProductItem;
   index: number;
@@ -60,8 +53,6 @@ function BestSellerCard({
   likesCount: number;
   stockCount: number;
   onToggleLike?: (productId: string) => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }) {
   const [imageError, setImageError] = useState(false);
   const isSoldOut = stockCount <= 0;
@@ -151,7 +142,7 @@ function BestSellerCard({
               {product.name}
             </h3>
             <span className="font-body text-[16px] leading-[1.2] tracking-[0.02em] text-[#101010] tabular-nums shrink-0">
-              {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+              {formatUsdPriceString(product.price)}
             </span>
           </div>
 
@@ -247,7 +238,7 @@ function BestSellerCard({
             {product.name}
           </h3>
           <span className="font-body text-[16px] md:text-[12px] lg:text-[14px] xl:text-[16px] leading-[1.2] tracking-[0.02em] text-[#101010] tabular-nums shrink-0">
-            {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+            {formatUsdPriceString(product.price)}
           </span>
         </div>
 
@@ -291,8 +282,6 @@ export function BestSellersSection({
   likedProductIds,
   unsyncedLikedIds,
   onToggleLike,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: BestSellersSectionProps) {
   const sectionRef = useRef<HTMLElement>(null);
   const prefersReducedMotion = Boolean(useReducedMotion());
@@ -371,8 +360,6 @@ export function BestSellersSection({
                 )}
                 stockCount={getEffectiveProductStock(product, statsMap)}
                 onToggleLike={onToggleLike}
-                displayCurrency={displayCurrency}
-                usdToEtbRate={usdToEtbRate}
               />
             ))}
           </div>

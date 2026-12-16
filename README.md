@@ -1,18 +1,18 @@
 # Bernos Storefront
 
-Editorial streetwear e-commerce storefront and studio operations platform for **Bernos** ("Not Made To Fit In"), built with React, Vite, Tailwind CSS, Express (`server.ts`), Firebase Auth/Firestore, PayPal Braintree, Chapa (ETB), and Mapbox delivery routing.
+Editorial streetwear e-commerce storefront and studio operations platform for **Bernos** ("Not Made To Fit In"), built with React, Vite, Tailwind CSS, Express (`backend/server.ts`), Supabase (Auth, PostgreSQL + RLS, Realtime), PayPal Braintree, and Mapbox delivery routing.
 
 ## Architecture Overview
 
-- **Frontend (`src/`)**: React 19 + TypeScript SPA featuring interactive garment drop views, a 3-slot Fit Builder (`OUTERWEAR` / `TOPS` / `BOTTOMS`), Cart Drawer with Braintree Drop-in and Chapa ETH checkout, Order Tracking lookup, Account/QR passes, URL-routed product modals (`/product/:id`), and role-tiered Studio Workspace (`AdminClothModal` + modular `AdminCatalogTab`, `AdminRecordsTab`, `AdminWaitlistTab`, `AdminTeamTab`, `AdminDispatchTab`, `AdminShopLocationsTab`, `AdminStyledFitsTab`).
-- **Backend (`server.ts` & `server/`)**: Modular Express API (`routes/`, `middleware/auth.ts`, `middleware/security.ts`, `services/`) with authoritative server-side pricing (`shared/money.ts`), integer cents storage, rate-limited endpoints, magic-byte upload verification, Helmet security headers, and Braintree void/refund + inventory restock on cancellation.
-- **Shared Domain (`shared/`)**: Shared money conversion/formatting helpers (`shared/money.ts`) and TypeScript types (`shared/types.ts`).
-- **Security (`firestore.rules`, `firebase-blueprint.json`, `security_spec.md`)**: Strict default-deny Firestore security rules using `/admins/{uid}` (`ROOT_ADMIN`), branch-scoped `teamMembers` (`ADMIN` / `TEAM`), `email_verified == true` enforcement, schema validation (`hasAll`/`hasOnly`/`affectedKeys`), and atomic stock/order/like/rollup integrity.
+- **Frontend (`frontend/`)**: React 19 + TypeScript SPA featuring interactive garment drop views, a 3-slot Fit Builder (`OUTERWEAR` / `TOPS` / `BOTTOMS`), Cart Drawer with PayPal Braintree Drop-in checkout, Order Tracking lookup, Account/QR passes, URL-routed product modals (`/product/:id`), and role-tiered Studio Workspace (`AdminClothModal` + modular studio tabs).
+- **Backend (`backend/`)**: Modular Express API (`routes/`, `middleware/auth.ts`, `middleware/security.ts`, `services/`) with authoritative server-side pricing (`shared/money.ts`), integer cents storage, rate-limited endpoints, magic-byte upload verification, Helmet security headers, Supabase Auth live token revocation checks (`auth.getUser`), server-synced `app_metadata` team claims, and Braintree void/refund + inventory restock on cancellation.
+- **Shared Domain (`shared/`)**: Shared money conversion/formatting helpers (`shared/money.ts`), catalog helpers (`shared/catalog.ts`), and TypeScript types (`shared/types.ts`).
+- **Database & Security (`supabase/schema.sql`, `backend/security_spec.md`)**: PostgreSQL schema with Row-Level Security (RLS) enabled on all 11 tables, server-controlled `app_metadata` admin claims, atomic `trg_product_likes_count` trigger, and write-locked operational tables (`team_members`, `orders`, `exclusive_waitlist`, `app_state`).
 
 ## Prerequisites
 
 - **Node.js**: v22+
-- **Java JDK 17+**: Required only when running local Firebase Firestore Emulator rules tests (`firestore.rules.test.ts`).
+- **Supabase Project** (optional for local preview): Needed for persistent Postgres storage, Google/Email/Phone Auth, and Realtime catalog sync. Without Supabase env vars set, the backend falls back cleanly to `.data/bernos-backend.json`.
 
 ## Setup & Local Development
 
@@ -20,13 +20,15 @@ Editorial streetwear e-commerce storefront and studio operations platform for **
    ```bash
    npm install
    ```
-2. Configure environment variables:
-   Copy `.env.example` to `.env` (never commit `.env`) and populate the required values.
-3. Run the unified Vite + Express development server on port `3000`:
+2. Provision Supabase tables & RLS policies:
+   Run `supabase/schema.sql` once in your Supabase Dashboard **SQL Editor**.
+3. Configure environment variables:
+   Copy `.env.example` to `.env` (never commit `.env`) and populate your Supabase, Braintree, and Mapbox credentials.
+4. Run the unified Vite + Express development server on port `3000`:
    ```bash
    npm run dev
    ```
-4. Build and run production server:
+5. Build and run production server:
    ```bash
    npm run build
    npm start
@@ -39,37 +41,25 @@ See `.env.example` for the complete list:
 | Variable | Scope | Purpose |
 | --- | --- | --- |
 | `PORT` | Server | HTTP port (`3000` default) |
-| `APP_URL` | Server | Canonical public URL for redirects, Chapa callbacks, and invite links |
-| `ROOT_ADMIN_EMAIL` | Server | Primary Root Admin email (fallback if custom claim `role: 'ROOT_ADMIN'` is not set on token) |
+| `APP_URL` | Server | Canonical public URL for redirects and invite links |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` | Server | Supabase Auth verification, `app_metadata` team claims, and Postgres state persistence |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Client | Supabase browser client Auth, catalog reads, reviews, and Realtime subscriptions |
+| `ROOT_ADMIN_EMAIL` | Server | Primary Root Admin email (fallback alongside `app_metadata.role = 'ROOT_ADMIN'`) |
 | `VITE_ROOT_ADMIN_EMAIL` | Client | Optional public UI badge hint matching the primary Root Admin |
 | `ALLOWED_CORS_ORIGINS` | Server | Comma-separated allowed browser origins for CORS |
 | `BRAINTREE_ENVIRONMENT` | Server | `sandbox` or `production` |
 | `BRAINTREE_MERCHANT_ID`, `BRAINTREE_PUBLIC_KEY`, `BRAINTREE_PRIVATE_KEY` | Server | PayPal Braintree credentials |
-| `CHAPA_SECRET_KEY`, `CHAPA_WEBHOOK_SECRET` | Server | Chapa Ethiopian payment credentials |
-| `USD_TO_ETB_RATE` | Server | Display & settlement USD -> ETB rate (`130` default) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Server | Transactional email dispatch for invites & receipts |
 | `VITE_MAPBOX_ACCESS_TOKEN` | Client | Public Mapbox token (`pk.*`) for delivery map & route distance |
-| `VITE_FIREBASE_RECAPTCHA_SITE_KEY` | Client | Optional reCAPTCHA v3 key for Firebase App Check |
-| `SENTRY_DSN` | Server | Optional structured error reporting endpoint |
+| `SENTRY_DSN` | Server | Sentry Node.js DSN for Express backend monitoring (`@sentry/node`) |
+| `VITE_SENTRY_DSN` | Client | Sentry React DSN for browser monitoring (`@sentry/react`) |
 
 ## Scripts
 
 - `npm run dev` — Start Express + Vite dev server (`http://localhost:3000`)
-- `npm start` — Run Express production server via `tsx server.ts`
+- `npm start` — Run Express production server via `tsx backend/server.ts`
 - `npm run build` — Build frontend bundle into `dist/`
-- `npm run lint` — TypeScript check (`tsc --noEmit`) + ESLint (`eslint .`, including `@firebase/eslint-plugin-security-rules`)
-- `npm test` — Run unit & policy test suites (`server/*.test.ts`, `src/utils/*.test.ts`)
+- `npm run lint` — TypeScript check (`tsc --noEmit`) + ESLint (`eslint .`)
+- `npm test` — Run unit & policy test suites (`backend/store.test.ts`, `backend/supabasePolicy.test.ts`, `frontend/src/**/*.test.ts*`)
 - `npm run test:e2e` — Run Playwright headless browser storefront E2E checks against `http://localhost:3000`
-- `npm run images:optimize` — Regenerate responsive WebP variants under `public/images/opt/` and `src/data/imageManifest.json`
-
-## Firestore Rules & Emulator Testing
-
-Deploy updated security rules with Firebase CLI (or project deployment tooling):
-```bash
-firebase deploy --only firestore:rules
-```
-Run the "Dirty Dozen" Firestore Emulator rules test suite (requires Java 17+):
-```bash
-firebase emulators:exec --only firestore "npx tsx --test firestore.rules.test.ts"
-```
-Offline static policy & RBAC verification is included in `npm test` via `server/firestoreRulesPolicy.test.ts`.
+- `npm run images:optimize` — Regenerate responsive WebP variants under `frontend/public/images/opt/` and `frontend/src/data/imageManifest.json`

@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import type { ProductItem } from '../../data/collection';
 import type { ShopLocation } from '../../data/shops';
-import type { DisplayCurrency } from '../../../../shared/types';
 import {
   canAddProductToBag,
   getEffectiveSizeStockMap,
@@ -58,8 +57,6 @@ interface CartItemListProps {
   stockValidation: BagStockValidationResult;
   recentLocalOrders: OrderRecordSummary[];
   copiedReceiptTarget: 'ORDER' | 'CODE' | 'BOTH' | 'RECENT' | null;
-  displayCurrency: DisplayCurrency;
-  usdToEtbRate: number;
   onToggleBagMap: () => void;
   onSelectFulfillment: (mode: FulfillmentType) => void;
   onMapboxLocationSelect: (loc: SelectedDeliveryLocation) => void;
@@ -102,8 +99,6 @@ export function CartItemList({
   stockValidation,
   recentLocalOrders,
   copiedReceiptTarget,
-  displayCurrency,
-  usdToEtbRate,
   onToggleBagMap,
   onSelectFulfillment,
   onMapboxLocationSelect,
@@ -119,8 +114,7 @@ export function CartItemList({
   onTrackOrder,
   onSelectProduct,
 }: CartItemListProps) {
-  const fmt = (amountUsd: number) =>
-    formatCurrency(amountUsd, displayCurrency, usdToEtbRate);
+  const fmt = (amountUsd: number) => formatCurrency(amountUsd);
 
   if (detailedItems.length === 0) {
     const latestLocal = recentLocalOrders[0];

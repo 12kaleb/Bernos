@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { DEFAULT_SHOP_LOCATIONS, removeShopFromState } from '../../frontend/src/data/shops.ts';
+import { DEFAULT_SHOP_LOCATIONS, removeShopFromState } from '../../shared/shops.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import { getResolvedShopsState } from '../services/shops.ts';
 import { sanitizeShortText } from '../services/utils.ts';

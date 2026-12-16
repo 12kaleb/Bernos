@@ -21,7 +21,6 @@ import {
   queryCatalogProducts,
   type BagEntry,
   type CatalogSortOption,
-  type DisplayCurrency,
 } from '../utils/catalog';
 import {
   resolveVisibleOriginRect,
@@ -46,8 +45,6 @@ interface ExploreClothesModalProps {
   hasExclusiveAccess?: boolean;
   onToggleLike?: (productId: string) => void;
   disableEscape?: boolean;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }
 
 function CatalogCard({
@@ -61,8 +58,6 @@ function CatalogCard({
   bag,
   hasExclusiveAccess = true,
   onToggleLike,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: {
   product: ProductItem;
   onAddToBag: (productId: string, size: string, origin?: FlyOriginPayload) => void;
@@ -74,8 +69,6 @@ function CatalogCard({
   bag: BagEntry[];
   hasExclusiveAccess?: boolean;
   onToggleLike?: (productId: string) => void;
-  displayCurrency?: DisplayCurrency;
-  usdToEtbRate?: number;
 }) {
   const [imageError, setImageError] = useState(false);
   const [selectedSize, setSelectedSize] = useState<string>(
@@ -193,7 +186,7 @@ function CatalogCard({
             {product.name}
           </h3>
           <span className="font-body text-[18px] leading-[1.2] tracking-[0.03em] text-[#101010] tabular-nums shrink-0">
-            {formatUsdPriceString(product.price, displayCurrency, usdToEtbRate)}
+            {formatUsdPriceString(product.price)}
           </span>
         </div>
 
@@ -301,8 +294,6 @@ export function ExploreClothesModal({
   hasExclusiveAccess = true,
   onToggleLike,
   disableEscape = false,
-  displayCurrency = 'USD',
-  usdToEtbRate = 128,
 }: ExploreClothesModalProps) {
   const [activeCategory, setActiveCategory] = useState<ClothingCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -540,8 +531,6 @@ export function ExploreClothesModal({
                   bag={bag}
                   hasExclusiveAccess={hasExclusiveAccess}
                   onToggleLike={onToggleLike}
-                  displayCurrency={displayCurrency}
-                  usdToEtbRate={usdToEtbRate}
                 />
               ))}
             </div>

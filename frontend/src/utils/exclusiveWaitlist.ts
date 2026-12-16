@@ -76,16 +76,23 @@ const VALID_WAITLIST_SIZES = new Set([
   '34',
 ]);
 
+export function isQualifyingCompletedPaidOrder(
+  order: Pick<OrderRecordSummary, 'status' | 'paymentStatus'>
+): boolean {
+  return order.status === 'COMPLETED' && order.paymentStatus === 'PAID';
+}
+
 export function evaluateTopCustomerEligibility(
   userOrders: OrderRecordSummary[],
   customerStats?: CustomerStatsRecord | null
 ): TopCustomerEvaluation {
-  const ordersFromHistory = userOrders.length;
-  const spentFromHistory = userOrders.reduce(
+  const qualifyingOrders = userOrders.filter(isQualifyingCompletedPaidOrder);
+  const ordersFromHistory = qualifyingOrders.length;
+  const spentFromHistory = qualifyingOrders.reduce(
     (sum, order) => sum + Math.max(0, Math.round(order.total || 0)),
     0
   );
-  const unitsFromHistory = userOrders.reduce(
+  const unitsFromHistory = qualifyingOrders.reduce(
     (sum, order) => sum + Math.max(0, Math.round(order.itemCount || 0)),
     0
   );
@@ -112,7 +119,7 @@ export function evaluateTopCustomerEligibility(
   const isEligible = qualifiedBy !== null;
 
   // Select up to 2 valid order IDs to serve as proof when legacy orders predate /customerStats
-  const sortedOrders = [...userOrders].sort((a, b) => b.total - a.total);
+  const sortedOrders = [...qualifyingOrders].sort((a, b) => b.total - a.total);
   const bigOrder = sortedOrders.find(
     (order) =>
       order.total >= TOP_CUSTOMER_MIN_SPENT ||
@@ -295,6 +302,7 @@ export function buildTopCustomerLeaderboard(
   >();
 
   for (const order of orders) {
+    if (!isQualifyingCompletedPaidOrder(order)) continue;
     const key = order.buyerUid || order.email.toLowerCase();
     if (!key) continue;
     const existing = byCustomer.get(key);

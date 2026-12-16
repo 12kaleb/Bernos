@@ -1,11 +1,8 @@
-import fs from 'fs';
-import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getConfiguredRootAdminEmail } from '../config/env.ts';
-import { loadBackendState } from '../store.ts';
 import { getCallerBranchId, resolveBranchInfo } from '../services/shops.ts';
+import { verifySupabaseAccessToken, type DecodedAuthClaims } from '../services/supabase.ts';
+import { loadBackendState } from '../store.ts';
 
 export interface VerifiedCaller {
   uid: string;
@@ -25,36 +22,7 @@ export interface AuthenticatedRequest extends Request {
   caller?: VerifiedCaller | null;
 }
 
-export type TokenVerifierFn = (token: string) => Promise<{
-  uid: string;
-  email?: string;
-  email_verified?: boolean;
-  phone_number?: string;
-  role?: string;
-  rootAdmin?: boolean;
-  firebase?: { sign_in_provider?: string };
-}>;
-
-let cachedAuthInstance: ReturnType<typeof getAuth> | null = null;
-
-export function getFirebaseProjectConfig(): {
-  projectId: string;
-  firestoreDatabaseId?: string;
-} {
-  const firebaseConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  return JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8')) as {
-    projectId: string;
-    firestoreDatabaseId?: string;
-  };
-}
-
-function getFirebaseAdminAuthInstance() {
-  if (cachedAuthInstance) return cachedAuthInstance;
-  const cfg = getFirebaseProjectConfig();
-  const app = getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
-  cachedAuthInstance = getAuth(app);
-  return cachedAuthInstance;
-}
+export type TokenVerifierFn = (token: string) => Promise<DecodedAuthClaims>;
 
 export function resolveRootAdminEmailForRequest(overrideEmail?: string | null): string | null {
   if (overrideEmail && overrideEmail.trim()) {
@@ -64,7 +32,7 @@ export function resolveRootAdminEmailForRequest(overrideEmail?: string | null): 
 }
 
 export function buildVerifiedCaller(
-  decoded: DecodedIdToken & { role?: string; rootAdmin?: boolean },
+  decoded: DecodedAuthClaims,
   rootAdminEmailOverride?: string | null
 ): VerifiedCaller {
   const email =
@@ -73,8 +41,8 @@ export function buildVerifiedCaller(
   const phoneNumber =
     typeof decoded.phone_number === 'string' ? decoded.phone_number.trim() : '';
   const provider =
-    typeof decoded.firebase?.sign_in_provider === 'string'
-      ? decoded.firebase.sign_in_provider
+    typeof decoded.provider === 'string' && decoded.provider.trim()
+      ? decoded.provider.trim()
       : 'unknown';
 
   const isPhoneVerified = phoneNumber.length >= 7 && provider === 'phone';
@@ -87,24 +55,32 @@ export function buildVerifiedCaller(
 
   const state = loadBackendState();
   const rosterMatch = emailVerified
-    ? state.teamAccess.find(
-        (member) =>
-          member.email.toLowerCase() === email && member.status === 'ACTIVE'
-      )
+    ? state.teamAccess.find((member) => member.email.toLowerCase() === email)
     : undefined;
+  const isActiveRosterMember = rosterMatch?.status === 'ACTIVE';
+  const isExplicitlyPausedInRoster = rosterMatch?.status === 'PAUSED';
 
-  const isAdminManager = isRootAdmin || rosterMatch?.role === 'ADMIN';
-  const isTeamAuthorized = isAdminManager || Boolean(rosterMatch);
+  const hasClaimAdmin = !isExplicitlyPausedInRoster && decoded.role === 'ADMIN';
+  const hasClaimTeam =
+    !isExplicitlyPausedInRoster && (decoded.role === 'TEAM' || decoded.role === 'ADMIN');
+
+  const isAdminManager =
+    isRootAdmin || (isActiveRosterMember && rosterMatch?.role === 'ADMIN') || hasClaimAdmin;
+  const isTeamAuthorized = isAdminManager || isActiveRosterMember || hasClaimTeam;
 
   let branchId: string | undefined;
   let branchName: string | undefined;
   if (isRootAdmin) {
     branchId = 'ALL';
     branchName = 'ALL BRANCHES';
-  } else if (rosterMatch) {
+  } else if (isActiveRosterMember && rosterMatch) {
     const resolvedBranch = resolveBranchInfo(state, rosterMatch.branchId);
     branchId = resolvedBranch.branchId;
     branchName = (rosterMatch.branchName || resolvedBranch.branchName).toUpperCase();
+  } else if (hasClaimTeam && decoded.branchId) {
+    const resolvedBranch = resolveBranchInfo(state, decoded.branchId);
+    branchId = resolvedBranch.branchId;
+    branchName = (decoded.branchName || resolvedBranch.branchName).toUpperCase();
   }
 
   return {
@@ -126,28 +102,43 @@ export function createAuthMiddleware(options?: {
   verifyToken?: TokenVerifierFn;
   rootAdminEmail?: string | null;
 }) {
-  const verifyFn: TokenVerifierFn =
-    options?.verifyToken ?? ((token: string) => getFirebaseAdminAuthInstance().verifyIdToken(token));
+  const verifyFn: TokenVerifierFn = options?.verifyToken ?? verifySupabaseAccessToken;
+
+  type TokenResolution =
+    | { kind: 'NONE' }
+    | { kind: 'VALID'; decoded: DecodedAuthClaims }
+    | { kind: 'INVALID'; message: string };
+
+  async function resolveAuthHeaderResult(req: Request): Promise<TokenResolution> {
+    const header = req.headers.authorization;
+    if (header === undefined) {
+      return { kind: 'NONE' };
+    }
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+      return { kind: 'INVALID', message: 'Malformed Authorization header.' };
+    }
+    const token = header.slice('Bearer '.length).trim();
+    if (!token) {
+      return { kind: 'INVALID', message: 'Empty Bearer token.' };
+    }
+    try {
+      const decoded = await verifyFn(token);
+      return {
+        kind: 'VALID',
+        decoded,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[auth] Bearer token verification failed:', message);
+      return { kind: 'INVALID', message };
+    }
+  }
 
   async function resolveDecodedTokenFromHeader(
     req: Request
-  ): Promise<(DecodedIdToken & { role?: string; rootAdmin?: boolean }) | null> {
-    const header = req.headers.authorization;
-    if (!header || !header.startsWith('Bearer ')) {
-      return null;
-    }
-    const token = header.slice('Bearer '.length).trim();
-    if (!token) return null;
-    try {
-      const decoded = await verifyFn(token);
-      return decoded as DecodedIdToken & { role?: string; rootAdmin?: boolean };
-    } catch (err) {
-      console.warn(
-        '[auth] Bearer token verification failed:',
-        err instanceof Error ? err.message : err
-      );
-      return null;
-    }
+  ): Promise<DecodedAuthClaims | null> {
+    const resolved = await resolveAuthHeaderResult(req);
+    return resolved.kind === 'VALID' ? resolved.decoded : null;
   }
 
   async function resolveCallerFromHeader(req: Request): Promise<VerifiedCaller | null> {
@@ -158,10 +149,21 @@ export function createAuthMiddleware(options?: {
 
   const attachOptionalAuth = async (
     req: AuthenticatedRequest,
-    _res: Response,
+    res: Response,
     next: NextFunction
   ): Promise<void> => {
-    req.caller = await resolveCallerFromHeader(req);
+    const resolved = await resolveAuthHeaderResult(req);
+    if (resolved.kind === 'INVALID') {
+      res.status(401).json({
+        code: 'INVALID_AUTH_TOKEN',
+        error: 'Your sign-in session expired or is invalid. Refresh your session and try again.',
+      });
+      return;
+    }
+    req.caller =
+      resolved.kind === 'VALID'
+        ? buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail)
+        : null;
     next();
   };
 
@@ -170,15 +172,21 @@ export function createAuthMiddleware(options?: {
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const caller = await resolveCallerFromHeader(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Authentication required. Sign in with Firebase.' });
+    const resolved = await resolveAuthHeaderResult(req);
+    if (resolved.kind !== 'VALID') {
+      res.status(401).json({
+        ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
+        error:
+          resolved.kind === 'INVALID'
+            ? 'Your sign-in session expired or is invalid. Sign in again to continue.'
+            : 'Authentication required. Sign in to continue.',
+      });
       return;
     }
+    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
     if (!caller.isVerified) {
       res.status(403).json({
-        error:
-          'Account verification pending. Verify your email link or phone OTP with Firebase first.',
+        error: 'Account verification pending. Verify your email address or phone OTP first.',
       });
       return;
     }
@@ -191,11 +199,15 @@ export function createAuthMiddleware(options?: {
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const caller = await resolveCallerFromHeader(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Team sign-in required.' });
+    const resolved = await resolveAuthHeaderResult(req);
+    if (resolved.kind !== 'VALID') {
+      res.status(401).json({
+        ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
+        error: 'Team sign-in required.',
+      });
       return;
     }
+    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
     if (!caller.isTeamAuthorized) {
       res.status(403).json({ error: 'Authorized Bernos studio team access required.' });
       return;
@@ -209,11 +221,15 @@ export function createAuthMiddleware(options?: {
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const caller = await resolveCallerFromHeader(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Admin sign-in required.' });
+    const resolved = await resolveAuthHeaderResult(req);
+    if (resolved.kind !== 'VALID') {
+      res.status(401).json({
+        ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
+        error: 'Admin sign-in required.',
+      });
       return;
     }
+    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
     if (!caller.isAdminManager) {
       res.status(403).json({
         error: 'Root Admin or Branch Admin role required for this action.',
@@ -229,11 +245,15 @@ export function createAuthMiddleware(options?: {
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const caller = await resolveCallerFromHeader(req);
-    if (!caller) {
-      res.status(401).json({ error: 'Root Admin sign-in required.' });
+    const resolved = await resolveAuthHeaderResult(req);
+    if (resolved.kind !== 'VALID') {
+      res.status(401).json({
+        ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
+        error: 'Root Admin sign-in required.',
+      });
       return;
     }
+    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
     if (!caller.isRootAdmin) {
       res.status(403).json({
         error:
