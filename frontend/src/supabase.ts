@@ -71,10 +71,47 @@ const supabaseAnonKey = normalizeClientEnv(
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
+const inMemoryAuthStorageMap = new Map<string, string>();
+
+const memoryAuthStorage = {
+  getItem(key: string): string | null {
+    return inMemoryAuthStorageMap.get(key) ?? null;
+  },
+  setItem(key: string, value: string): void {
+    inMemoryAuthStorageMap.set(key, value);
+  },
+  removeItem(key: string): void {
+    inMemoryAuthStorageMap.delete(key);
+  },
+};
+
+export function purgeLegacyLocalStorageAuthTokens(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key && /^sb-.*-auth-token/i.test(key)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        storage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed frames
+  }
+}
+
+purgeLegacyLocalStorageAuthTokens();
+
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
-        persistSession: true,
+        persistSession: false,
+        storage: memoryAuthStorage,
         autoRefreshToken: true,
         detectSessionInUrl: true,
       },

@@ -29,7 +29,7 @@ test('generateNextFitCode increments past highest numeric preset code', () => {
   assert.equal(generateNextFitCode([]), '01');
 });
 
-test('slugifyStyledFitId generates valid unique Firestore document IDs', () => {
+test('slugifyStyledFitId generates valid unique styled fit IDs', () => {
   const first = slugifyStyledFitId('After Hours Slate', ['concrete-uniform']);
   assert.equal(first, 'fit-after-hours-slate');
   assert.match(first, /^[a-zA-Z0-9_-]+$/);

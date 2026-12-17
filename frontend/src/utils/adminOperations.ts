@@ -3,7 +3,6 @@ import type { FitSlotCategory, ProductItem } from '../data/collection';
 import {
   ADMIN_EMAIL,
   isAdminEmail,
-  sanitizeSizeStockMap,
   sumSizeStockMap,
 } from './adminCatalog';
 import {
@@ -330,15 +329,6 @@ export function parseProductStatsDoc(
     typeof data.revenueTotal === 'number' && Number.isFinite(data.revenueTotal)
       ? Math.max(0, Math.round(data.revenueTotal))
       : 0;
-  const stockOverride =
-    typeof data.stockOverride === 'number' &&
-    Number.isInteger(data.stockOverride) &&
-    data.stockOverride >= 0 &&
-    data.stockOverride <= 100000
-      ? data.stockOverride
-      : undefined;
-  const sizeStock = sanitizeSizeStockMap(data.sizeStock);
-
   const updatedAtRaw = data.updatedAt as { toMillis?: () => number } | undefined;
 
   return {
@@ -346,8 +336,6 @@ export function parseProductStatsDoc(
     likesCount,
     salesCount,
     revenueTotal,
-    stockOverride,
-    sizeStock,
     lastOrderId:
       typeof data.lastOrderId === 'string' ? data.lastOrderId : undefined,
     updatedAtMs:

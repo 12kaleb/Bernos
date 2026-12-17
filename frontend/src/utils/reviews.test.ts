@@ -11,7 +11,7 @@ import {
   type ProductReviewRecord,
 } from './reviews';
 
-test('buildProductReviewId constructs deterministic valid Firestore IDs', () => {
+test('buildProductReviewId constructs deterministic valid review IDs', () => {
   const id = buildProductReviewId('signature-hoodie', 'uid_123ABC');
   assert.equal(id, 'signature-hoodie__uid_123ABC');
   assert.match(id, /^[a-zA-Z0-9_-]{1,128}$/);
@@ -58,7 +58,7 @@ test('buildProductReviewPayload formats fields cleanly matching ProductReview sc
   assert.equal(payload.comment, 'Boxy drape fits great over tees.');
 });
 
-test('parseProductReviewDoc validates Firestore documents and rejects invalid ratings/comments', () => {
+test('parseProductReviewDoc validates review records and rejects invalid ratings/comments', () => {
   const parsed = parseProductReviewDoc('signature-hoodie__u1', {
     id: 'signature-hoodie__u1',
     productId: 'signature-hoodie',

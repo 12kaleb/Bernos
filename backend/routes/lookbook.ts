@@ -4,7 +4,7 @@ import { isValidSafeUrlOrAsset, sanitizeShortText } from '../services/utils.ts';
 import {
   appendAuditLog,
   loadBackendState,
-  saveBackendState,
+  saveBackendStateStrictly,
   type ServerLookbookFrame,
 } from '../store.ts';
 
@@ -21,7 +21,7 @@ export function createLookbookRouter(
     });
   });
 
-  router.post('/lookbook', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/lookbook', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
     const id =
       sanitizeShortText(req.body?.id, 80).replace(/[^a-zA-Z0-9_-]/g, '-') ||
       `look-${Date.now()}`;
@@ -78,11 +78,11 @@ export function createLookbookRouter(
       targetId: nextFrame.id,
       summary: `${nextFrame.number} — ${nextFrame.title} saved`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
     res.status(existingIndex >= 0 ? 200 : 201).json({ frame: nextFrame });
   });
 
-  router.delete('/lookbook/:id', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.delete('/lookbook/:id', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
     const id = sanitizeShortText(req.params.id, 80);
     if (!id) {
       res.status(400).json({ error: 'Invalid lookbook frame ID.' });
@@ -101,7 +101,7 @@ export function createLookbookRouter(
       targetId: id,
       summary: `Removed lookbook frame ${id}`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
     res.json({ ok: true });
   });
 

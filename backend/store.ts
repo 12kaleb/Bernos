@@ -11,6 +11,7 @@ import type {
 } from '../shared/types.ts';
 import {
   loadBackendStateFromSupabase,
+  persistStateToSupabaseStrict,
   queuePersistBackendStateToSupabase,
 } from './services/supabaseStore.ts';
 
@@ -341,21 +342,7 @@ export function loadBackendState(): BackendDatabaseState {
   }
 }
 
-export async function hydrateBackendStateFromSupabase(): Promise<void> {
-  const remote = await loadBackendStateFromSupabase();
-  if (!remote) return;
-  const normalized = normalizeLoadedState(remote);
-  ensureDirectories();
-  cachedState = normalized;
-  const tempPath = path.resolve(
-    DATA_DIR,
-    `bernos-backend.${crypto.randomBytes(6).toString('hex')}.tmp`
-  );
-  fs.writeFileSync(tempPath, JSON.stringify(normalized), 'utf8');
-  fs.renameSync(tempPath, DB_FILE);
-}
-
-export function saveBackendState(state: BackendDatabaseState): void {
+function writeLocalStateFile(state: BackendDatabaseState): void {
   ensureDirectories();
   cachedState = state;
   const tempPath = path.resolve(
@@ -364,7 +351,29 @@ export function saveBackendState(state: BackendDatabaseState): void {
   );
   fs.writeFileSync(tempPath, JSON.stringify(state), 'utf8');
   fs.renameSync(tempPath, DB_FILE);
+}
+
+export async function hydrateBackendStateFromSupabase(): Promise<void> {
+  const remote = await loadBackendStateFromSupabase();
+  if (!remote) return;
+  const normalized = normalizeLoadedState(remote);
+  writeLocalStateFile(normalized);
+}
+
+export function saveBackendStateLocally(state: BackendDatabaseState): void {
+  writeLocalStateFile(state);
+}
+
+export function saveBackendState(state: BackendDatabaseState): void {
+  writeLocalStateFile(state);
   queuePersistBackendStateToSupabase(state);
+}
+
+export async function saveBackendStateStrictly(
+  state: BackendDatabaseState
+): Promise<void> {
+  writeLocalStateFile(state);
+  await persistStateToSupabaseStrict(state);
 }
 
 export function resetBackendStateCacheForTests(): void {

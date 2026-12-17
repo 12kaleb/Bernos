@@ -175,7 +175,7 @@ test('buildClothDocumentPayload formats SKU, price, specs, stock, imported image
   assert.equal(importedPayload.image, importedDataUrl);
 });
 
-test('parseRemoteClothDoc hydrates valid Firestore data and rejects invalid payloads', () => {
+test('parseRemoteClothDoc hydrates valid Supabase data and rejects invalid payloads', () => {
   const hydrated = parseRemoteClothDoc('coach-jacket', {
     id: 'coach-jacket',
     sku: '008',

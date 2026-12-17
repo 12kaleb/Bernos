@@ -1,0 +1,193 @@
+-- pgTAP Row-Level Security & Database Integrity Test Suite
+-- Execute via `supabase test db` (or psql against local Supabase Postgres with pgTAP enabled).
+
+begin;
+create extension if not exists pgtap;
+
+select plan(16);
+
+-- Seed two verified users, one unverified user, and one branch admin across two branches
+do $$
+declare
+  v_alice uuid := '11111111-1111-1111-1111-111111111111';
+  v_bob uuid := '22222222-2222-2222-2222-222222222222';
+  v_unverified uuid := '33333333-3333-3333-3333-333333333333';
+  v_admin_london uuid := '44444444-4444-4444-4444-444444444444';
+begin
+  insert into auth.users (id, email, email_confirmed_at, raw_app_meta_data, raw_user_meta_data)
+  values
+    (v_alice, 'alice@bernos.test', now(), '{"provider":"email"}'::jsonb, '{"full_name":"Alice Buyer"}'::jsonb),
+    (v_bob, 'bob@bernos.test', now(), '{"provider":"email"}'::jsonb, '{"full_name":"Bob Buyer"}'::jsonb),
+    (v_unverified, 'unverified@bernos.test', null, '{"provider":"email"}'::jsonb, '{"email_verified":true,"full_name":"Spoofed Unverified"}'::jsonb),
+    (v_admin_london, 'london.admin@bernos.test', now(), '{"provider":"email","role":"ADMIN","branchId":"london-shoreditch"}'::jsonb, '{"full_name":"London Admin"}'::jsonb)
+  on conflict (id) do update
+    set email_confirmed_at = excluded.email_confirmed_at,
+        raw_app_meta_data = excluded.raw_app_meta_data,
+        raw_user_meta_data = excluded.raw_user_meta_data;
+
+  insert into public.orders (
+    id, order_number, buyer_uid, email, branch_id, status, payment_method, payment_status,
+    total_cents, created_at_ms, updated_at_ms, payload
+  ) values (
+    'ord-addis-1', 'BRN-100001', v_alice::text, 'alice@bernos.test', 'addis-bole',
+    'CONFIRMED', 'PAY_CARRIER_AT_ARRIVAL', 'UNPAID_ON_ARRIVAL', 9500, 1700000000000, 1700000000000,
+    '{"id":"ord-addis-1","orderNumber":"BRN-100001","buyerUid":"11111111-1111-1111-1111-111111111111","verificationCode":"BRN-SECRET1"}'::jsonb
+  )
+  on conflict (id) do nothing;
+
+  insert into public.team_members (
+    id, email, name, role, status, branch_id, branch_name, added_by, added_by_email, created_at_ms, updated_at_ms
+  ) values
+    ('staff_addis_bernos_test', 'staff.addis@bernos.test', 'Addis Staff', 'TEAM', 'ACTIVE', 'addis-bole', 'ADDIS BOLE', 'root', 'root@bernos.test', 1700000000000, 1700000000000),
+    ('staff_london_bernos_test', 'staff.london@bernos.test', 'London Staff', 'TEAM', 'ACTIVE', 'london-shoreditch', 'LONDON SHOREDITCH', 'root', 'root@bernos.test', 1700000000000, 1700000000000)
+  on conflict (id) do nothing;
+
+  insert into public.product_stats (product_id, likes_count, sales_count, revenue_total, last_order_id)
+  values ('signature-hoodie', 7, 12, 1140.00, 'ord-addis-1')
+  on conflict (product_id) do update
+    set likes_count = 7, sales_count = 12, revenue_total = 1140.00, last_order_id = 'ord-addis-1';
+end $$;
+
+-- 1-3: Unverified user spoofing user_metadata.email_verified=true cannot pass is_bernos_verified_user() or insert review
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '33333333-3333-3333-3333-333333333333',
+  'email', 'unverified@bernos.test',
+  'user_metadata', json_build_object('email_verified', true)
+)::text, true);
+
+select is(public.is_bernos_verified_user(), false, 'Unverified user with spoofed user_metadata.email_verified fails is_bernos_verified_user()');
+select throws_ok(
+  $$insert into public.product_reviews (id, product_id, user_id, user_name, rating, comment)
+    values ('signature-hoodie__unverified', 'signature-hoodie', '33333333-3333-3333-3333-333333333333', 'Spoofed', 5, 'Should fail')$$,
+  '42501',
+  null,
+  'Unverified user cannot insert into product_reviews via RLS'
+);
+
+-- 4-6: Verified user Alice review insert derives user_name server-side & protects immutable columns on update
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '11111111-1111-1111-1111-111111111111',
+  'email', 'alice@bernos.test'
+)::text, true);
+
+select is(public.is_bernos_verified_user(), true, 'Confirmed user passes is_bernos_verified_user()');
+
+insert into public.product_reviews (id, product_id, user_id, user_name, rating, comment)
+values ('signature-hoodie__alice', 'signature-hoodie', '11111111-1111-1111-1111-111111111111', 'Bernos Team Official', 5, 'Heavyweight fleece!');
+
+select is(
+  (select user_name from public.product_reviews where id = 'signature-hoodie__alice'),
+  'Alice Buyer',
+  'Review user_name is overwritten server-side from profiles.display_name'
+);
+
+update public.product_reviews
+  set user_name = 'Bernos Team Official', product_id = 'everyday-tee', comment = 'Updated note'
+  where id = 'signature-hoodie__alice';
+
+select is(
+  (select user_name || '|' || product_id || '|' || comment from public.product_reviews where id = 'signature-hoodie__alice'),
+  'Alice Buyer|signature-hoodie|Updated note',
+  'Review UPDATE preserves immutable author and product_id columns'
+);
+
+-- 7-8: Cross-user read/delete protections & product_likes FK check
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '22222222-2222-2222-2222-222222222222',
+  'email', 'bob@bernos.test'
+)::text, true);
+
+select is(
+  (select count(*)::integer from public.orders where id = 'ord-addis-1'),
+  0,
+  'Customer Bob cannot read Alice order'
+);
+
+select throws_ok(
+  $$insert into public.product_likes (id, product_id, user_id)
+    values ('fake-sku__bob', 'fake-nonexistent-sku', '22222222-2222-2222-2222-222222222222')$$,
+  '23503',
+  null,
+  'FK constraint blocks likes on invented product IDs'
+);
+
+-- 9-11: product_stats hides revenue/sales from non-admins; public view exposes only likes_count
+select is(
+  (select count(*)::integer from public.product_stats),
+  0,
+  'Shopper cannot select revenue/sales directly from product_stats'
+);
+select is(
+  (select likes_count from public.product_public_stats where product_id = 'signature-hoodie'),
+  7,
+  'Shopper can read likes_count from public product_public_stats view'
+);
+
+reset role;
+select is(
+  (select array_agg(column_name::text order by column_name::text)
+   from information_schema.columns
+   where table_schema = 'public' and table_name = 'product_public_stats'),
+  array['likes_count', 'product_id', 'updated_at'],
+  'product_public_stats view exposes strictly product_id, likes_count, updated_at'
+);
+
+-- 12-14: Branch admin isolation on orders & team_members (#2)
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '44444444-4444-4444-4444-444444444444',
+  'email', 'london.admin@bernos.test',
+  'app_metadata', json_build_object('role', 'ADMIN', 'branchId', 'london-shoreditch')
+)::text, true);
+
+select is(
+  (select count(*)::integer from public.orders where id = 'ord-addis-1'),
+  0,
+  'Branch Admin cannot read Addis orders directly through Supabase SDK'
+);
+select is(
+  (select count(*)::integer from public.team_members where email = 'staff.addis@bernos.test'),
+  0,
+  'London Branch Admin cannot read Addis staff rows'
+);
+select is(
+  (select count(*)::integer from public.team_members where email = 'staff.london@bernos.test'),
+  1,
+  'London Branch Admin can read London staff rows'
+);
+
+-- 15-16: Catalog CHECK constraints (#9) & atomic RPC (#3)
+select throws_ok(
+  $$insert into public.clothes (
+      id, sku, name, price_cents, specs, image, gallery_images, category, sizes, status
+    ) values (
+      'bad-gallery', '999', 'BAD GALLERY', 5000, 'Specs', '/images/product-tee.png',
+      '["a","b","c","d"]'::jsonb, 'TOPS', '["M"]'::jsonb, 'PUBLISHED'
+    )$$,
+  '23514',
+  null,
+  'CHECK constraint enforces max 3 extra gallery images on public.clothes'
+);
+
+reset role;
+select is(
+  (select (public.reserve_stock_and_insert_order(
+    'pgtap-idem-1',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-1","orderNumber":"BRN-PGTAP1","buyerUid":"11111111-1111-1111-1111-111111111111","email":"alice@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":9500,"createdAtMs":1700000000000,"updatedAtMs":1700000000000}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":2}]'::jsonb
+  ) ->> 'ok')::boolean),
+  true,
+  'Atomic RPC reserve_stock_and_insert_order reserves stock and inserts order in one transaction'
+);
+
+select is(
+  (select stock from public.product_stock where product_id = 'signature-hoodie'),
+  22,
+  'Atomic RPC decremented product_stock accurately'
+);
+
+select * from finish();
+rollback;

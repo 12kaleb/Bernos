@@ -35,7 +35,37 @@ export async function checkOwnTeamMembership(email: string): Promise<TeamMemberR
 
 export async function fetchProductStatsOnce(): Promise<Record<string, ProductStatsRecord>> {
   if (!supabase) return {};
-  const { data, error } = await supabase.from('product_stats').select('*').limit(200);
+  const { data, error } = await supabase
+    .from('product_public_stats')
+    .select('product_id, likes_count, updated_at')
+    .limit(200);
+  if (error) throw new Error(error.message);
+
+  const next: Record<string, ProductStatsRecord> = {};
+  for (const row of data ?? []) {
+    const productId = typeof row.product_id === 'string' ? row.product_id : '';
+    if (!productId) continue;
+    const parsed = parseProductStatsDoc(productId, {
+      productId,
+      likesCount: row.likes_count,
+      salesCount: 0,
+      revenueTotal: 0,
+      updatedAtMs:
+        typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : undefined,
+    });
+    if (parsed) {
+      next[parsed.productId] = parsed;
+    }
+  }
+  return next;
+}
+
+export async function fetchAdminProductStatsOnce(): Promise<Record<string, ProductStatsRecord>> {
+  if (!supabase) return {};
+  const { data, error } = await supabase
+    .from('product_stats')
+    .select('product_id, likes_count, sales_count, revenue_total, last_order_id, updated_at')
+    .limit(200);
   if (error) throw new Error(error.message);
 
   const next: Record<string, ProductStatsRecord> = {};
@@ -47,8 +77,6 @@ export async function fetchProductStatsOnce(): Promise<Record<string, ProductSta
       likesCount: row.likes_count,
       salesCount: row.sales_count,
       revenueTotal: Number(row.revenue_total ?? 0),
-      stockOverride: row.stock_override,
-      sizeStock: row.size_stock,
       lastOrderId: row.last_order_id,
       updatedAtMs:
         typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : undefined,

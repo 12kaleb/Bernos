@@ -144,7 +144,7 @@ export async function readImportedImageFileAsDataUrl(
     return rawDataUrl;
   }
 
-  // Downscale very large photos in the browser so storage/Firestore persists reliably
+  // Downscale very large photos in the browser so Supabase persists reliably
   if (typeof Image === 'undefined' || typeof document === 'undefined') {
     if (!isSafeImportedImageUrl(rawDataUrl, maxLength)) {
       throw new Error('Image exceeds maximum upload size.');

@@ -4,20 +4,24 @@ import {
   deleteSupabaseAuthUserAndUserData,
   syncSupabaseTeamClaims,
 } from '../services/supabase.ts';
-import { appendAuditLog, loadBackendState, saveBackendState } from '../store.ts';
+import {
+  appendAuditLog,
+  loadBackendState,
+  saveBackendStateStrictly,
+} from '../store.ts';
 
 export function createAccountRouter(
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>
 ) {
   const router = Router();
 
-  router.get('/auth/session', auth.attachOptionalAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/auth/session', auth.attachOptionalAuth, async (req: AuthenticatedRequest, res) => {
     if (!req.caller) {
       res.json({ authenticated: false, user: null });
       return;
     }
     if (req.caller.isRootAdmin && req.caller.email) {
-      void syncSupabaseTeamClaims({
+      const syncResult = await syncSupabaseTeamClaims({
         email: req.caller.email,
         uid: req.caller.uid,
         role: 'ROOT_ADMIN',
@@ -25,6 +29,9 @@ export function createAccountRouter(
         branchId: 'ALL',
         branchName: 'ALL BRANCHES',
       });
+      if (!syncResult.ok) {
+        console.warn('[account] Root admin claim sync warning:', syncResult.error);
+      }
     }
     res.json({
       authenticated: true,
@@ -35,7 +42,7 @@ export function createAccountRouter(
   // Account & PII erasure endpoint: anonymizes finalized backend order PII, clears waitlist, and deletes Supabase Auth & user records
   router.delete(
     '/account/me',
-    auth.requireVerifiedAuth,
+    auth.requireStrictVerifiedAuth,
     async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
       if (caller.isRootAdmin) {
@@ -103,7 +110,7 @@ export function createAccountRouter(
         targetId: caller.uid,
         summary: `User requested account deletion; anonymized ${scrubbedOrders} finalized order record(s) and pruned waitlist state.`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
 
       await deleteSupabaseAuthUserAndUserData(caller.uid);
 

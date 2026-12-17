@@ -1,85 +1,187 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { resetServerEnvCacheForTests } from './config/env.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from './middleware/auth.ts';
+import {
+  resetJwksCacheForTests,
+  resetSupabaseAdminClientForTests,
+  verifySupabaseAccessTokenLocal,
+} from './services/supabase.ts';
 import { emailToMemberKey } from '../shared/catalog.ts';
 
 function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
-describe('Supabase PostgreSQL schema RLS policy & RBAC invariants', () => {
+function signEs256Jwt(
+  payload: Record<string, unknown>,
+  privateKey: crypto.KeyObject,
+  kid: string
+): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid }), 'utf8').toString(
+    'base64url'
+  );
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signingInput = Buffer.from(`${header}.${body}`, 'utf8');
+  const sig = crypto.sign('sha256', signingInput, {
+    key: privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  return `${header}.${body}.${sig.toString('base64url')}`;
+}
+
+describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () => {
   const schemaText = readRepoFile('supabase/schema.sql');
+  const migrationText = readRepoFile('supabase/migrations/202612170001_hardened_storefront_schema.sql');
+  const pgTapText = readRepoFile('supabase/tests/rls_security.test.sql');
   const specText = readRepoFile('backend/security_spec.md');
   const authText = readRepoFile('backend/middleware/auth.ts');
 
-  it('enables Row-Level Security on all 11 storefront and operational tables', () => {
+  it('keeps supabase/schema.sql in sync with the versioned hardened migration', () => {
+    const normalizeSqlBody = (sql: string) =>
+      sql
+        .replace(/^--[^\n]*$/gm, '')
+        .replace(/\n{2,}/g, '\n')
+        .trim();
+    assert.equal(normalizeSqlBody(schemaText), normalizeSqlBody(migrationText));
+    assert.match(migrationText, /drop table if exists public\.app_state cascade;/i);
+  });
+
+  it('enables Row-Level Security on all normalized storefront and operational tables with idempotent drop policy if exists', () => {
     const tables = [
       'profiles',
       'clothes',
       'styled_fits',
       'product_stats',
+      'product_stock',
       'product_likes',
       'product_reviews',
       'saved_fits',
       'team_members',
+      'team_invites',
       'orders',
+      'idempotency_keys',
+      'audit_logs',
       'exclusive_waitlist',
-      'app_state',
+      'lookbook_frames',
+      'shop_locations',
+      'store_settings',
     ];
     for (const table of tables) {
       assert.match(
-        schemaText,
+        migrationText,
         new RegExp(`alter\\s+table\\s+public\\.${table}\\s+enable\\s+row\\s+level\\s+security;`, 'i'),
         `Expected RLS enabled on public.${table}`
+      );
+    }
+
+    const createMatches = migrationText.match(/create\s+policy\s+"[^"]+"/gi) ?? [];
+    assert.ok(createMatches.length >= 12);
+    for (const stmt of createMatches) {
+      const policyName = stmt.match(/"([^"]+)"/)?.[1];
+      assert.ok(policyName);
+      assert.match(
+        migrationText,
+        new RegExp(`drop\\s+policy\\s+if\\s+exists\\s+"${policyName}"`, 'i'),
+        `Expected drop policy if exists before ${policyName}`
       );
     }
   });
 
   it('keeps supabase schema, server auth, and security spec free of hardcoded personal Gmail addresses', () => {
-    assert.equal(/kalebteshome|@gmail\.com/i.test(schemaText), false);
+    assert.equal(/kalebteshome|@gmail\.com/i.test(migrationText), false);
     assert.equal(/kalebteshome|@gmail\.com/i.test(specText), false);
     assert.equal(/kalebteshome|@gmail\.com/i.test(authText), false);
   });
 
-  it('authorizes admins via server-controlled app_metadata claims only, never user_metadata', () => {
-    assert.match(schemaText, /create\s+or\s+replace\s+function\s+public\.is_bernos_root_admin\(\)/i);
-    assert.match(schemaText, /auth\.jwt\(\)\s*->\s*'app_metadata'\s*->>\s*'role'/);
-    assert.match(schemaText, /auth\.jwt\(\)\s*->\s*'app_metadata'\s*->>\s*'rootAdmin'/);
-    assert.match(schemaText, /create\s+or\s+replace\s+function\s+public\.is_bernos_admin\(\)/i);
-    assert.equal(
-      /is_bernos_(root_)?admin[\s\S]*user_metadata/i.test(
-        schemaText.slice(0, schemaText.indexOf('create or replace function public.is_bernos_verified_user'))
-      ),
-      false
+  it('verifies email/phone confirmation via SECURITY DEFINER auth.users lookup and never trusts user_metadata (#1)', () => {
+    assert.match(
+      migrationText,
+      /create\s+or\s+replace\s+function\s+public\.is_bernos_verified_user\(\)[\s\S]*security\s+definer[\s\S]*from\s+auth\.users[\s\S]*email_confirmed_at\s+is\s+not\s+null[\s\S]*phone_confirmed_at\s+is\s+not\s+null/i
+    );
+    const fnStart = migrationText.indexOf('create or replace function public.is_bernos_verified_user()');
+    const fnEnd = migrationText.indexOf('$$;', fnStart);
+    const fnBody = migrationText.slice(fnStart, fnEnd);
+    assert.equal(/user_metadata/i.test(fnBody), false);
+  });
+
+  it('blocks direct client cross-branch reads on orders, exclusive_waitlist, and team_members (#2)', () => {
+    assert.match(
+      migrationText,
+      /create\s+policy\s+"orders_select_own_only"[\s\S]*on\s+public\.orders[\s\S]*for\s+select\s+using\s*\(buyer_uid\s*=\s*auth\.uid\(\)::text\)/i
+    );
+    assert.equal(/create\s+policy\s+"orders_select_[^"]*"[\s\S]{0,120}is_bernos_admin\(\)/i.test(migrationText), false);
+
+    assert.match(
+      migrationText,
+      /create\s+policy\s+"waitlist_select_own_only"[\s\S]*on\s+public\.exclusive_waitlist[\s\S]*for\s+select\s+using\s*\(user_id\s*=\s*auth\.uid\(\)::text\)/i
+    );
+    assert.equal(/create\s+policy\s+"waitlist_select_[^"]*"[\s\S]{0,120}is_bernos_admin\(\)/i.test(migrationText), false);
+
+    assert.match(
+      migrationText,
+      /create\s+policy\s+"team_members_select_scoped"[\s\S]*on\s+public\.team_members[\s\S]*public\.is_bernos_root_admin\(\)[\s\S]*public\.bernos_caller_branch_id\(\)/i
     );
   });
 
-  it('keeps operational tables (team_members, orders, exclusive_waitlist, app_state) and product_stats write-locked from client JWTs', () => {
-    for (const lockedTable of ['team_members', 'orders', 'exclusive_waitlist', 'app_state', 'product_stats']) {
+  it('locks operational tables, protects product_stats revenue/sales behind admin RLS, exposes public likes view, and removes duplicated stock columns (#8)', () => {
+    for (const lockedTable of [
+      'team_members',
+      'team_invites',
+      'orders',
+      'product_stock',
+      'idempotency_keys',
+      'audit_logs',
+      'exclusive_waitlist',
+      'product_stats',
+      'store_settings',
+    ]) {
       assert.equal(
         new RegExp(`on\\s+public\\.${lockedTable}[\\s\\S]{0,120}for\\s+(insert|update|delete)`, 'i').test(
-          schemaText
+          migrationText
         ),
         false,
         `Client write policy unexpectedly present on public.${lockedTable}`
       );
     }
 
-    // app_state must have zero client policies (even SELECT)
-    assert.equal(/on\s+public\.app_state/i.test(schemaText), false);
-
-    // product_likes count maintenance runs via SECURITY DEFINER trigger
-    assert.match(schemaText, /create\s+trigger\s+trg_product_likes_count/i);
-    assert.match(schemaText, /security\s+definer/i);
+    assert.match(
+      migrationText,
+      /create\s+policy\s+"product_stats_admin_read"[\s\S]*on\s+public\.product_stats[\s\S]*for\s+select\s+using\s*\(public\.is_bernos_admin\(\)\)/i
+    );
+    assert.match(
+      migrationText,
+      /create\s+or\s+replace\s+view\s+public\.product_public_stats[\s\S]*select\s+product_id,\s*likes_count,\s*updated_at\s+from\s+public\.product_stats/i
+    );
+    assert.match(migrationText, /drop\s+column\s+if\s+exists\s+stock_override/i);
+    assert.match(migrationText, /drop\s+column\s+if\s+exists\s+size_stock/i);
+    assert.match(
+      migrationText,
+      /product_id\s+text\s+not\s+null\s+references\s+public\.clothes\(id\)\s+on\s+delete\s+cascade/i
+    );
   });
 
-  it('enforces verified user gate on reviews and strict ownership on user tables', () => {
-    assert.match(schemaText, /on\s+public\.product_reviews\s+for\s+insert[\s\S]*is_bernos_verified_user\(\)/i);
-    assert.match(schemaText, /on\s+public\.profiles\s+for\s+select[\s\S]*auth\.uid\(\)\s*=\s*id/i);
-    assert.match(schemaText, /on\s+public\.saved_fits\s+for\s+select[\s\S]*auth\.uid\(\)\s*=\s*owner_id/i);
-    assert.match(schemaText, /on\s+public\.product_likes\s+for\s+insert[\s\S]*auth\.uid\(\)\s*=\s*user_id/i);
+  it('enforces server-side review author/immutable columns (#7), catalog constraints + price_cents (#9), indexes (#11), and pgTAP coverage (#10)', () => {
+    assert.match(migrationText, /create\s+trigger\s+trg_product_reviews_integrity/i);
+    assert.match(migrationText, /price_cents\s+integer\s+not\s+null\s+check/i);
+    assert.match(migrationText, /jsonb_array_length\(gallery_images\)\s*<=\s*3/i);
+    assert.match(migrationText, /jsonb_array_length\(craft_details\)\s*<=\s*6/i);
+
+    for (const indexName of [
+      'idx_orders_buyer_uid',
+      'idx_product_reviews_product_id',
+      'idx_product_likes_product_id',
+      'idx_saved_fits_owner_id',
+    ]) {
+      assert.match(migrationText, new RegExp(`create\\s+index\\s+if\\s+not\\s+exists\\s+${indexName}`, 'i'));
+    }
+
+    assert.match(pgTapText, /select\s+plan\(16\)/i);
+    assert.match(pgTapText, /reserve_stock_and_insert_order/i);
   });
 
   it('produces safe alphanumeric member keys via emailToMemberKey', () => {
@@ -94,7 +196,7 @@ describe('Supabase PostgreSQL schema RLS policy & RBAC invariants', () => {
   });
 });
 
-describe('Server RBAC middleware hierarchy (Root Admin > Branch Admin > Team > Customer)', () => {
+describe('Server RBAC middleware hierarchy, local JWKS verification & strict revocation split (#12)', () => {
   function runMiddleware(
     middleware: (req: AuthenticatedRequest, res: any, next: () => void) => Promise<void>,
     authHeader?: string
@@ -121,6 +223,137 @@ describe('Server RBAC middleware hierarchy (Root Admin > Branch Admin > Team > C
       });
     });
   }
+
+  it('verifies ES256 Supabase JWTs locally via cached JWKS and splits local vs strict revocation middleware', async () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+    });
+    const publicJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+    const kid = 'test-es256-kid';
+    let jwksFetches = 0;
+
+    const jwksServer = http.createServer((req, res) => {
+      if (req.url === '/auth/v1/.well-known/jwks.json') {
+        jwksFetches += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            keys: [{ ...publicJwk, kid, alg: 'ES256', use: 'sig' }],
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => jwksServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = jwksServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+    const prevSupabaseUrl = process.env.SUPABASE_URL;
+    const prevViteSupabaseUrl = process.env.VITE_SUPABASE_URL;
+    process.env.SUPABASE_URL = mockUrl;
+    process.env.VITE_SUPABASE_URL = mockUrl;
+    resetServerEnvCacheForTests();
+    resetJwksCacheForTests();
+    resetSupabaseAdminClientForTests();
+
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const validShopperToken = signEs256Jwt(
+        {
+          sub: 'uid-jwks-shopper',
+          email: 'shopper.jwks@bernos.test',
+          iss: `${mockUrl}/auth/v1`,
+          exp: nowSec + 3600,
+          amr: [{ method: 'password' }],
+          user_metadata: { email_verified: true },
+        },
+        privateKey,
+        kid
+      );
+
+      // Token with no verified authentication signal (only client user_metadata spoofed)
+      const spoofedUnverifiedToken = signEs256Jwt(
+        {
+          sub: 'uid-jwks-spoof',
+          email: 'spoof@bernos.test',
+          iss: `${mockUrl}/auth/v1`,
+          exp: nowSec + 3600,
+          amr: [],
+          user_metadata: { email_verified: true },
+        },
+        privateKey,
+        kid
+      );
+
+      const claims1 = await verifySupabaseAccessTokenLocal(validShopperToken);
+      const claims2 = await verifySupabaseAccessTokenLocal(validShopperToken);
+      assert.equal(claims1.uid, 'uid-jwks-shopper');
+      assert.equal(claims1.email_verified, true);
+      assert.equal(claims2.email, 'shopper.jwks@bernos.test');
+      assert.equal(jwksFetches, 1, 'JWKS keyset should be cached after initial fetch');
+
+      const spoofClaims = await verifySupabaseAccessTokenLocal(spoofedUnverifiedToken);
+      assert.equal(spoofClaims.email_verified, false);
+
+      // Wrong issuer must fail
+      const wrongIssToken = signEs256Jwt(
+        {
+          sub: 'uid-bad-iss',
+          email: 'bad@bernos.test',
+          iss: 'https://evil.example/auth/v1',
+          exp: nowSec + 3600,
+          amr: [{ method: 'password' }],
+        },
+        privateKey,
+        kid
+      );
+      await assert.rejects(() => verifySupabaseAccessTokenLocal(wrongIssToken), /INVALID_SUPABASE_ISSUER/);
+
+      // Middleware split check: local verifies storefront requests without hitting live revocation,
+      // while strict runs live revocation checks on admin/team/waitlist/account routes.
+      let strictCalls = 0;
+      const splitAuth = createAuthMiddleware({
+        rootAdminEmail: 'root.ops@bernos.test',
+        verifyTokenStrict: async () => {
+          strictCalls += 1;
+          return {
+            uid: 'uid-jwks-admin',
+            email: 'root.ops@bernos.test',
+            email_verified: true,
+          };
+        },
+      });
+
+      const storefrontReq = await runMiddleware(
+        splitAuth.attachOptionalAuth,
+        `Bearer ${validShopperToken}`
+      );
+      assert.equal(storefrontReq.calledNext, true);
+      assert.equal(storefrontReq.req.caller?.uid, 'uid-jwks-shopper');
+      assert.equal(strictCalls, 0);
+
+      const adminReq = await runMiddleware(
+        splitAuth.requireAdminAuth,
+        `Bearer ${validShopperToken}`
+      );
+      assert.equal(adminReq.calledNext, true);
+      assert.equal(strictCalls, 1);
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevSupabaseUrl;
+      if (prevViteSupabaseUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+      else process.env.VITE_SUPABASE_URL = prevViteSupabaseUrl;
+      resetServerEnvCacheForTests();
+      resetJwksCacheForTests();
+      resetSupabaseAdminClientForTests();
+      jwksServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => jwksServer.close(() => resolve()));
+    }
+  });
 
   it('rejects unauthenticated and unverified tokens and enforces strict Root Admin authority', async () => {
     const auth = createAuthMiddleware({

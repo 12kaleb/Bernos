@@ -89,6 +89,10 @@ export function initFrontendSentry(
     environment: mode,
     integrations: [Sentry.browserTracingIntegration()],
     tracesSampleRate: mode === 'production' ? 0.2 : 0.0,
+    ignoreErrors: [
+      'WebSocket closed without opened.',
+      /failed to connect to websocket/i,
+    ],
     beforeSend(event) {
       return scrubFrontendSentryEvent(event);
     },

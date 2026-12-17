@@ -25,6 +25,7 @@ import {
   resolveSafeUploadPath,
   sanitizeCsvCell,
   saveBackendState,
+  saveBackendStateLocally,
   saveUploadedImageFromDataUrl,
   type ServerOrderRecord,
 } from './store.ts';
@@ -1746,7 +1747,7 @@ describe('Express custom backend routes', () => {
     }
   });
 
-  it('enforces server Haversine distance floor, pre-order stock reservation & restock, and cached Firestore catalog lookup', async () => {
+  it('enforces server Haversine distance floor, pre-order stock reservation & restock, and cached Supabase catalog lookup', async () => {
     const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
     const prevDbBackup = fs.existsSync(dbFilePath)
       ? fs.readFileSync(dbFilePath, 'utf8')
@@ -2438,6 +2439,516 @@ describe('Express custom backend routes', () => {
       resetBackendStateCacheForTests();
       secServer.closeAllConnections?.();
       await new Promise<void>((resolve) => secServer.close(() => resolve()));
+    }
+  });
+
+  it('enforces server-side exclusive garment access across checkout and hardened CSP headers (#6, #13)', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+    resetExtraCatalogCacheForTests();
+
+    const prevSupabaseUrl = process.env.SUPABASE_URL;
+    const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevBtMerchant = process.env.BRAINTREE_MERCHANT_ID;
+    const prevBtPub = process.env.BRAINTREE_PUBLIC_KEY;
+    const prevBtPriv = process.env.BRAINTREE_PRIVATE_KEY;
+
+    // Mock Supabase catalog containing an exclusive VIP SKU
+    const vipCatalogServer = http.createServer((req, res) => {
+      if ((req.url ?? '').startsWith('/rest/v1/clothes')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              id: 'vip-archive-coat',
+              sku: '099',
+              name: 'VIP ARCHIVE COAT',
+              price_cents: 24000,
+              specs: 'Midnight Melton / Limited Drop',
+              image: '/images/product-hoodie.png',
+              category: 'OUTERWEAR',
+              sizes: ['M', 'L'],
+              status: 'PUBLISHED',
+              is_exclusive: true,
+              stock: 8,
+            },
+          ])
+        );
+        return;
+      }
+      if ((req.url ?? '').startsWith('/rest/v1/rpc/reserve_stock_and_insert_order')) {
+        let rawBody = '';
+        req.on('data', (chunk) => {
+          rawBody += String(chunk);
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(rawBody || '{}') as { p_order?: { id?: string } };
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              orderId: parsed.p_order?.id ?? 'ord-vip-1',
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('[]');
+    });
+
+    await new Promise<void>((resolve) => vipCatalogServer.listen(0, '127.0.0.1', () => resolve()));
+    const catAddr = vipCatalogServer.address();
+    assert.ok(catAddr && typeof catAddr === 'object');
+
+    process.env.SUPABASE_URL = `http://127.0.0.1:${catAddr.port}`;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key-for-testing-only';
+    process.env.BRAINTREE_MERCHANT_ID = 'mock_merchant_id';
+    process.env.BRAINTREE_PUBLIC_KEY = 'mock_public_key';
+    process.env.BRAINTREE_PRIVATE_KEY = 'mock_private_key';
+    resetServerEnvCacheForTests();
+    resetSupabaseAdminClientForTests();
+
+    let strictCheckCount = 0;
+    const vipApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      verifyToken: async (token: string) => {
+        if (token === 'ordinary-buyer') {
+          return { uid: 'uid-ordinary', email: 'ordinary@bernos.test', email_verified: true };
+        }
+        if (token === 'invited-buyer') {
+          return { uid: 'uid-invited', email: 'invited@bernos.test', email_verified: true };
+        }
+        if (token === 'top-buyer') {
+          return { uid: 'uid-top', email: 'top@bernos.test', email_verified: true };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+      verifyTokenStrict: async (token: string) => {
+        strictCheckCount += 1;
+        if (token === 'ordinary-buyer') {
+          return { uid: 'uid-ordinary', email: 'ordinary@bernos.test', email_verified: true };
+        }
+        if (token === 'invited-buyer') {
+          return { uid: 'uid-invited', email: 'invited@bernos.test', email_verified: true };
+        }
+        if (token === 'top-buyer') {
+          return { uid: 'uid-top', email: 'top@bernos.test', email_verified: true };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+    });
+
+    const vipServer = vipApp.listen(0, '127.0.0.1');
+    let baseUrl = '';
+    await new Promise<void>((resolve) => {
+      vipServer.once('listening', () => {
+        const a = vipServer.address();
+        if (a && typeof a === 'object') baseUrl = `http://127.0.0.1:${a.port}`;
+        resolve();
+      });
+    });
+
+    try {
+      // Medium #13: Hardened CSP excludes 'unsafe-eval', adds script-src-attr 'none' and form-action 'self'
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const cspHeader = healthRes.headers.get('content-security-policy') ?? '';
+      assert.ok(cspHeader.length > 0);
+      assert.equal(cspHeader.includes("'unsafe-eval'"), false);
+      assert.match(cspHeader, /script-src-attr\s+'none'/i);
+      assert.match(cspHeader, /form-action\s+'self'/i);
+
+      // Seed VIP waitlist invite & Top Customer qualifying history in local state
+      const st = loadBackendState();
+      st.waitlist.push({
+        id: 'uid-invited',
+        userId: 'uid-invited',
+        customerName: 'Invited VIP',
+        email: 'invited@bernos.test',
+        preferredCategory: 'OUTERWEAR',
+        preferredSize: 'L',
+        ordersCount: 1,
+        totalSpent: 120,
+        totalUnitsBought: 1,
+        proofOrderIds: ['BRN-PROOF1'],
+        status: 'INVITED',
+        createdAtMs: Date.now() - 10_000,
+        updatedAtMs: Date.now() - 10_000,
+      });
+      st.orders.push({
+        id: 'ord-top-qualify',
+        orderNumber: 'BRN-TOP1',
+        buyerUid: 'uid-top',
+        buyerAuthProvider: 'email',
+        customerName: 'Top VIP',
+        email: 'top@bernos.test',
+        shippingAddress: 'Bole Medhanialem, Addis Ababa',
+        fulfillmentType: 'PICKUP',
+        paymentMethod: 'PAYPAL_BRAINTREE',
+        paymentStatus: 'PAID',
+        paymentGateway: 'PAYPAL_BRAINTREE',
+        branchId: 'addis-bole',
+        verificationCode: 'BRN-VIPTOP',
+        itemCount: 4,
+        subtotalCents: 35000,
+        bundleDiscountCents: 0,
+        shippingCents: 0,
+        driverDeliveryFeeCents: 0,
+        totalCents: 35000,
+        subtotal: 350,
+        bundleDiscount: 0,
+        shipping: 0,
+        deliveryDistanceKm: 0,
+        driverDeliveryFee: 0,
+        total: 350,
+        currency: 'USD',
+        items: [
+          {
+            productId: 'signature-hoodie',
+            name: 'SIGNATURE HOODIE',
+            sku: '001',
+            size: 'L',
+            quantity: 4,
+            unitPriceCents: 9500,
+            lineTotalCents: 35000,
+            lineTotal: 350,
+          },
+        ],
+        status: 'COMPLETED',
+        createdAtMs: Date.now() - 60_000,
+        updatedAtMs: Date.now() - 60_000,
+        isGuestOrder: false,
+      });
+      saveBackendStateLocally(st);
+
+      const vipPayload = {
+        customerName: 'VIP Tester',
+        email: 'ordinary@bernos.test',
+        customerPhone: '+251911223344',
+        shippingAddress: 'Bole Medhanialem, Addis Ababa',
+        fulfillmentType: 'DELIVERY',
+        deliveryCoordinates: { lng: 38.788, lat: 8.999 },
+        items: [{ productId: 'vip-archive-coat', size: 'L', quantity: 1 }],
+      };
+
+      // 1) Guest cannot order exclusive drop item
+      const guestVipRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'vip-guest-1',
+        },
+        body: JSON.stringify(vipPayload),
+      });
+      assert.equal(guestVipRes.status, 403);
+      const guestVipJson = (await guestVipRes.json()) as { code: string };
+      assert.equal(guestVipJson.code, 'EXCLUSIVE_ACCESS_REQUIRED');
+
+      // 2) Ordinary non-VIP buyer rejected on both COD and Braintree endpoints BEFORE card charge
+      const ordinaryCodRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ordinary-buyer',
+          'Idempotency-Key': 'vip-ord-cod-1',
+        },
+        body: JSON.stringify(vipPayload),
+      });
+      assert.equal(ordinaryCodRes.status, 403);
+      assert.ok(strictCheckCount >= 1);
+
+      const ordinaryBtRes = await fetch(`${baseUrl}/api/payments/braintree/checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ordinary-buyer',
+          'Idempotency-Key': 'vip-ord-bt-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          paymentMethodNonce: 'fake-valid-nonce',
+        }),
+      });
+      assert.equal(ordinaryBtRes.status, 403);
+      const ordinaryBtJson = (await ordinaryBtRes.json()) as { code: string };
+      assert.equal(ordinaryBtJson.code, 'EXCLUSIVE_ACCESS_REQUIRED');
+
+      // 3) INVITED waitlist member can reserve & place exclusive order via transactional RPC
+      const invitedRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer invited-buyer',
+          'Idempotency-Key': 'vip-invited-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          email: 'invited@bernos.test',
+        }),
+      });
+      assert.equal(invitedRes.status, 201);
+
+      // 4) Qualifying Top Customer (COMPLETED + PAID) can purchase exclusive garment
+      const topRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer top-buyer',
+          'Idempotency-Key': 'vip-top-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          email: 'top@bernos.test',
+        }),
+      });
+      assert.equal(topRes.status, 201);
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevSupabaseUrl;
+      if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+      if (prevBtMerchant === undefined) delete process.env.BRAINTREE_MERCHANT_ID;
+      else process.env.BRAINTREE_MERCHANT_ID = prevBtMerchant;
+      if (prevBtPub === undefined) delete process.env.BRAINTREE_PUBLIC_KEY;
+      else process.env.BRAINTREE_PUBLIC_KEY = prevBtPub;
+      if (prevBtPriv === undefined) delete process.env.BRAINTREE_PRIVATE_KEY;
+      else process.env.BRAINTREE_PRIVATE_KEY = prevBtPriv;
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+      resetExtraCatalogCacheForTests();
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      vipServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => vipServer.close(() => resolve()));
+      vipCatalogServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => vipCatalogServer.close(() => resolve()));
+    }
+  });
+
+  it('syncs team claims via profiles lookup, revokes sessions, fails closed on sync error, and surfaces RPC failures loudly (#3, #4, #5)', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+    resetExtraCatalogCacheForTests();
+
+    const prevSupabaseUrl = process.env.SUPABASE_URL;
+    const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    const staffUid = '55555555-5555-4555-8555-555555555555';
+    let failClaimUpdate = true;
+    let failOrderRpc = false;
+    let listUsersCalled = false;
+    let profileLookupCount = 0;
+    let claimUpdateAttempts = 0;
+    let revokeRpcCount = 0;
+
+    const mockSupabaseServer = http.createServer((req, res) => {
+      const reqUrl = req.url ?? '';
+      if (reqUrl.startsWith('/auth/v1/admin/users?')) {
+        listUsersCalled = true;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'listUsers must not be called' }));
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/profiles')) {
+        profileLookupCount += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: staffUid, email: 'staff.ops@bernos.test' }));
+        return;
+      }
+      if (reqUrl === `/auth/v1/admin/users/${staffUid}` && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: staffUid,
+            email: 'staff.ops@bernos.test',
+            app_metadata: { provider: 'email' },
+          })
+        );
+        return;
+      }
+      if (reqUrl === `/auth/v1/admin/users/${staffUid}` && req.method === 'PUT') {
+        claimUpdateAttempts += 1;
+        if (failClaimUpdate) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Claim update upstream failure' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: staffUid,
+            email: 'staff.ops@bernos.test',
+            app_metadata: { provider: 'email', role: 'ADMIN' },
+          })
+        );
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/rpc/revoke_user_sessions')) {
+        revokeRpcCount += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(2));
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/rpc/reserve_stock_and_insert_order')) {
+        if (failOrderRpc) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Postgres lock timeout' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, orderId: 'ord-rpc-ok' }));
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(req.method === 'GET' ? '[]' : '{}');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+
+    await new Promise<void>((resolve) =>
+      mockSupabaseServer.listen(0, '127.0.0.1', () => resolve())
+    );
+    const mockAddr = mockSupabaseServer.address();
+    assert.ok(mockAddr && typeof mockAddr === 'object');
+
+    process.env.SUPABASE_URL = `http://127.0.0.1:${mockAddr.port}`;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key-for-testing-only';
+    resetServerEnvCacheForTests();
+    resetSupabaseAdminClientForTests();
+
+    const syncApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      verifyToken: async (token: string) => {
+        if (token === 'token-root') {
+          return { uid: 'uid-root', email: 'root@bernos.test', email_verified: true };
+        }
+        if (token === 'token-buyer') {
+          return { uid: 'uid-buyer', email: 'buyer@bernos.test', email_verified: true };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+    });
+
+    const syncServer = syncApp.listen(0, '127.0.0.1');
+    let baseUrl = '';
+    await new Promise<void>((resolve) => {
+      syncServer.once('listening', () => {
+        const a = syncServer.address();
+        if (a && typeof a === 'object') baseUrl = `http://127.0.0.1:${a.port}`;
+        resolve();
+      });
+    });
+
+    try {
+      // 1) Claim sync failure returns 502 and leaves roster unmutated (#4)
+      const failAddRes = await fetch(`${baseUrl}/api/team/members`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          email: 'staff.ops@bernos.test',
+          name: 'Staff Ops',
+          role: 'ADMIN',
+          branchId: 'addis-bole',
+        }),
+      });
+      assert.equal(failAddRes.status, 502);
+      const failAddJson = (await failAddRes.json()) as { code: string };
+      assert.equal(failAddJson.code, 'AUTH_CLAIM_SYNC_FAILED');
+      assert.equal(listUsersCalled, false);
+      assert.ok(profileLookupCount >= 1);
+      assert.equal(claimUpdateAttempts, 2, 'Expected 2 claim sync attempts on retry');
+      assert.equal(
+        loadBackendState().teamAccess.some((m) => m.email === 'staff.ops@bernos.test'),
+        false
+      );
+
+      // 2) Claim sync success updates roster and revokes sessions (#4, #5)
+      failClaimUpdate = false;
+      const okAddRes = await fetch(`${baseUrl}/api/team/members`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          email: 'staff.ops@bernos.test',
+          name: 'Staff Ops',
+          role: 'ADMIN',
+          branchId: 'addis-bole',
+        }),
+      });
+      const okAddBody = (await okAddRes.json()) as Record<string, unknown>;
+      assert.equal(okAddRes.status, 201, `Unexpected response: ${JSON.stringify(okAddBody)}`);
+      assert.equal(revokeRpcCount, 1);
+      assert.equal(
+        loadBackendState().teamAccess.some((m) => m.email === 'staff.ops@bernos.test'),
+        true
+      );
+
+      // 3) Supabase RPC failure returns loud 503 DATABASE_TX_UNAVAILABLE rather than silent console.warn (#3)
+      failOrderRpc = true;
+      const rpcFailRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+          'Idempotency-Key': 'rpc-fail-order-1',
+        },
+        body: JSON.stringify({
+          customerName: 'Buyer Test',
+          email: 'buyer@bernos.test',
+          customerPhone: '+251911223344',
+          shippingAddress: 'Bole Medhanialem, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.788, lat: 8.999 },
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(rpcFailRes.status, 503);
+      const rpcFailJson = (await rpcFailRes.json()) as { code: string };
+      assert.equal(rpcFailJson.code, 'DATABASE_TX_UNAVAILABLE');
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevSupabaseUrl;
+      if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      syncServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => syncServer.close(() => resolve()));
+      mockSupabaseServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => mockSupabaseServer.close(() => resolve()));
     }
   });
 });

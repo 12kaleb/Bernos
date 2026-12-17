@@ -11,6 +11,10 @@ import {
 } from '../payments.ts';
 import { sendOrderConfirmationEmail } from '../services/email.ts';
 import {
+  checkExclusiveOrderAccess,
+  findExclusiveProductsInOrder,
+} from '../services/exclusive.ts';
+import {
   buildRedactedIdempotentOrderView,
   canCallerViewIdempotentOrder,
   extractRequiredIdempotencyKey,
@@ -25,6 +29,11 @@ import {
   reserveAndDecrementStock,
   restoreStockForLines,
 } from '../services/stock.ts';
+import { isSupabaseBackendConfigured } from '../services/supabase.ts';
+import {
+  cancelOrderViaSupabaseRpc,
+  commitOrderViaSupabaseRpc,
+} from '../services/supabaseStore.ts';
 import {
   resolveExtraCatalogProducts,
   resolvePublicOrigin,
@@ -33,7 +42,8 @@ import {
 import {
   appendAuditLog,
   loadBackendState,
-  saveBackendState,
+  saveBackendStateLocally,
+  saveBackendStateStrictly,
   type ServerOrderRecord,
 } from '../store.ts';
 
@@ -256,7 +266,7 @@ export function createPaymentsRouter(params: {
             status: 'IN_PROGRESS',
           });
         }
-        saveBackendState(state);
+        saveBackendStateLocally(state);
 
         try {
           const foundTx = existingOrder.braintreeTransactionId
@@ -296,7 +306,8 @@ export function createPaymentsRouter(params: {
                 branchId: updatedOrder.branchId,
                 summary: `Recovered PayPal Braintree settlement for ${updatedOrder.orderNumber} via orderId lookup`,
               });
-              saveBackendState(freshState);
+              saveBackendStateLocally(freshState);
+              await saveBackendStateStrictly(freshState);
 
               void sendOrderConfirmationEmail({
                 order: updatedOrder,
@@ -322,6 +333,16 @@ export function createPaymentsRouter(params: {
                 size: item.size,
                 quantity: item.quantity,
               }));
+              const cancelNow = Date.now();
+              if (isSupabaseBackendConfigured()) {
+                await cancelOrderViaSupabaseRpc({
+                  orderIdOrNumber: existingOrder.id,
+                  nextPaymentStatus: 'CANCELLED',
+                  cancelledBy: 'braintree-gateway',
+                  cancelReason: 'Payment gateway declined',
+                  nowMs: cancelNow,
+                });
+              }
               if (orderIdx >= 0 && freshState.orders[orderIdx]!.status !== 'CANCELLED') {
                 restoreStockForLines(freshState, lines);
                 freshState.orders[orderIdx] = {
@@ -330,15 +351,15 @@ export function createPaymentsRouter(params: {
                   paymentStatus: 'CANCELLED',
                   braintreeTransactionId: foundTx.id,
                   cancelReason: 'Payment gateway declined',
-                  updatedAtMs: Date.now(),
-                  cancelledAtMs: Date.now(),
+                  updatedAtMs: cancelNow,
+                  cancelledAtMs: cancelNow,
                 };
               }
               if (idRec) {
                 idRec.status = 'FAILED';
-                idRec.updatedAtMs = Date.now();
+                idRec.updatedAtMs = cancelNow;
               }
-              saveBackendState(freshState);
+              await saveBackendStateStrictly(freshState);
 
               const paymentMode = getBraintreePaymentConfig().mode;
               res.status(402).json({
@@ -390,6 +411,16 @@ export function createPaymentsRouter(params: {
               size: item.size,
               quantity: item.quantity,
             }));
+            const cancelNow = Date.now();
+            if (isSupabaseBackendConfigured()) {
+              await cancelOrderViaSupabaseRpc({
+                orderIdOrNumber: existingOrder.id,
+                nextPaymentStatus: 'CANCELLED',
+                cancelledBy: 'braintree-gateway',
+                cancelReason: 'Payment gateway declined',
+                nowMs: cancelNow,
+              });
+            }
             if (orderIdx >= 0 && freshState.orders[orderIdx]!.status !== 'CANCELLED') {
               restoreStockForLines(freshState, lines);
               freshState.orders[orderIdx] = {
@@ -397,15 +428,15 @@ export function createPaymentsRouter(params: {
                 status: 'CANCELLED',
                 paymentStatus: 'CANCELLED',
                 cancelReason: 'Payment gateway declined',
-                updatedAtMs: Date.now(),
-                cancelledAtMs: Date.now(),
+                updatedAtMs: cancelNow,
+                cancelledAtMs: cancelNow,
               };
             }
             if (idRec) {
               idRec.status = 'FAILED';
-              idRec.updatedAtMs = Date.now();
+              idRec.updatedAtMs = cancelNow;
             }
-            saveBackendState(freshState);
+            await saveBackendStateStrictly(freshState);
 
             const paymentMode = getBraintreePaymentConfig().mode;
             res.status(402).json({
@@ -446,7 +477,7 @@ export function createPaymentsRouter(params: {
             branchId: completedRecord.branchId,
             summary: `PayPal Braintree settled ${completedRecord.orderNumber} on retry`,
           });
-          saveBackendState(freshState);
+          await saveBackendStateStrictly(freshState);
 
           void sendOrderConfirmationEmail({
             order: completedRecord,
@@ -476,7 +507,7 @@ export function createPaymentsRouter(params: {
             idRec.status = 'PENDING_GATEWAY';
             idRec.updatedAtMs = Date.now();
           }
-          saveBackendState(freshState);
+          await saveBackendStateStrictly(freshState).catch(() => {});
 
           void reportBackendError(err, {
             requestId: (req as { requestId?: string }).requestId,
@@ -506,7 +537,7 @@ export function createPaymentsRouter(params: {
       if (state.idempotencyRecords.length > 500) {
         state.idempotencyRecords.length = 500;
       }
-      saveBackendState(state);
+      saveBackendStateLocally(state);
 
       let pendingOrderCommitted = false;
       let reservationLines: Array<{ productId: string; size: string; quantity: number }> = [];
@@ -544,24 +575,44 @@ export function createPaymentsRouter(params: {
         }
 
         const freshState = loadBackendState();
+        const exclusiveProducts = findExclusiveProductsInOrder(rawItems, extraProducts);
+        let callerForExclusive = caller;
+        if (exclusiveProducts.length > 0 && req.headers.authorization) {
+          const strictCaller = await auth.resolveStrictCallerFromHeader(req);
+          if (!strictCaller) {
+            res.status(401).json({
+              code: 'INVALID_AUTH_TOKEN',
+              error: 'Your sign-in session expired or was revoked. Sign in again to purchase VIP items.',
+            });
+            return;
+          }
+          callerForExclusive = strictCaller;
+        }
+        const exclusiveCheck = checkExclusiveOrderAccess({
+          state: freshState,
+          caller: callerForExclusive,
+          rawItems,
+          extraProducts,
+        });
+        if (exclusiveCheck.allowed === false) {
+          res.status(exclusiveCheck.status).json({
+            code: exclusiveCheck.code,
+            productIds: exclusiveCheck.productIds,
+            error: exclusiveCheck.error,
+          });
+          return;
+        }
+
         reservationLines = pricing.items.map((item) => ({
           productId: item.productId,
           size: item.size,
           quantity: item.quantity,
         }));
-        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
-        if (stockCheck.ok === false) {
-          res.status(409).json({
-            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
-          });
-          return;
-        }
 
         const existingNumbers = new Set(freshState.orders.map((o) => o.orderNumber));
         const existingCodes = new Set(freshState.orders.map((o) => o.verificationCode));
         const existingIds = new Set(freshState.orders.map((o) => o.id));
         if (existingIds.has(orderId)) {
-          restoreStockForLines(freshState, reservationLines, extraProducts);
           res.status(409).json({ error: 'Order ID collision detected. Please retry.' });
           return;
         }
@@ -609,9 +660,58 @@ export function createPaymentsRouter(params: {
           idempotencyKey: rawIdempotencyKey,
         };
 
+        if (isSupabaseBackendConfigured()) {
+          let rpcOutcome;
+          try {
+            rpcOutcome = await commitOrderViaSupabaseRpc({
+              idempotencyKey: rawIdempotencyKey,
+              route: 'braintree',
+              idempotencyStatus: 'PENDING_GATEWAY',
+              order: pendingRecord,
+              lines: reservationLines,
+              extraProducts,
+              auditEntry: null,
+            });
+          } catch {
+            res.status(503).json({
+              code: 'DATABASE_TX_UNAVAILABLE',
+              error: 'Order database transaction unavailable. Please retry in a moment.',
+            });
+            return;
+          }
+          if (rpcOutcome.ok === false) {
+            if (rpcOutcome.code === 'INSUFFICIENT_STOCK') {
+              res.status(409).json({
+                error: `Insufficient stock for ${rpcOutcome.productId}: requested ${rpcOutcome.requested}, ${rpcOutcome.available} remaining.`,
+              });
+              return;
+            }
+            if (rpcOutcome.code === 'DUPLICATE_ORDER_SUBMISSION') {
+              res.status(409).json({
+                code: 'CHECKOUT_IN_PROGRESS',
+                error: 'Duplicate checkout submission detected for this Idempotency-Key.',
+              });
+              return;
+            }
+            res.status(500).json({
+              code: 'ORDER_PERSISTENCE_FAILED',
+              error: 'Could not reserve stock and commit checkout order.',
+            });
+            return;
+          }
+        }
+
+        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
+        if (stockCheck.ok === false) {
+          res.status(409).json({
+            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
+          });
+          return;
+        }
+
         freshState.orders.unshift(pendingRecord);
         pendingOrderCommitted = true;
-        saveBackendState(freshState);
+        saveBackendStateLocally(freshState);
 
         const nameParts = customerName.split(/\s+/).filter(Boolean);
         const firstName = nameParts[0] || customerName;
@@ -645,6 +745,16 @@ export function createPaymentsRouter(params: {
           );
 
           if (!saleResult.success || !saleResult.transaction?.id) {
+            const declineNow = Date.now();
+            if (isSupabaseBackendConfigured()) {
+              await cancelOrderViaSupabaseRpc({
+                orderIdOrNumber: orderId,
+                nextPaymentStatus: 'CANCELLED',
+                cancelledBy: 'braintree-gateway',
+                cancelReason: 'Payment gateway declined',
+                nowMs: declineNow,
+              });
+            }
             restoreStockForLines(postState, reservationLines, extraProducts);
             if (orderIdx >= 0) {
               postState.orders[orderIdx] = {
@@ -652,15 +762,15 @@ export function createPaymentsRouter(params: {
                 status: 'CANCELLED',
                 paymentStatus: 'CANCELLED',
                 cancelReason: 'Payment gateway declined',
-                updatedAtMs: Date.now(),
-                cancelledAtMs: Date.now(),
+                updatedAtMs: declineNow,
+                cancelledAtMs: declineNow,
               };
             }
             if (idRec) {
               idRec.status = 'FAILED';
-              idRec.updatedAtMs = Date.now();
+              idRec.updatedAtMs = declineNow;
             }
-            saveBackendState(postState);
+            await saveBackendStateStrictly(postState);
 
             const paymentMode = getBraintreePaymentConfig().mode;
             res.status(402).json({
@@ -708,7 +818,7 @@ export function createPaymentsRouter(params: {
             branchId: branchInfo.branchId,
             summary: `PayPal Braintree settled ${completedRecord.orderNumber} [${branchInfo.branchName}] ($${completedRecord.total.toFixed(2)} goods${completedRecord.driverDeliveryFee > 0 ? ` · $${completedRecord.driverDeliveryFee.toFixed(2)} driver fee separate` : ''})`,
           });
-          saveBackendState(postState);
+          await saveBackendStateStrictly(postState);
 
           void sendOrderConfirmationEmail({
             order: completedRecord,
@@ -743,7 +853,7 @@ export function createPaymentsRouter(params: {
             idRec.status = 'PENDING_GATEWAY';
             idRec.updatedAtMs = Date.now();
           }
-          saveBackendState(errState);
+          await saveBackendStateStrictly(errState).catch(() => {});
 
           void reportBackendError(err, {
             requestId: (req as { requestId?: string }).requestId,
@@ -767,7 +877,7 @@ export function createPaymentsRouter(params: {
           );
           if (idx >= 0) {
             rollbackState.idempotencyRecords.splice(idx, 1);
-            saveBackendState(rollbackState);
+            saveBackendStateLocally(rollbackState);
           }
         }
       }
@@ -867,7 +977,7 @@ export function createPaymentsRouter(params: {
                 branchId: prev.branchId,
                 summary: `Braintree webhook (${kind}) flagged ${prev.orderNumber}${shouldCancelAndRestock ? ' (cancelled & restocked)' : ''}`,
               });
-              saveBackendState(state);
+              await saveBackendStateStrictly(state);
             } else if (kind.includes('settled') || kind.includes('disbursed')) {
               if (
                 prev.status === 'CANCELLED' ||
@@ -882,7 +992,7 @@ export function createPaymentsRouter(params: {
                   branchId: prev.branchId,
                   summary: `Ignored late Braintree (${kind}) settlement for already ${prev.status}/${prev.paymentStatus} order ${prev.orderNumber}`,
                 });
-                saveBackendState(state);
+                await saveBackendStateStrictly(state);
               } else {
                 state.orders[idx] = {
                   ...prev,
@@ -907,7 +1017,7 @@ export function createPaymentsRouter(params: {
                   branchId: prev.branchId,
                   summary: `Braintree webhook (${kind}) confirmed settlement for ${prev.orderNumber}`,
                 });
-                saveBackendState(state);
+                await saveBackendStateStrictly(state);
               }
             }
           }

@@ -35,7 +35,7 @@ import { buildClothUpdatePayload, productToClothFormInput } from './adminCatalog
 import { buildStyledFitUpdatePayload, styledFitToFormInput } from './styledFits';
 import { FIT_PRESETS } from '../data/collection';
 
-test('emailToMemberKey normalizes emails to valid Firestore document IDs', () => {
+test('emailToMemberKey normalizes emails to valid team record IDs', () => {
   assert.equal(
     emailToMemberKey('  Alex.Mercer+studio@Gmail.com '),
     'alex_mercer_studio_gmail_com'
@@ -89,7 +89,7 @@ test('buildTeamMemberPayload creates lowercased active team record matching sche
   assert.equal(payload.addedBy, 'uid-owner-1');
 });
 
-test('parseTeamMemberDoc, parseProductStatsDoc, and parseOrderRecordDoc hydrate Firestore payloads', () => {
+test('parseTeamMemberDoc, parseProductStatsDoc, and parseOrderRecordDoc hydrate Supabase payloads', () => {
   const member = parseTeamMemberDoc('alex_gmail_com', {
     email: 'ALEX@GMAIL.COM',
     name: 'Alex',
@@ -112,7 +112,9 @@ test('parseTeamMemberDoc, parseProductStatsDoc, and parseOrderRecordDoc hydrate 
   assert.ok(stats);
   assert.equal(stats.likesCount, 14);
   assert.equal(stats.salesCount, 6);
-  assert.equal(stats.stockOverride, 11);
+  assert.equal(stats.revenueTotal, 570);
+  assert.equal(stats.stockOverride, undefined);
+  assert.equal(stats.sizeStock, undefined);
 
   const order = parseOrderRecordDoc('ord-1', {
     orderNumber: 'BRN-12345',

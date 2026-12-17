@@ -7,7 +7,7 @@ import { restoreStockForLines } from './stock.ts';
 import {
   appendAuditLog,
   loadBackendState,
-  saveBackendState,
+  saveBackendStateStrictly,
   type BackendDatabaseState,
   type ServerOrderRecord,
 } from '../store.ts';
@@ -185,7 +185,7 @@ export async function runPaymentReconciliation(
       targetId: 'reconciliation',
       summary: `Reconciled ${reconciledPaidCount} settled order(s), cancelled & restocked ${flaggedDiscrepancyCount} declined/expired order(s)`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
   }
 
   return {

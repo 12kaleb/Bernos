@@ -12,7 +12,8 @@ import {
   appendAuditLog,
   DEFAULT_BACKEND_SHOP_ID,
   loadBackendState,
-  saveBackendState,
+  saveBackendStateLocally,
+  saveBackendStateStrictly,
   type ServerTeamAccessEntry,
   type ServerTeamInviteRecord,
 } from '../store.ts';
@@ -85,7 +86,7 @@ export function createTeamRouter(params: {
     res.json({ members });
   });
 
-  router.post('/team/members', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/team/members', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const email = sanitizeShortText(req.body?.email, 120).toLowerCase();
     const name = sanitizeShortText(req.body?.name, 80);
@@ -143,6 +144,22 @@ export function createTeamRouter(params: {
       updatedAtMs: Date.now(),
     };
 
+    const syncResult = await syncSupabaseTeamClaims({
+      email,
+      role: member.role,
+      status: member.status,
+      branchId: member.branchId,
+      branchName: member.branchName,
+      revokeSessions: true,
+    });
+    if (!syncResult.ok) {
+      res.status(502).json({
+        code: 'AUTH_CLAIM_SYNC_FAILED',
+        error: `Could not synchronize Supabase Auth role claims for ${email}: ${syncResult.error}`,
+      });
+      return;
+    }
+
     state.teamAccess.push(member);
     appendAuditLog(state, {
       action: 'TEAM_MEMBER_ADDED',
@@ -152,19 +169,12 @@ export function createTeamRouter(params: {
       branchId: branchInfo.branchId,
       summary: `Added ${member.role} staff member ${email} to ${branchInfo.branchName}`,
     });
-    saveBackendState(state);
-    void syncSupabaseTeamClaims({
-      email,
-      role: member.role,
-      status: member.status,
-      branchId: member.branchId,
-      branchName: member.branchName,
-    });
+    await saveBackendStateStrictly(state);
 
     res.status(201).json({ member });
   });
 
-  router.patch('/team/members/:email', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.patch('/team/members/:email', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const email = sanitizeShortText(req.params.email, 120).toLowerCase();
     const configuredRoot = resolveRootAdminEmailForRequest(rootAdminEmail);
@@ -233,8 +243,29 @@ export function createTeamRouter(params: {
       branchName: branchInfo.branchName,
       updatedAtMs: Date.now(),
     };
-    state.teamAccess[idx] = updated;
 
+    const roleOrScopeChanged =
+      updated.role !== existing.role ||
+      updated.status !== existing.status ||
+      (updated.branchId || '') !== (existing.branchId || '');
+
+    const syncResult = await syncSupabaseTeamClaims({
+      email: updated.email,
+      role: updated.role,
+      status: updated.status,
+      branchId: updated.branchId,
+      branchName: updated.branchName,
+      revokeSessions: roleOrScopeChanged || updated.status === 'PAUSED',
+    });
+    if (!syncResult.ok) {
+      res.status(502).json({
+        code: 'AUTH_CLAIM_SYNC_FAILED',
+        error: `Could not synchronize Supabase Auth claims/sessions for ${email}: ${syncResult.error}`,
+      });
+      return;
+    }
+
+    state.teamAccess[idx] = updated;
     appendAuditLog(state, {
       action: 'TEAM_MEMBER_UPDATED',
       actorUid: caller.uid,
@@ -243,14 +274,7 @@ export function createTeamRouter(params: {
       branchId: branchInfo.branchId,
       summary: `Updated ${email} (${updated.role} · ${updated.status} · ${branchInfo.branchName})`,
     });
-    saveBackendState(state);
-    void syncSupabaseTeamClaims({
-      email: updated.email,
-      role: updated.role,
-      status: updated.status,
-      branchId: updated.branchId,
-      branchName: updated.branchName,
-    });
+    await saveBackendStateStrictly(state);
 
     res.json({ member: updated });
   });
@@ -289,6 +313,20 @@ export function createTeamRouter(params: {
       }
     }
 
+    const syncResult = await syncSupabaseTeamClaims({
+      email,
+      role: null,
+      status: 'REMOVED',
+      revokeSessions: true,
+    });
+    if (!syncResult.ok) {
+      res.status(502).json({
+        code: 'AUTH_CLAIM_SYNC_FAILED',
+        error: `Could not revoke Supabase Auth claims/sessions for ${email}: ${syncResult.error}`,
+      });
+      return;
+    }
+
     state.teamAccess.splice(idx, 1);
     const now = Date.now();
     for (const inv of state.teamInvites) {
@@ -305,12 +343,7 @@ export function createTeamRouter(params: {
       branchId: existingBranch,
       summary: `Removed ${existing.role} access for ${email} (${existing.branchName || existingBranch})`,
     });
-    saveBackendState(state);
-    await syncSupabaseTeamClaims({
-      email,
-      role: null,
-      status: 'REMOVED',
-    });
+    await saveBackendStateStrictly(state);
 
     res.json({ ok: true });
   });
@@ -486,7 +519,7 @@ export function createTeamRouter(params: {
         branchId: branchInfo.branchId,
         summary: `Issued ${role} invite link for ${name} (${email}) · ${branchInfo.branchName}${delivery.sent ? ' · Email dispatched' : ''}`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
 
       res.status(201).json({
         invite: toSanitizedInviteSummary(record, now),
@@ -660,6 +693,22 @@ export function createTeamRouter(params: {
     const accessIdx = state.teamAccess.findIndex(
       (entry) => entry.email.toLowerCase() === invite.email.toLowerCase()
     );
+    const syncResult = await syncSupabaseTeamClaims({
+      email: invite.email,
+      uid: decoded.uid,
+      role: invite.role,
+      status: 'ACTIVE',
+      branchId: inviteBranch.branchId,
+      branchName: inviteBranchName,
+    });
+    if (!syncResult.ok) {
+      res.status(502).json({
+        code: 'AUTH_CLAIM_SYNC_FAILED',
+        error: `Could not grant staff claims in Supabase Auth: ${syncResult.error}`,
+      });
+      return;
+    }
+
     if (accessIdx >= 0) {
       const accessEntry = state.teamAccess[accessIdx]!;
       if (accessEntry.status === 'PAUSED') {
@@ -697,15 +746,8 @@ export function createTeamRouter(params: {
       branchId: inviteBranch.branchId,
       summary: `${invite.name} (${callerEmail}) completed ${invite.role} setup for ${inviteBranchName}`,
     });
-    saveBackendState(state);
-    await syncSupabaseTeamClaims({
-      email: invite.email,
-      uid: decoded.uid,
-      role: invite.role,
-      status: 'ACTIVE',
-      branchId: inviteBranch.branchId,
-      branchName: inviteBranchName,
-    });
+    saveBackendStateLocally(state);
+    await saveBackendStateStrictly(state);
 
     res.json({
       ok: true,
@@ -718,7 +760,7 @@ export function createTeamRouter(params: {
     });
   });
 
-  router.delete('/team/invites/:email', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.delete('/team/invites/:email', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const email = sanitizeShortText(req.params.email, 120).toLowerCase();
     if (!email || !email.includes('@')) {
@@ -772,7 +814,7 @@ export function createTeamRouter(params: {
         branchId: caller.isRootAdmin ? undefined : callerBranchId,
         summary: `Revoked ${revokedCount} pending team invite(s) for ${email}`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
     }
     res.json({ ok: true, revokedCount });
   });

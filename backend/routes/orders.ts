@@ -3,6 +3,10 @@ import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import { computeAuthoritativeCartPricing } from '../payments.ts';
 import { sendOrderConfirmationEmail } from '../services/email.ts';
 import {
+  checkExclusiveOrderAccess,
+  findExclusiveProductsInOrder,
+} from '../services/exclusive.ts';
+import {
   buildPublicOrderView,
   buildRedactedIdempotentOrderView,
   canCallerViewIdempotentOrder,
@@ -28,6 +32,8 @@ import {
   reserveAndDecrementStock,
   updateProductStockLevel,
 } from '../services/stock.ts';
+import { isSupabaseBackendConfigured } from '../services/supabase.ts';
+import { commitOrderViaSupabaseRpc } from '../services/supabaseStore.ts';
 import {
   resolveExtraCatalogProducts,
   resolvePublicOrigin,
@@ -39,7 +45,8 @@ import {
   formatOrdersToCsv,
   isValidOrderStatusValue,
   loadBackendState,
-  saveBackendState,
+  saveBackendStateLocally,
+  saveBackendStateStrictly,
   type ServerOrderRecord,
   type ServerOrderStatus,
 } from '../store.ts';
@@ -62,7 +69,7 @@ export function createOrdersRouter(params: {
   router.patch(
     '/catalog/stock/:productId',
     auth.requireTeamAuth,
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
       const productId = sanitizeShortText(req.params.productId, 80);
       if (!/^[a-zA-Z0-9_-]+$/.test(productId)) {
@@ -89,7 +96,7 @@ export function createOrdersRouter(params: {
         branchId: caller.isRootAdmin ? undefined : getCallerBranchId(caller),
         summary: `Updated inventory stock for ${productId} -> ${updated.stock} unit(s)`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
 
       res.json({ productId, entry: updated });
     }
@@ -235,7 +242,7 @@ export function createOrdersRouter(params: {
       if (state.idempotencyRecords.length > 500) {
         state.idempotencyRecords.length = 500;
       }
-      saveBackendState(state);
+      saveBackendStateLocally(state);
 
       let orderCommitted = false;
       try {
@@ -271,18 +278,39 @@ export function createOrdersRouter(params: {
         }
 
         const freshState = loadBackendState();
+        const exclusiveProducts = findExclusiveProductsInOrder(rawItems, extraProducts);
+        let callerForExclusive = caller;
+        if (exclusiveProducts.length > 0 && req.headers.authorization) {
+          const strictCaller = await auth.resolveStrictCallerFromHeader(req);
+          if (!strictCaller) {
+            res.status(401).json({
+              code: 'INVALID_AUTH_TOKEN',
+              error: 'Your sign-in session expired or was revoked. Sign in again to purchase VIP items.',
+            });
+            return;
+          }
+          callerForExclusive = strictCaller;
+        }
+        const exclusiveCheck = checkExclusiveOrderAccess({
+          state: freshState,
+          caller: callerForExclusive,
+          rawItems,
+          extraProducts,
+        });
+        if (exclusiveCheck.allowed === false) {
+          res.status(exclusiveCheck.status).json({
+            code: exclusiveCheck.code,
+            productIds: exclusiveCheck.productIds,
+            error: exclusiveCheck.error,
+          });
+          return;
+        }
+
         const reservationLines = pricing.items.map((item) => ({
           productId: item.productId,
           size: item.size,
           quantity: item.quantity,
         }));
-        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
-        if (stockCheck.ok === false) {
-          res.status(409).json({
-            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
-          });
-          return;
-        }
 
         const existingNumbers = new Set(freshState.orders.map((o) => o.orderNumber));
         const existingCodes = new Set(freshState.orders.map((o) => o.verificationCode));
@@ -334,6 +362,70 @@ export function createOrdersRouter(params: {
           idempotencyKey: rawIdempotencyKey,
         };
 
+        const auditEntry = appendAuditLog(freshState, {
+          action: 'ORDER_CREATED',
+          actorUid: record.buyerUid,
+          actorLabel: isVerifiedCaller
+            ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
+            : `Guest (${customerName})`,
+          targetId: record.orderNumber,
+          branchId: branchInfo.branchId,
+          summary: `${record.orderNumber} · [${branchInfo.branchName}] · ${record.fulfillmentType} · ${record.status} · Goods $${record.total.toFixed(2)}${record.driverDeliveryFee > 0 ? ` + Driver $${record.driverDeliveryFee.toFixed(2)}` : ''}`,
+        });
+
+        if (isSupabaseBackendConfigured()) {
+          let rpcOutcome;
+          try {
+            rpcOutcome = await commitOrderViaSupabaseRpc({
+              idempotencyKey: rawIdempotencyKey,
+              route: 'cod',
+              idempotencyStatus: 'COMPLETED',
+              order: record,
+              lines: reservationLines,
+              extraProducts,
+              auditEntry,
+            });
+          } catch {
+            // Undo uncommitted audit log from memory before exiting with 503
+            freshState.auditLogs = freshState.auditLogs.filter((a) => a.id !== auditEntry.id);
+            res.status(503).json({
+              code: 'DATABASE_TX_UNAVAILABLE',
+              error: 'Order database transaction unavailable. Please retry in a moment.',
+            });
+            return;
+          }
+          if (rpcOutcome.ok === false) {
+            freshState.auditLogs = freshState.auditLogs.filter((a) => a.id !== auditEntry.id);
+            if (rpcOutcome.code === 'INSUFFICIENT_STOCK') {
+              res.status(409).json({
+                error: `Insufficient stock for ${rpcOutcome.productId}: requested ${rpcOutcome.requested}, ${rpcOutcome.available} remaining.`,
+              });
+              return;
+            }
+            if (rpcOutcome.code === 'DUPLICATE_ORDER_SUBMISSION') {
+              res.status(409).json({
+                code: 'DUPLICATE_ORDER_SUBMISSION',
+                error: 'Duplicate order submission detected for this Idempotency-Key.',
+              });
+              return;
+            }
+            res.status(500).json({
+              code: 'ORDER_PERSISTENCE_FAILED',
+              error: 'Could not commit order to PostgreSQL.',
+            });
+            return;
+          }
+        }
+
+        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
+        if (stockCheck.ok === false) {
+          freshState.auditLogs = freshState.auditLogs.filter((a) => a.id !== auditEntry.id);
+          res.status(409).json({
+            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
+          });
+          return;
+        }
+
         freshState.orders.unshift(record);
         const idRec = freshState.idempotencyRecords.find(
           (rec) => rec.key === rawIdempotencyKey && rec.route === 'cod' && rec.orderId === orderId
@@ -344,18 +436,7 @@ export function createOrdersRouter(params: {
         }
         orderCommitted = true;
 
-        // Privacy protection: NEVER record verificationCode in audit logs
-        appendAuditLog(freshState, {
-          action: 'ORDER_CREATED',
-          actorUid: record.buyerUid,
-          actorLabel: isVerifiedCaller
-            ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
-            : `Guest (${customerName})`,
-          targetId: record.orderNumber,
-          branchId: branchInfo.branchId,
-          summary: `${record.orderNumber} · [${branchInfo.branchName}] · ${record.fulfillmentType} · ${record.status} · Goods $${record.total.toFixed(2)}${record.driverDeliveryFee > 0 ? ` + Driver $${record.driverDeliveryFee.toFixed(2)}` : ''}`,
-        });
-        saveBackendState(freshState);
+        saveBackendStateLocally(freshState);
 
         void sendOrderConfirmationEmail({
           order: record,
@@ -376,7 +457,7 @@ export function createOrdersRouter(params: {
           );
           if (idx >= 0) {
             rollbackState.idempotencyRecords.splice(idx, 1);
-            saveBackendState(rollbackState);
+            saveBackendStateLocally(rollbackState);
           }
         }
       }
@@ -630,7 +711,7 @@ export function createOrdersRouter(params: {
         branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
         summary: `${updated.orderNumber} moved ${prev.status} -> ${nextStatus}`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
       res.json({ order: updated });
     }
   );
@@ -673,7 +754,7 @@ export function createOrdersRouter(params: {
   router.post(
     '/admin/driver-dispatch/:orderId/handoff',
     auth.requireTeamAuth,
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
       const orderId = sanitizeShortText(req.params.orderId, 100);
       const verificationCode = sanitizeShortText(req.body?.verificationCode, 24)
@@ -781,7 +862,7 @@ export function createOrdersRouter(params: {
         branchId: settled.branchId || DEFAULT_BACKEND_SHOP_ID,
         summary: `Courier handoff settled ${settled.orderNumber} (${settled.paymentMethod === 'PAYPAL_BRAINTREE' ? 'Goods pre-paid' : `Goods $${settled.total.toFixed(2)}`} + Driver $${settled.driverDeliveryFee.toFixed(2)})`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
       res.json({ order: settled });
     }
   );
@@ -806,7 +887,7 @@ export function createOrdersRouter(params: {
   });
 
   // Audited CSV Export (records ORDERS_CSV_EXPORTED entry and keeps verificationCode out of export)
-  router.get('/admin/export/orders.csv', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/admin/export/orders.csv', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const state = loadBackendState();
     const requestedBranch = sanitizeBranchId(req.query.branchId);
@@ -828,7 +909,7 @@ export function createOrdersRouter(params: {
       branchId: caller.isRootAdmin ? targetBranch || undefined : getCallerBranchId(caller),
       summary: `Exported ${orders.length} order record(s) to CSV (verification codes redacted)`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
 
     const csv = formatOrdersToCsv(orders);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');

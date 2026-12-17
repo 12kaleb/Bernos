@@ -1,7 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
 import { getConfiguredRootAdminEmail } from '../config/env.ts';
 import { getCallerBranchId, resolveBranchInfo } from '../services/shops.ts';
-import { verifySupabaseAccessToken, type DecodedAuthClaims } from '../services/supabase.ts';
+import {
+  verifySupabaseAccessTokenLocal,
+  verifySupabaseAccessTokenStrict,
+  type DecodedAuthClaims,
+} from '../services/supabase.ts';
 import { loadBackendState } from '../store.ts';
 
 export interface VerifiedCaller {
@@ -45,7 +49,10 @@ export function buildVerifiedCaller(
       ? decoded.provider.trim()
       : 'unknown';
 
-  const isPhoneVerified = phoneNumber.length >= 7 && provider === 'phone';
+  const isPhoneVerified =
+    phoneNumber.length >= 7 &&
+    (decoded.phone_verified === true ||
+      (provider === 'phone' && decoded.phone_verified !== false));
   const isVerified = emailVerified || isPhoneVerified;
   const configuredRoot = resolveRootAdminEmailForRequest(rootAdminEmailOverride);
   const hasRootCustomClaim =
@@ -100,16 +107,22 @@ export function buildVerifiedCaller(
 
 export function createAuthMiddleware(options?: {
   verifyToken?: TokenVerifierFn;
+  verifyTokenStrict?: TokenVerifierFn;
   rootAdminEmail?: string | null;
 }) {
-  const verifyFn: TokenVerifierFn = options?.verifyToken ?? verifySupabaseAccessToken;
+  const verifyLocalFn: TokenVerifierFn = options?.verifyToken ?? verifySupabaseAccessTokenLocal;
+  const verifyStrictFn: TokenVerifierFn =
+    options?.verifyTokenStrict ?? options?.verifyToken ?? verifySupabaseAccessTokenStrict;
 
   type TokenResolution =
     | { kind: 'NONE' }
     | { kind: 'VALID'; decoded: DecodedAuthClaims }
     | { kind: 'INVALID'; message: string };
 
-  async function resolveAuthHeaderResult(req: Request): Promise<TokenResolution> {
+  async function resolveAuthHeaderResult(
+    req: Request,
+    verifier: TokenVerifierFn
+  ): Promise<TokenResolution> {
     const header = req.headers.authorization;
     if (header === undefined) {
       return { kind: 'NONE' };
@@ -122,7 +135,7 @@ export function createAuthMiddleware(options?: {
       return { kind: 'INVALID', message: 'Empty Bearer token.' };
     }
     try {
-      const decoded = await verifyFn(token);
+      const decoded = await verifier(token);
       return {
         kind: 'VALID',
         decoded,
@@ -137,22 +150,29 @@ export function createAuthMiddleware(options?: {
   async function resolveDecodedTokenFromHeader(
     req: Request
   ): Promise<DecodedAuthClaims | null> {
-    const resolved = await resolveAuthHeaderResult(req);
+    const resolved = await resolveAuthHeaderResult(req, verifyStrictFn);
     return resolved.kind === 'VALID' ? resolved.decoded : null;
   }
 
   async function resolveCallerFromHeader(req: Request): Promise<VerifiedCaller | null> {
+    const resolved = await resolveAuthHeaderResult(req, verifyLocalFn);
+    if (resolved.kind !== 'VALID') return null;
+    return buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
+  }
+
+  async function resolveStrictCallerFromHeader(req: Request): Promise<VerifiedCaller | null> {
     const decoded = await resolveDecodedTokenFromHeader(req);
     if (!decoded) return null;
     return buildVerifiedCaller(decoded, options?.rootAdminEmail);
   }
 
+  // Standard storefront optional auth verifies JWTs locally via JWKS (no Auth RTT bottleneck).
   const attachOptionalAuth = async (
     req: AuthenticatedRequest,
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const resolved = await resolveAuthHeaderResult(req);
+    const resolved = await resolveAuthHeaderResult(req, verifyLocalFn);
     if (resolved.kind === 'INVALID') {
       res.status(401).json({
         code: 'INVALID_AUTH_TOKEN',
@@ -167,12 +187,13 @@ export function createAuthMiddleware(options?: {
     next();
   };
 
+  // Standard verified shopper route uses fast local JWKS check.
   const requireVerifiedAuth = async (
     req: AuthenticatedRequest,
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const resolved = await resolveAuthHeaderResult(req);
+    const resolved = await resolveAuthHeaderResult(req, verifyLocalFn);
     if (resolved.kind !== 'VALID') {
       res.status(401).json({
         ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
@@ -194,12 +215,41 @@ export function createAuthMiddleware(options?: {
     next();
   };
 
+  // Sensitive customer routes (account deletion, waitlist claims) perform live Auth revocation checks.
+  const requireStrictVerifiedAuth = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    const resolved = await resolveAuthHeaderResult(req, verifyStrictFn);
+    if (resolved.kind !== 'VALID') {
+      res.status(401).json({
+        ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
+        error:
+          resolved.kind === 'INVALID'
+            ? 'Your sign-in session expired or was revoked. Sign in again to continue.'
+            : 'Authentication required. Sign in to continue.',
+      });
+      return;
+    }
+    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
+    if (!caller.isVerified) {
+      res.status(403).json({
+        error: 'Account verification pending. Verify your email address or phone OTP first.',
+      });
+      return;
+    }
+    req.caller = caller;
+    next();
+  };
+
+  // Privileged studio team/admin routes ALWAYS perform live Supabase Auth revocation checks.
   const requireTeamAuth = async (
     req: AuthenticatedRequest,
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const resolved = await resolveAuthHeaderResult(req);
+    const resolved = await resolveAuthHeaderResult(req, verifyStrictFn);
     if (resolved.kind !== 'VALID') {
       res.status(401).json({
         ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
@@ -221,7 +271,7 @@ export function createAuthMiddleware(options?: {
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const resolved = await resolveAuthHeaderResult(req);
+    const resolved = await resolveAuthHeaderResult(req, verifyStrictFn);
     if (resolved.kind !== 'VALID') {
       res.status(401).json({
         ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
@@ -245,7 +295,7 @@ export function createAuthMiddleware(options?: {
     res: Response,
     next: NextFunction
   ): Promise<void> => {
-    const resolved = await resolveAuthHeaderResult(req);
+    const resolved = await resolveAuthHeaderResult(req, verifyStrictFn);
     if (resolved.kind !== 'VALID') {
       res.status(401).json({
         ...(resolved.kind === 'INVALID' ? { code: 'INVALID_AUTH_TOKEN' } : {}),
@@ -268,8 +318,10 @@ export function createAuthMiddleware(options?: {
   return {
     resolveDecodedTokenFromHeader,
     resolveCallerFromHeader,
+    resolveStrictCallerFromHeader,
     attachOptionalAuth,
     requireVerifiedAuth,
+    requireStrictVerifiedAuth,
     requireTeamAuth,
     requireAdminAuth,
     requireRootAdminAuth,

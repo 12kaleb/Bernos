@@ -349,7 +349,7 @@ export function AdminCatalogTab({
         setForm(createInitialForm(refreshedProducts, form.category));
       }
     } catch {
-      onError('Could not save garment to Firestore. Confirm team access and try again.');
+      onError('Could not save garment to Supabase. Confirm team access and try again.');
     } finally {
       setPublishing(false);
     }

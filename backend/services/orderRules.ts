@@ -18,11 +18,14 @@ import type { VerifiedCaller } from '../middleware/auth.ts';
 import {
   appendAuditLog,
   DEFAULT_BACKEND_SHOP_ID,
-  saveBackendState,
+  saveBackendStateLocally,
+  saveBackendStateStrictly,
   type BackendDatabaseState,
   type ServerOrderRecord,
 } from '../store.ts';
 import { restoreStockForLines } from './stock.ts';
+import { isSupabaseBackendConfigured } from './supabase.ts';
+import { cancelOrderViaSupabaseRpc } from './supabaseStore.ts';
 
 export const MAX_COURIER_DELIVERY_RADIUS_KM = 40;
 
@@ -591,6 +594,50 @@ export async function cancelAndRefundOrder(params: {
     nextPaymentStatus = 'CANCELLED';
   }
 
+  const now = Date.now();
+  const auditEntry = {
+    action: 'ORDER_CANCELLED_RESTOCKED' as const,
+    actorUid,
+    actorLabel,
+    targetId: target.orderNumber,
+    branchId: target.branchId || DEFAULT_BACKEND_SHOP_ID,
+    summary: `${auditPrefix ? `${auditPrefix} ` : ''}${target.orderNumber} cancelled (${reason}); ${target.items.reduce((s, i) => s + i.quantity, 0)} unit(s) restored to stock${refundSummary}`,
+  };
+
+  if (isSupabaseBackendConfigured()) {
+    try {
+      const rpcRes = await cancelOrderViaSupabaseRpc({
+        orderIdOrNumber: target.id,
+        nextPaymentStatus,
+        cancelledBy: actorLabel,
+        cancelReason: reason,
+        refundReferenceId,
+        refundedAtMs,
+        nowMs: now,
+        auditEntry: {
+          id: `aud_${now}_${crypto.randomBytes(4).toString('hex')}`,
+          createdAtMs: now,
+          ...auditEntry,
+        },
+      });
+      if (!rpcRes.ok) {
+        return {
+          ok: false,
+          status: 404,
+          code: 'ORDER_NOT_FOUND',
+          error: 'Order record not found on server.',
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        code: 'DATABASE_TX_UNAVAILABLE',
+        error: 'Database cancellation transaction failed. Please retry shortly.',
+      };
+    }
+  }
+
   const restoredUnits = restoreStockForLines(
     state,
     target.items.map((item) => ({
@@ -600,7 +647,6 @@ export async function cancelAndRefundOrder(params: {
     }))
   );
 
-  const now = Date.now();
   const updated: ServerOrderRecord = {
     ...target,
     status: 'CANCELLED',
@@ -624,15 +670,12 @@ export async function cancelAndRefundOrder(params: {
     }
   }
 
-  appendAuditLog(state, {
-    action: 'ORDER_CANCELLED_RESTOCKED',
-    actorUid,
-    actorLabel,
-    targetId: updated.orderNumber,
-    branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
-    summary: `${auditPrefix ? `${auditPrefix} ` : ''}${updated.orderNumber} cancelled (${reason}); ${restoredUnits} unit(s) restored to stock${refundSummary}`,
-  });
-  saveBackendState(state);
+  appendAuditLog(state, auditEntry);
+  if (isSupabaseBackendConfigured()) {
+    saveBackendStateLocally(state);
+  } else {
+    await saveBackendStateStrictly(state);
+  }
 
   return {
     ok: true,

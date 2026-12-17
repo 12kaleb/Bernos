@@ -65,6 +65,7 @@ import {
 import { ensureUserProfile } from '../utils/supabaseSavedFits';
 import {
   checkOwnTeamMembership,
+  fetchAdminProductStatsOnce,
   fetchProductStatsOnce,
   subscribeToUserProductLikes,
   toggleProductLikeRemote,
@@ -445,8 +446,12 @@ export function useStorefrontSync() {
 
   const refreshProductStats = async () => {
     try {
+      const fetchStatsFn =
+        authReady && authUser?.emailVerified && isAdminManager
+          ? fetchAdminProductStatsOnce
+          : fetchProductStatsOnce;
       const [nextStats, backendStock] = await Promise.all([
-        fetchProductStatsOnce().catch(() => null),
+        fetchStatsFn().catch(() => null),
         fetchBackendCatalogStock().catch(() => null),
       ]);
       if (nextStats) setSupabaseStatsMap(nextStats);
@@ -627,6 +632,23 @@ export function useStorefrontSync() {
       cancelled = true;
     };
   }, [authReady, authUser, isVerifiedMember, authRevision]);
+
+  useEffect(() => {
+    if (!authReady || !authUser || !authUser.emailVerified || !isAdminManager) {
+      return;
+    }
+    let cancelled = false;
+    void fetchAdminProductStatsOnce()
+      .then((nextStats) => {
+        if (!cancelled) {
+          setSupabaseStatsMap(nextStats);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUser, authRevision, isAdminManager]);
 
   useEffect(() => {
     if (!authReady || !authUser || !isVerifiedMember) return;

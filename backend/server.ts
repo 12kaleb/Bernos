@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createServer as createHttpServer } from 'http';
 import path from 'path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getServerEnv } from './config/env.ts';
@@ -27,6 +28,7 @@ import { hydrateBackendStateFromSupabase } from './store.ts';
 
 export interface BackendAppOptions {
   verifyToken?: TokenVerifierFn;
+  verifyTokenStrict?: TokenVerifierFn;
   rootAdminEmail?: string | null;
   disableEmailSend?: boolean;
   disableRateLimits?: boolean;
@@ -50,6 +52,7 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
 
   const auth = createAuthMiddleware({
     verifyToken: options?.verifyToken,
+    verifyTokenStrict: options?.verifyTokenStrict,
     rootAdminEmail: options?.rootAdminEmail,
   });
 
@@ -127,6 +130,8 @@ export async function startServer(): Promise<void> {
   const isProduction = env.NODE_ENV === 'production';
   const port = isProduction ? env.PORT : 3000;
 
+  const httpServer = createHttpServer(app);
+
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -134,11 +139,35 @@ export async function startServer(): Promise<void> {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
+
+    if (hmrDisabled) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed) {
+            next();
+            return;
+          }
+          const silentClient = transformed.code.replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR disabled via DISABLE_HMR */'
+          );
+          res.type('application/javascript').send(silentClient);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   }
 
@@ -149,7 +178,7 @@ export async function startServer(): Promise<void> {
   }, 5 * 60 * 1000);
   reconcileInterval.unref();
 
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Bernos storefront & hardened backend listening on http://0.0.0.0:${port}`);
   });
 }

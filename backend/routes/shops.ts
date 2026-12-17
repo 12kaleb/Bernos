@@ -6,7 +6,7 @@ import { sanitizeShortText } from '../services/utils.ts';
 import {
   appendAuditLog,
   loadBackendState,
-  saveBackendState,
+  saveBackendStateStrictly,
   type ServerShopLandmark,
   type ServerShopLocation,
 } from '../store.ts';
@@ -19,7 +19,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
     res.json(getResolvedShopsState(state));
   });
 
-  router.put('/shops/active', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.put('/shops/active', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const requestedShopId = sanitizeShortText(req.body?.shopId, 80);
     if (!requestedShopId) {
@@ -44,12 +44,12 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       branchId: matched.id,
       summary: `Active shop switched to ${matched.name} (${matched.city}, ${matched.country})`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
 
     res.json(getResolvedShopsState(state));
   });
 
-  router.post('/shops', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/shops', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const body = req.body ?? {};
     const name = sanitizeShortText(body.name, 80).toUpperCase();
@@ -173,7 +173,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       targetId: savedShop.id,
       summary: `${savedShop.name} (${savedShop.city}, ${savedShop.country})${body.setActive ? ' saved & activated' : ' saved'}`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
 
     res.status(existingIdx >= 0 ? 200 : 201).json({
       shop: savedShop,
@@ -181,7 +181,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
     });
   });
 
-  router.post('/shops/restore', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/shops/restore', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
     const state = loadBackendState();
     const restoredCount = state.deletedDefaultShopIds.length;
     state.deletedDefaultShopIds = [];
@@ -193,7 +193,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
         targetId: 'default-shops',
         summary: `Restored ${restoredCount} preset studio location${restoredCount === 1 ? '' : 's'}`,
       });
-      saveBackendState(state);
+      await saveBackendStateStrictly(state);
     }
 
     res.json({
@@ -203,7 +203,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
     });
   });
 
-  router.delete('/shops/:id', requireRootAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.delete('/shops/:id', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
     const id = sanitizeShortText(req.params.id, 80);
     if (!id) {
       res.status(400).json({ error: 'Invalid shop location ID.' });
@@ -240,7 +240,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       targetId: id,
       summary: `Removed shop location ${outcome.removedShop.name} (${outcome.removedShop.city})`,
     });
-    saveBackendState(state);
+    await saveBackendStateStrictly(state);
 
     res.json({
       ok: true,

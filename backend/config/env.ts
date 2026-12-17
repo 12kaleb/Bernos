@@ -156,6 +156,10 @@ const EnvSchema = z.object({
     (val) => normalizeOptionalBoundedString('SUPABASE_SERVICE_ROLE_KEY', val, 20, 2048),
     z.string().min(20).max(2048).optional()
   ),
+  SUPABASE_JWT_SECRET: z.preprocess(
+    (val) => normalizeOptionalBoundedString('SUPABASE_JWT_SECRET', val, 16, 512),
+    z.string().min(16).max(512).optional()
+  ),
   VITE_SUPABASE_URL: z.preprocess(
     (val) => normalizeOptionalUrl('VITE_SUPABASE_URL', val),
     z.string().url().optional()

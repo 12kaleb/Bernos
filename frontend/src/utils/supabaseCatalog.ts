@@ -12,11 +12,33 @@ import {
   type StyledFitWritePayload,
 } from './styledFits';
 
+function formatPriceFromCents(centsRaw: unknown, legacyPriceRaw: unknown): unknown {
+  if (typeof centsRaw === 'number' && Number.isInteger(centsRaw) && centsRaw > 0) {
+    const dollars = centsRaw / 100;
+    return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
+  }
+  return legacyPriceRaw;
+}
+
+function parsePriceStringToCents(priceRaw: unknown): number {
+  if (typeof priceRaw === 'number' && Number.isFinite(priceRaw) && priceRaw > 0) {
+    return Math.round(priceRaw * 100);
+  }
+  if (typeof priceRaw !== 'string') {
+    throw new Error('Garment price is invalid.');
+  }
+  const numeric = Number.parseFloat(priceRaw.replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    throw new Error('Garment price must be greater than zero.');
+  }
+  return Math.round(numeric * 100);
+}
+
 function mapClothRowToDocData(row: Record<string, unknown>): Record<string, unknown> {
   return {
     sku: row.sku,
     name: row.name,
-    price: row.price,
+    price: formatPriceFromCents(row.price_cents ?? row.priceCents, row.price),
     specs: row.specs,
     image: row.image,
     galleryImages: row.gallery_images ?? row.galleryImages,
@@ -129,7 +151,7 @@ export async function createRemoteCloth(payload: ClothDocumentWritePayload): Pro
     id: payload.id,
     sku: payload.sku,
     name: payload.name,
-    price: payload.price,
+    price_cents: parsePriceStringToCents(payload.price),
     specs: payload.specs,
     image: payload.image,
     gallery_images: payload.galleryImages ?? [],
@@ -166,7 +188,7 @@ export async function updateRemoteCloth(
   const updatePayload: Record<string, unknown> = {
     sku: patch.sku,
     name: patch.name,
-    price: patch.price,
+    price_cents: parsePriceStringToCents(patch.price),
     specs: patch.specs,
     image: patch.image,
     gallery_images: patch.galleryImages ?? [],

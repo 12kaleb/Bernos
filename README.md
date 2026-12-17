@@ -5,9 +5,9 @@ Editorial streetwear e-commerce storefront and studio operations platform for **
 ## Architecture Overview
 
 - **Frontend (`frontend/`)**: React 19 + TypeScript SPA featuring interactive garment drop views, a 3-slot Fit Builder (`OUTERWEAR` / `TOPS` / `BOTTOMS`), Cart Drawer with PayPal Braintree Drop-in checkout, Order Tracking lookup, Account/QR passes, URL-routed product modals (`/product/:id`), and role-tiered Studio Workspace (`AdminClothModal` + modular studio tabs).
-- **Backend (`backend/`)**: Modular Express API (`routes/`, `middleware/auth.ts`, `middleware/security.ts`, `services/`) with authoritative server-side pricing (`shared/money.ts`), integer cents storage, rate-limited endpoints, magic-byte upload verification, Helmet security headers, Supabase Auth live token revocation checks (`auth.getUser`), server-synced `app_metadata` team claims, and Braintree void/refund + inventory restock on cancellation.
+- **Backend (`backend/`)**: Modular Express API (`routes/`, `middleware/auth.ts`, `middleware/security.ts`, `services/`) with authoritative server-side pricing (`shared/money.ts`), server-enforced VIP exclusive SKU checks, integer cents storage, rate-limited endpoints, magic-byte upload verification, strict Helmet CSP headers, cached JWKS verification for public routes plus live `auth.getUser` revocation checks on admin/team/sensitive routes, server-synced `app_metadata` team claims with `revoke_user_sessions`, and Braintree void/refund + transactional inventory restock on cancellation.
 - **Shared Domain (`shared/`)**: Shared money conversion/formatting helpers (`shared/money.ts`), catalog helpers (`shared/catalog.ts`), and TypeScript types (`shared/types.ts`).
-- **Database & Security (`supabase/schema.sql`, `backend/security_spec.md`)**: PostgreSQL schema with Row-Level Security (RLS) enabled on all 11 tables, server-controlled `app_metadata` admin claims, atomic `trg_product_likes_count` trigger, and write-locked operational tables (`team_members`, `orders`, `exclusive_waitlist`, `app_state`).
+- **Database & Security (`supabase/migrations/202612170001_hardened_storefront_schema.sql`, `supabase/tests/rls_security.test.sql`, `backend/security_spec.md`)**: Normalized PostgreSQL tables with Row-Level Security (RLS), `pgTAP` RLS assertions, `is_bernos_verified_user()` checking `auth.users`, atomic `reserve_stock_and_insert_order` / `restore_stock_and_cancel_order` RPCs, `product_public_stats` public view vs admin-only `product_stats`, and `clothes.price_cents` + `CHECK` constraints.
 
 ## Prerequisites
 
@@ -20,8 +20,9 @@ Editorial streetwear e-commerce storefront and studio operations platform for **
    ```bash
    npm install
    ```
-2. Provision Supabase tables & RLS policies:
-   Run `supabase/schema.sql` once in your Supabase Dashboard **SQL Editor**.
+2. Provision Supabase tables, triggers, RPCs & RLS policies:
+   Run the idempotent migration `supabase/migrations/202612170001_hardened_storefront_schema.sql` via `supabase db push` or in your Supabase Dashboard **SQL Editor**.
+   In Supabase Dashboard **Authentication → Providers → Email**, ensure **Confirm email** is enabled so `email_confirmed_at` matches backend and RLS verification rules.
 3. Configure environment variables:
    Copy `.env.example` to `.env` (never commit `.env`) and populate your Supabase, Braintree, and Mapbox credentials.
 4. Run the unified Vite + Express development server on port `3000`:

@@ -15,9 +15,11 @@ export function buildSecurityHelmet(): RequestHandler {
         defaultSrc: ["'self'"],
         baseUri: ["'self'"],
         objectSrc: ["'none'"],
+        formAction: ["'self'"],
+        scriptSrcAttr: ["'none'"],
         scriptSrc: [
           "'self'",
-          ...(isDev ? ["'unsafe-inline'", "'unsafe-eval'"] : []),
+          ...(isDev ? ["'unsafe-inline'"] : []),
           'https://js.braintreegateway.com',
           'https://assets.braintreegateway.com',
           'https://www.paypal.com',
@@ -59,6 +61,7 @@ export function buildSecurityHelmet(): RequestHandler {
               'https://*.google.com',
             ]
           : ["'self'"],
+        ...(isDev ? { upgradeInsecureRequests: null } : {}),
       },
     },
     crossOriginEmbedderPolicy: false,
