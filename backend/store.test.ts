@@ -16,6 +16,7 @@ import {
 } from './payments.ts';
 import { runPaymentReconciliation, UNPAID_ORDER_EXPIRY_MS } from './services/reconciliation.ts';
 import { resetSupabaseAdminClientForTests } from './services/supabase.ts';
+import { commitAtomicOrderRepo } from './services/repo.ts';
 import {
   resetExtraCatalogCacheForTests,
   resolveExtraCatalogProducts,
@@ -4392,6 +4393,213 @@ describe('production database fail-safe, payment hardening & admin authorization
       await new Promise<void>((resolve) => rbacServer.close(() => resolve()));
       mockAuthSupabase.closeAllConnections?.();
       await new Promise<void>((resolve) => mockAuthSupabase.close(() => resolve()));
+    }
+  });
+
+  it('validates all products and sizes before deducting stock and rolls back exclusive allocations on failure', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath)
+      ? fs.readFileSync(dbFilePath, 'utf8')
+      : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+
+    const app = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      verifyToken: async (token: string) => {
+        if (token === 'token-root') {
+          return { uid: 'uid-root', email: 'root@bernos.test', email_verified: true };
+        }
+        if (token === 'token-vip') {
+          return { uid: 'uid-vip-multi', email: 'vip.multi@bernos.test', email_verified: true };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+    });
+
+    const server = app.listen(0, '127.0.0.1');
+    let baseUrl = '';
+    await new Promise<void>((resolve) => {
+      server.once('listening', () => {
+        const a = server.address();
+        if (a && typeof a === 'object') baseUrl = `http://127.0.0.1:${a.port}`;
+        resolve();
+      });
+    });
+
+    try {
+      const now = Date.now();
+      const seededState = loadBackendState();
+      seededState.productStock['signature-hoodie'] = {
+        productId: 'signature-hoodie',
+        stock: 6,
+        updatedAtMs: now,
+      };
+      seededState.productStock['everyday-tee'] = {
+        productId: 'everyday-tee',
+        stock: 5,
+        sizeStock: { M: 1, L: 4 },
+        updatedAtMs: now,
+      };
+      seededState.waitlist.push({
+        id: 'wl-multi-vip',
+        userId: 'uid-vip-multi',
+        customerName: 'Selamawit Bekele',
+        email: 'vip.multi@bernos.test',
+        preferredCategory: 'ALL',
+        preferredSize: 'L',
+        ordersCount: 2,
+        totalSpent: 320,
+        totalUnitsBought: 4,
+        proofOrderIds: ['ord-prev-1'],
+        status: 'INVITED',
+        dropId: 'DROP-002',
+        invitedAtMs: now - 60_000,
+        expiresAtMs: now + 86_400_000,
+        maxUnits: 2,
+        unitsClaimed: 0,
+        createdAtMs: now - 60_000,
+        updatedAtMs: now - 60_000,
+      });
+      saveBackendState(seededState);
+
+      // Order contains two products: signature-hoodie (sufficient: 6 >= 2) and everyday-tee (insufficient size M: 1 < 2)
+      const failRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'idem-multi-fail-1',
+          Authorization: 'Bearer token-vip',
+        },
+        body: JSON.stringify({
+          customerName: 'Selamawit Bekele',
+          email: 'vip.multi@bernos.test',
+          customerPhone: '+251 911 223344',
+          shippingAddress: 'Bole Road, Addis Ababa',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.815, lat: 9.01 },
+          items: [
+            { productId: 'signature-hoodie', size: 'L', quantity: 2 },
+            { productId: 'everyday-tee', size: 'M', quantity: 2 },
+          ],
+        }),
+      });
+      assert.equal(failRes.status, 409);
+
+      const afterFail = loadBackendState();
+      assert.equal(afterFail.productStock['signature-hoodie']?.stock, 6);
+      assert.equal(afterFail.productStock['everyday-tee']?.stock, 5);
+      assert.equal(afterFail.productStock['everyday-tee']?.sizeStock?.M, 1);
+      assert.equal(afterFail.orders.length, 0);
+
+      // Valid order commits both SKUs, then conflicting orderNumber fails atomically without altering stock or waitlist
+      const baseRepoOrder: ServerOrderRecord = {
+        id: 'ord-repo-1',
+        orderNumber: 'BRN-REPO-1',
+        buyerUid: 'uid-vip-multi',
+        buyerAuthProvider: 'email',
+        email: 'vip.multi@bernos.test',
+        customerName: 'Selamawit Bekele',
+        customerPhone: '+251 911 223344',
+        shippingAddress: 'Bole Road',
+        fulfillmentType: 'PICKUP',
+        deliveryDistanceKm: 0,
+        branchId: 'addis-bole',
+        branchName: 'ADDIS BOLE',
+        paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
+        paymentStatus: 'UNPAID_ON_ARRIVAL',
+        verificationCode: 'BRN-REPO1',
+        currency: 'USD',
+        subtotalCents: 14000,
+        bundleDiscountCents: 0,
+        shippingCents: 0,
+        driverDeliveryFeeCents: 0,
+        totalCents: 14000,
+        subtotal: 140,
+        bundleDiscount: 0,
+        shipping: 0,
+        driverDeliveryFee: 0,
+        total: 140,
+        itemCount: 2,
+        isGuestOrder: false,
+        items: [
+          {
+            productId: 'signature-hoodie',
+            name: 'SIGNATURE HOODIE',
+            sku: '001',
+            size: 'L',
+            quantity: 1,
+            unitPriceCents: 9500,
+            lineTotalCents: 9500,
+            lineTotal: 95,
+          },
+          {
+            productId: 'everyday-tee',
+            name: 'EVERYDAY TEE',
+            sku: '002',
+            size: 'M',
+            quantity: 1,
+            unitPriceCents: 4500,
+            lineTotalCents: 4500,
+            lineTotal: 45,
+          },
+        ],
+        status: 'CONFIRMED',
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      const okOutcome = await commitAtomicOrderRepo({
+        idempotencyKey: 'idem-repo-ok-1',
+        route: 'cod',
+        idempotencyStatus: 'COMPLETED',
+        order: baseRepoOrder,
+        lines: [
+          { productId: 'signature-hoodie', size: 'L', quantity: 1 },
+          { productId: 'everyday-tee', size: 'M', quantity: 1 },
+        ],
+        exclusiveClaim: { userId: 'uid-vip-multi', dropId: 'DROP-002', units: 1 },
+      });
+      assert.equal(okOutcome.ok, true);
+
+      const dupOrderNumOutcome = await commitAtomicOrderRepo({
+        idempotencyKey: 'idem-repo-dup-num',
+        route: 'cod',
+        idempotencyStatus: 'COMPLETED',
+        order: {
+          ...loadBackendState().orders[0]!,
+          id: 'ord-repo-2',
+          orderNumber: 'BRN-REPO-1',
+        },
+        lines: [
+          { productId: 'signature-hoodie', size: 'L', quantity: 1 },
+          { productId: 'everyday-tee', size: 'L', quantity: 1 },
+        ],
+        exclusiveClaim: { userId: 'uid-vip-multi', dropId: 'DROP-002', units: 1 },
+      });
+      assert.equal(dupOrderNumOutcome.ok, false);
+      assert.equal(dupOrderNumOutcome.code, 'TX_FAILED');
+
+      const finalState = loadBackendState();
+      assert.equal(finalState.productStock['signature-hoodie']?.stock, 5);
+      assert.equal(finalState.productStock['everyday-tee']?.stock, 4);
+      assert.equal(finalState.productStock['everyday-tee']?.sizeStock?.L, 4);
+      assert.equal(
+        finalState.waitlist.find((w) => w.userId === 'uid-vip-multi')?.unitsClaimed,
+        1
+      );
+      assert.equal(finalState.orders.length, 1);
+    } finally {
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

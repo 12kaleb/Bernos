@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap;
 
-select plan(27);
+select plan(34);
 
 -- Seed verified buyers, unverified user, confusable-name buyer, and branch admin
 do $$
@@ -356,6 +356,120 @@ select is(
   ),
   true,
   'restore_stock_and_cancel_order restores both product_stock and exclusive_waitlist.units_claimed cleanly'
+);
+
+-- 28-34: Multi-product, size-level, exclusive claim, and insertion-failure rollback guarantees
+do $$
+begin
+  insert into public.product_stock (product_id, stock, size_stock, updated_at_ms)
+  values
+    ('everyday-tee', 2, null, 0),
+    ('utility-cargo', 5, '{"28": 4, "30": 1}'::jsonb, 0)
+  on conflict (product_id) do update
+    set stock = excluded.stock,
+        size_stock = excluded.size_stock,
+        updated_at_ms = excluded.updated_at_ms;
+end $$;
+
+-- 28-29: First product (signature-hoodie, 22 avail) + second product valid size ("28") & insufficient size ("30")
+select is(
+  (select public.reserve_stock_and_insert_order(
+    'pgtap-idem-multi-size-fail',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-multi-size-fail","orderNumber":"BRN-PGTAP-MS1","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":41000}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":2},{"product_id":"utility-cargo","size":"28","quantity":2},{"product_id":"utility-cargo","size":"30","quantity":2}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":2}'::jsonb
+  ) ->> 'code'),
+  'INSUFFICIENT_STOCK',
+  'Two-product order with sufficient first SKU and insufficient second SKU size rejects with INSUFFICIENT_STOCK'
+);
+
+select is(
+  (select
+    (select stock from public.product_stock where product_id = 'signature-hoodie') = 22
+    and (select stock from public.product_stock where product_id = 'utility-cargo') = 5
+    and (select (size_stock ->> '28')::integer from public.product_stock where product_id = 'utility-cargo') = 4
+    and (select (size_stock ->> '30')::integer from public.product_stock where product_id = 'utility-cargo') = 1
+    and (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 0
+    and not exists (select 1 from public.orders where id = 'ord-pgtap-multi-size-fail')
+  ),
+  true,
+  'Multi-product size failure leaves first product, second product sizes, exclusive claim, and orders unchanged'
+);
+
+-- 30-31: Two-product scalar stock failure: first product (everyday-tee, 2 avail) sufficient, second (signature-hoodie, 22 avail) insufficient
+select is(
+  (select public.reserve_stock_and_insert_order(
+    'pgtap-idem-multi-scalar-fail',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-multi-scalar-fail","orderNumber":"BRN-PGTAP-MS2","buyerUid":"11111111-1111-1111-1111-111111111111","email":"alice@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":289500}'::jsonb,
+    '[{"product_id":"everyday-tee","size":"M","quantity":1},{"product_id":"signature-hoodie","size":"L","quantity":30}]'::jsonb
+  ) ->> 'code'),
+  'INSUFFICIENT_STOCK',
+  'Two-product order where first SKU has sufficient stock and second SKU lacks stock returns INSUFFICIENT_STOCK'
+);
+
+select is(
+  (select
+    (select stock from public.product_stock where product_id = 'everyday-tee') = 2
+    and (select stock from public.product_stock where product_id = 'signature-hoodie') = 22
+    and not exists (select 1 from public.orders where id = 'ord-pgtap-multi-scalar-fail')
+  ),
+  true,
+  'Neither product stock changes when the second product fails availability validation'
+);
+
+-- 32-33: DB insertion failure (duplicate order_number unique constraint) rolls back all stock and waitlist deductions
+select is(
+  (select public.reserve_stock_and_insert_order(
+    'pgtap-idem-tx-rollback',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-tx-rollback","orderNumber":"BRN-PGTAP1","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":23500}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":2},{"product_id":"everyday-tee","size":"M","quantity":1}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":2}'::jsonb
+  ) ->> 'code'),
+  'TX_FAILED',
+  'Order insertion constraint failure returns TX_FAILED'
+);
+
+select is(
+  (select
+    (select stock from public.product_stock where product_id = 'signature-hoodie') = 22
+    and (select stock from public.product_stock where product_id = 'everyday-tee') = 2
+    and (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 0
+    and not exists (select 1 from public.orders where id = 'ord-pgtap-tx-rollback')
+    and not exists (select 1 from public.idempotency_keys where key = 'pgtap-idem-tx-rollback')
+  ),
+  true,
+  'Failed order insertion rolls back both product stock rows, exclusive claim, and idempotency key'
+);
+
+-- 34: Valid two-product order with exclusive claim commits all stock and allocation updates together
+select is(
+  (select
+    (public.reserve_stock_and_insert_order(
+      'pgtap-idem-multi-ok',
+      'cod',
+      'COMPLETED',
+      '{"id":"ord-pgtap-multi-ok","orderNumber":"BRN-PGTAP-OK1","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":23500}'::jsonb,
+      '[{"product_id":"signature-hoodie","size":"L","quantity":2},{"product_id":"everyday-tee","size":"M","quantity":1}]'::jsonb,
+      '[]'::jsonb,
+      null,
+      '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":2}'::jsonb
+    ) ->> 'ok')::boolean
+    and (select stock from public.product_stock where product_id = 'signature-hoodie') = 20
+    and (select stock from public.product_stock where product_id = 'everyday-tee') = 1
+    and (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 2
+  ),
+  true,
+  'Valid multi-product order with exclusive claim decrements all SKUs and updates units_claimed atomically'
 );
 
 select * from finish();

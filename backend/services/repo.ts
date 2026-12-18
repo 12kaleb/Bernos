@@ -845,10 +845,36 @@ export async function commitAtomicOrderRepo(params: {
     });
   }
 
-  // Local unconfigured dev / unit-test transactional equivalent
-  const state = loadBackendState();
+  // Local unconfigured dev / unit-test transactional equivalent:
+  // stage every read and write on a full clone so any failure leaves persisted state untouched.
+  const draftState = structuredClone(loadBackendState());
   const now = Date.now();
-  const dupIdemp = state.idempotencyRecords.find(
+  if (!params.idempotencyKey?.trim() || !params.order?.id?.trim()) {
+    return {
+      ok: false,
+      code: 'TX_FAILED',
+      error: 'Missing order or idempotency key.',
+    };
+  }
+  if (
+    !Array.isArray(params.lines) ||
+    params.lines.length === 0 ||
+    params.lines.some(
+      (line) =>
+        !line.productId?.trim() ||
+        !line.size?.trim() ||
+        !Number.isFinite(line.quantity) ||
+        line.quantity <= 0
+    )
+  ) {
+    return {
+      ok: false,
+      code: 'TX_FAILED',
+      error: 'Order must include valid product, size, and positive quantity lines.',
+    };
+  }
+
+  const dupIdemp = draftState.idempotencyRecords.find(
     (rec) =>
       rec.key === params.idempotencyKey &&
       rec.route === params.route &&
@@ -867,10 +893,10 @@ export async function commitAtomicOrderRepo(params: {
 
   let matchedWaitlistIdx = -1;
   if (params.exclusiveClaim) {
-    matchedWaitlistIdx = state.waitlist.findIndex(
+    matchedWaitlistIdx = draftState.waitlist.findIndex(
       (entry) => entry.userId === params.exclusiveClaim!.userId
     );
-    const wl = matchedWaitlistIdx >= 0 ? state.waitlist[matchedWaitlistIdx]! : null;
+    const wl = matchedWaitlistIdx >= 0 ? draftState.waitlist[matchedWaitlistIdx]! : null;
     if (!wl || wl.status !== 'INVITED') {
       return { ok: false, code: 'EXCLUSIVE_ACCESS_REQUIRED' };
     }
@@ -897,7 +923,7 @@ export async function commitAtomicOrderRepo(params: {
     }
   }
 
-  const stockRes = reserveAndDecrementStock(state, params.lines, params.extraProducts);
+  const stockRes = reserveAndDecrementStock(draftState, params.lines, params.extraProducts);
   if (stockRes.ok === false) {
     return {
       ok: false,
@@ -908,17 +934,29 @@ export async function commitAtomicOrderRepo(params: {
     };
   }
 
+  if (
+    draftState.orders.some(
+      (o) => o.id === params.order.id || o.orderNumber === params.order.orderNumber
+    )
+  ) {
+    return {
+      ok: false,
+      code: 'TX_FAILED',
+      error: `Duplicate order identifier or order number (${params.order.orderNumber}).`,
+    };
+  }
+
   if (matchedWaitlistIdx >= 0 && params.exclusiveClaim) {
-    const wl = state.waitlist[matchedWaitlistIdx]!;
-    state.waitlist[matchedWaitlistIdx] = {
+    const wl = draftState.waitlist[matchedWaitlistIdx]!;
+    draftState.waitlist[matchedWaitlistIdx] = {
       ...wl,
       unitsClaimed: (wl.unitsClaimed ?? 0) + params.exclusiveClaim.units,
       updatedAtMs: now,
     };
   }
 
-  state.orders.unshift(params.order);
-  const existingIdempIdx = state.idempotencyRecords.findIndex(
+  draftState.orders.unshift(params.order);
+  const existingIdempIdx = draftState.idempotencyRecords.findIndex(
     (rec) => rec.key === params.idempotencyKey && rec.route === params.route
   );
   const nextIdemp: IdempotencyRecord = {
@@ -929,20 +967,20 @@ export async function commitAtomicOrderRepo(params: {
     email: params.order.email,
     createdAtMs:
       existingIdempIdx >= 0
-        ? state.idempotencyRecords[existingIdempIdx]!.createdAtMs
+        ? draftState.idempotencyRecords[existingIdempIdx]!.createdAtMs
         : now,
     updatedAtMs: now,
     status: params.idempotencyStatus,
   };
   if (existingIdempIdx >= 0) {
-    state.idempotencyRecords[existingIdempIdx] = nextIdemp;
+    draftState.idempotencyRecords[existingIdempIdx] = nextIdemp;
   } else {
-    state.idempotencyRecords.unshift(nextIdemp);
+    draftState.idempotencyRecords.unshift(nextIdemp);
   }
   if (fullAudit) {
-    state.auditLogs.unshift(fullAudit);
+    draftState.auditLogs.unshift(fullAudit);
   }
-  saveBackendStateLocally(state);
+  saveBackendStateLocally(draftState);
   return { ok: true, orderId: params.order.id };
 }
 

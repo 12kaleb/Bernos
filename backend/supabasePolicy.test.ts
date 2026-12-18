@@ -38,7 +38,8 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
   const schemaText = readRepoFile('supabase/schema.sql');
   const migration0001 = readRepoFile('supabase/migrations/202612170001_hardened_storefront_schema.sql');
   const migration0002 = readRepoFile('supabase/migrations/202612170002_api_catalog_drop_allocation_staff_reviews.sql');
-  const combinedMigrations = `${migration0001}\n${migration0002}`;
+  const migration0003 = readRepoFile('supabase/migrations/202612180001_atomic_two_phase_order_reservation.sql');
+  const combinedMigrations = `${migration0001}\n${migration0002}\n${migration0003}`;
   const migrationText = schemaText;
   const pgTapText = readRepoFile('supabase/tests/rls_security.test.sql');
   const ciText = readRepoFile('.github/workflows/ci.yml');
@@ -46,10 +47,13 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
   const specText = readRepoFile('backend/security_spec.md');
   const authText = readRepoFile('backend/middleware/auth.ts');
 
-  it('keeps supabase/schema.sql aligned with versioned migrations 0001 + 0002 and configures CI pgTAP without skipping', () => {
+  it('keeps supabase/schema.sql aligned with versioned migrations 0001 + 0002 + 0003 and configures CI pgTAP without skipping', () => {
     assert.match(migration0001, /drop table if exists public\.app_state cascade;/i);
     assert.match(migration0002, /add column if not exists is_staff boolean not null default false;/i);
     assert.match(migration0002, /add column if not exists drop_id text not null default 'DROP-002'/i);
+    assert.match(migration0003, /v_planned_updates\s+jsonb\s*:=\s*'\[\]'::jsonb/i);
+    assert.match(migration0003, /raise\s+exception\s+'__bernos_order_abort__'/i);
+    assert.match(schemaText, /v_planned_updates\s+jsonb\s*:=\s*'\[\]'::jsonb/i);
     assert.match(schemaText, /is_staff boolean not null default false/i);
     assert.match(schemaText, /p_exclusive_claim jsonb default null/i);
     assert.match(schemaText, /drop policy if exists "clothes_admin_insert" on public\.clothes;/i);
@@ -208,10 +212,26 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
       assert.match(combinedMigrations, new RegExp(`create\\s+index\\s+if\\s+not\\s+exists\\s+${indexName}`, 'i'));
     }
 
-    assert.match(pgTapText, /select\s+plan\(27\)/i);
+    assert.match(pgTapText, /select\s+plan\(34\)/i);
     assert.match(pgTapText, /reserve_stock_and_insert_order/i);
     assert.match(pgTapText, /EXCLUSIVE_ALLOCATION_EXHAUSTED/i);
     assert.match(pgTapText, /restore_stock_and_cancel_order/i);
+    assert.match(pgTapText, /pgtap-idem-multi-size-fail/i);
+    assert.match(pgTapText, /pgtap-idem-tx-rollback/i);
+
+    // Ensure updates to product_stock and exclusive_waitlist inside reserve_stock_and_insert_order happen after Phase 1 validation
+    for (const sqlSource of [schemaText, migration0003]) {
+      const fnStart = sqlSource.indexOf('create or replace function public.reserve_stock_and_insert_order(');
+      const fnEnd = sqlSource.indexOf('$$;', fnStart);
+      const fnBody = sqlSource.slice(fnStart, fnEnd);
+      const validateLoopIdx = fnBody.indexOf('for v_line in');
+      const plannedApplyIdx = fnBody.indexOf('for v_plan in');
+      const stockUpdateIdx = fnBody.indexOf('update public.product_stock');
+      const waitlistUpdateIdx = fnBody.indexOf('update public.exclusive_waitlist');
+      assert.ok(validateLoopIdx > 0 && plannedApplyIdx > validateLoopIdx);
+      assert.ok(stockUpdateIdx > plannedApplyIdx, 'product_stock updates must occur only after all lines are validated');
+      assert.ok(waitlistUpdateIdx > plannedApplyIdx, 'exclusive_waitlist updates must occur only after all stock validations pass');
+    }
   });
 
   it('produces safe alphanumeric member keys via emailToMemberKey', () => {
