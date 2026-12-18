@@ -801,6 +801,18 @@ export interface AddToBagEligibility {
   reason?: 'SOLD_OUT' | 'STOCK_LIMIT' | 'EXCLUSIVE_LOCKED';
 }
 
+export function getExclusiveBagQuantity(
+  bag: BagEntry[],
+  exclusiveProductIds: Set<string>
+): number {
+  return bag.reduce((sum, entry) => {
+    if (entry.quantity <= 0 || !exclusiveProductIds.has(entry.productId)) {
+      return sum;
+    }
+    return sum + entry.quantity;
+  }, 0);
+}
+
 export function canAddProductToBag(params: {
   product: ProductItem;
   size?: string;
@@ -808,8 +820,18 @@ export function canAddProductToBag(params: {
   statsMap: Record<string, ProductStatsRecord>;
   addQuantity?: number;
   hasExclusiveAccess?: boolean;
+  remainingDropUnits?: number;
+  exclusiveProductIds?: Set<string>;
 }): AddToBagEligibility {
-  const { product, size, bag, statsMap, hasExclusiveAccess = true } = params;
+  const {
+    product,
+    size,
+    bag,
+    statsMap,
+    hasExclusiveAccess = true,
+    remainingDropUnits,
+    exclusiveProductIds,
+  } = params;
   const addQuantity = Math.max(1, Math.round(params.addQuantity ?? 1));
   const sizeMap = getEffectiveSizeStockMap(product, statsMap);
   const trackBySize = Boolean(size && sizeMap);
@@ -822,14 +844,32 @@ export function canAddProductToBag(params: {
     : getBagQuantityForProduct(bag, product.id);
   const remainingStock = Math.max(0, availableStock - inBagQuantity);
 
-  if (product.isExclusive && !hasExclusiveAccess) {
-    return {
-      allowed: false,
-      availableStock,
-      inBagQuantity,
-      remainingStock,
-      reason: 'EXCLUSIVE_LOCKED',
-    };
+  if (product.isExclusive) {
+    if (!hasExclusiveAccess) {
+      return {
+        allowed: false,
+        availableStock,
+        inBagQuantity,
+        remainingStock,
+        reason: 'EXCLUSIVE_LOCKED',
+      };
+    }
+    if (typeof remainingDropUnits === 'number') {
+      const exclusiveIds = exclusiveProductIds ?? new Set([product.id]);
+      const exclusiveInBag = getExclusiveBagQuantity(bag, exclusiveIds);
+      if (
+        remainingDropUnits <= 0 ||
+        exclusiveInBag + addQuantity > remainingDropUnits
+      ) {
+        return {
+          allowed: false,
+          availableStock,
+          inBagQuantity,
+          remainingStock,
+          reason: 'EXCLUSIVE_LOCKED',
+        };
+      }
+    }
   }
 
   if (availableStock <= 0) {
@@ -872,19 +912,27 @@ export function canAddFitBundleToBag(
   products: ProductItem[],
   bag: BagEntry[],
   statsMap: Record<string, ProductStatsRecord>,
-  hasExclusiveAccess = true
+  hasExclusiveAccess = true,
+  remainingDropUnits?: number
 ): FitBundleStockEligibility {
   const productMap = new Map(products.map((p) => [p.id, p]));
+  const exclusiveProductIds = new Set(
+    products.filter((p) => p.isExclusive).map((p) => p.id)
+  );
   const countByBucket = new Map<
     string,
     { productId: string; size?: string; qty: number }
   >();
+  let bundleExclusiveQty = 0;
 
   (['OUTERWEAR', 'TOPS', 'BOTTOMS'] as FitSlotCategory[]).forEach((slot) => {
     const choice = selections[slot];
     if (!choice) return;
     const product = productMap.get(choice.productId);
     if (!product) return;
+    if (product.isExclusive) {
+      bundleExclusiveQty += 1;
+    }
     const sizeMap = getEffectiveSizeStockMap(product, statsMap);
     const bucketKey = sizeMap ? `${product.id}__${choice.size}` : product.id;
     const existing = countByBucket.get(bucketKey);
@@ -902,6 +950,11 @@ export function canAddFitBundleToBag(
   const soldOutNames: string[] = [];
   const limitReachedNames: string[] = [];
   const exclusiveLockedNames: string[] = [];
+  const exclusiveInBag = getExclusiveBagQuantity(bag, exclusiveProductIds);
+  const dropAllocationExceeded =
+    bundleExclusiveQty > 0 &&
+    typeof remainingDropUnits === 'number' &&
+    exclusiveInBag + bundleExclusiveQty > remainingDropUnits;
 
   for (const bucket of countByBucket.values()) {
     const product = productMap.get(bucket.productId);
@@ -913,13 +966,20 @@ export function canAddFitBundleToBag(
       statsMap,
       addQuantity: bucket.qty,
       hasExclusiveAccess,
+      remainingDropUnits,
+      exclusiveProductIds,
     });
     const displayLabel = bucket.size
       ? `${product.name} (${bucket.size})`
       : product.name;
-    if (!check.allowed) {
-      if (check.reason === 'EXCLUSIVE_LOCKED') {
-        exclusiveLockedNames.push(product.name);
+    if (!check.allowed || (product.isExclusive && dropAllocationExceeded)) {
+      if (
+        check.reason === 'EXCLUSIVE_LOCKED' ||
+        (product.isExclusive && dropAllocationExceeded)
+      ) {
+        if (!exclusiveLockedNames.includes(product.name)) {
+          exclusiveLockedNames.push(product.name);
+        }
       } else if (check.reason === 'SOLD_OUT') {
         soldOutNames.push(displayLabel);
       } else {
@@ -960,9 +1020,13 @@ export function validateBagStock(
   bag: BagEntry[],
   products: ProductItem[],
   statsMap: Record<string, ProductStatsRecord>,
-  hasExclusiveAccess = true
+  hasExclusiveAccess = true,
+  remainingDropUnits?: number
 ): BagStockValidationResult {
   const productMap = new Map(products.map((p) => [p.id, p]));
+  const exclusiveProductIds = new Set(
+    products.filter((p) => p.isExclusive).map((p) => p.id)
+  );
   const qtyByProduct = new Map<string, number>();
   const qtyByProductSize = new Map<string, number>();
 
@@ -978,6 +1042,14 @@ export function validateBagStock(
       (qtyByProductSize.get(sizeKey) ?? 0) + entry.quantity
     );
   }
+
+  const totalExclusiveUnitsInBag = getExclusiveBagQuantity(
+    bag,
+    exclusiveProductIds
+  );
+  const dropQuotaExceeded =
+    typeof remainingDropUnits === 'number' &&
+    totalExclusiveUnitsInBag > remainingDropUnits;
 
   const soldOutProductIds = new Set<string>();
   const overStockProductIds = new Set<string>();
@@ -1001,7 +1073,7 @@ export function validateBagStock(
       : (qtyByProduct.get(product.id) ?? entry.quantity);
     const issueLabel = sizeMap ? `${product.name} (${entry.size})` : product.name;
 
-    if (product.isExclusive && !hasExclusiveAccess) {
+    if (product.isExclusive && (!hasExclusiveAccess || dropQuotaExceeded)) {
       if (!exclusiveLockedProductIds.has(product.id)) {
         exclusiveLockedProductIds.add(product.id);
         exclusiveLockedNames.push(product.name);
@@ -1042,7 +1114,10 @@ export function validateBagStock(
 
   let blockingMessage: string | null = null;
   if (exclusiveLockedNames.length > 0) {
-    blockingMessage = `Exclusive garment${exclusiveLockedNames.length === 1 ? '' : 's'} reserved for Top Customers (${exclusiveLockedNames.join(', ')}). Sign in with a qualifying account or remove before checkout.`;
+    blockingMessage =
+      hasExclusiveAccess && dropQuotaExceeded
+        ? `Drop allocation limit (${remainingDropUnits} piece${remainingDropUnits === 1 ? '' : 's'} remaining) exceeded for ${exclusiveLockedNames.join(', ')}. Reduce exclusive pieces before checkout.`
+        : `Exclusive garment${exclusiveLockedNames.length === 1 ? '' : 's'} reserved for invited Top Customers (${exclusiveLockedNames.join(', ')}). Sign in with an invited account or remove before checkout.`;
   } else if (soldOutNames.length > 0) {
     blockingMessage = `Sold-out garment${soldOutNames.length === 1 ? '' : 's'} in bag (${soldOutNames.join(', ')}). Remove sold-out items before checkout.`;
   } else if (overStockNames.length > 0) {

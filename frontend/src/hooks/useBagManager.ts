@@ -67,8 +67,12 @@ export function useBagManager(params: {
   allClothes: ProductItem[];
   statsMap: Record<string, ProductStatsRecord>;
   hasExclusiveAccess: boolean;
+  remainingDropUnits?: number;
 }) {
-  const { allClothes, statsMap, hasExclusiveAccess } = params;
+  const { allClothes, statsMap, hasExclusiveAccess, remainingDropUnits } = params;
+  const exclusiveProductIds = new Set(
+    allClothes.filter((p) => p.isExclusive).map((p) => p.id)
+  );
   const [bag, setBag] = useState<BagEntry[]>(loadInitialBag);
   const [bagToast, setBagToast] = useState<BagToastItem | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -184,6 +188,8 @@ export function useBagManager(params: {
       statsMap,
       addQuantity: 1,
       hasExclusiveAccess,
+      remainingDropUnits,
+      exclusiveProductIds,
     });
     if (!eligibility.allowed) return;
 
@@ -195,6 +201,8 @@ export function useBagManager(params: {
         statsMap,
         addQuantity: 1,
         hasExclusiveAccess,
+        remainingDropUnits,
+        exclusiveProductIds,
       });
       if (!latestCheck.allowed) return prev;
       return addItemToBag(prev, productId, size);
@@ -221,7 +229,8 @@ export function useBagManager(params: {
       allClothes,
       bag,
       statsMap,
-      hasExclusiveAccess
+      hasExclusiveAccess,
+      remainingDropUnits
     );
     if (!bundleStock.allowed) return;
 
@@ -232,7 +241,8 @@ export function useBagManager(params: {
         allClothes,
         prev,
         statsMap,
-        hasExclusiveAccess
+        hasExclusiveAccess,
+        remainingDropUnits
       );
       if (!latestStock.allowed) return prev;
       return addFitBundleToBag(prev, selections, allClothes, bundleId);
@@ -277,6 +287,8 @@ export function useBagManager(params: {
           statsMap,
           addQuantity: delta,
           hasExclusiveAccess,
+          remainingDropUnits,
+          exclusiveProductIds,
         });
         if (!eligibility.allowed) return prev;
       }

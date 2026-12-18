@@ -15,6 +15,7 @@ import type { ShopLocation } from '../../data/shops';
 import {
   canAddProductToBag,
   getEffectiveSizeStockMap,
+  getExclusiveBagQuantity,
   type BagStockValidationResult,
   type OrderRecordSummary,
   type ProductStatsRecord,
@@ -46,6 +47,7 @@ interface CartItemListProps {
   totals: BagTotals;
   statsMap: Record<string, ProductStatsRecord>;
   hasExclusiveAccess: boolean;
+  remainingDropUnits?: number;
   isVerifiedMember: boolean;
   ordersCount: number;
   fulfillmentType: FulfillmentType;
@@ -88,6 +90,7 @@ export function CartItemList({
   totals,
   statsMap,
   hasExclusiveAccess,
+  remainingDropUnits,
   isVerifiedMember,
   ordersCount,
   fulfillmentType,
@@ -115,6 +118,10 @@ export function CartItemList({
   onSelectProduct,
 }: CartItemListProps) {
   const fmt = (amountUsd: number) => formatCurrency(amountUsd);
+  const exclusiveProductIds = new Set(
+    detailedItems.filter((item) => item.product.isExclusive).map((item) => item.product.id)
+  );
+  const exclusiveInBag = getExclusiveBagQuantity(bag, exclusiveProductIds);
 
   if (detailedItems.length === 0) {
     const latestLocal = recentLocalOrders[0];
@@ -342,13 +349,22 @@ export function CartItemList({
                 bag,
                 statsMap,
                 hasExclusiveAccess,
+                remainingDropUnits,
+                exclusiveProductIds,
               });
               const availableStock = bagEligibility.availableStock;
               const productBagQty = bagEligibility.inBagQuantity;
               const isItemSoldOut = availableStock <= 0;
-              const isExclusiveLocked = Boolean(
+              const isExclusiveUninvited = Boolean(
                 product.isExclusive && !hasExclusiveAccess
               );
+              const isDropLimitExceeded = Boolean(
+                product.isExclusive &&
+                  hasExclusiveAccess &&
+                  typeof remainingDropUnits === 'number' &&
+                  exclusiveInBag > remainingDropUnits
+              );
+              const isExclusiveLocked = isExclusiveUninvited || isDropLimitExceeded;
               const isOverStock =
                 !isItemSoldOut && productBagQty > availableStock;
               const canIncrement = bagEligibility.allowed;
@@ -412,7 +428,9 @@ export function CartItemList({
 
                     {isExclusiveLocked ? (
                       <p className="font-body text-[11px] tracking-[0.03em] text-[#991b1b] bg-[#fee2e2] px-2 py-1 self-start">
-                        TOP CUSTOMERS ONLY — REMOVE TO CHECKOUT
+                        {isDropLimitExceeded
+                          ? `DROP ALLOCATION LIMIT (${remainingDropUnits} MAX) — REDUCE QUANTITY`
+                          : 'TOP CUSTOMERS ONLY — REMOVE TO CHECKOUT'}
                       </p>
                     ) : isItemSoldOut ? (
                       <p className="font-body text-[11px] tracking-[0.03em] text-[#991b1b] bg-[#fee2e2] px-2 py-1 self-start">

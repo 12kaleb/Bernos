@@ -25,7 +25,6 @@ import {
   resolveSafeUploadPath,
   sanitizeCsvCell,
   saveBackendState,
-  saveBackendStateLocally,
   saveUploadedImageFromDataUrl,
   type ServerOrderRecord,
 } from './store.ts';
@@ -2442,7 +2441,7 @@ describe('Express custom backend routes', () => {
     }
   });
 
-  it('enforces server-side exclusive garment access across checkout and hardened CSP headers (#6, #13)', async () => {
+  it('enforces strict Drop-002 allocation, fail-closed unknown products, staff non-bypass, cancel restoration, Root-Admin catalog API, and hardened CSP (#3, #5, #6, #13)', async () => {
     const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
     const prevDbBackup = fs.existsSync(dbFilePath)
       ? fs.readFileSync(dbFilePath, 'utf8')
@@ -2459,48 +2458,436 @@ describe('Express custom backend routes', () => {
     const prevBtPub = process.env.BRAINTREE_PUBLIC_KEY;
     const prevBtPriv = process.env.BRAINTREE_PRIVATE_KEY;
 
-    // Mock Supabase catalog containing an exclusive VIP SKU
-    const vipCatalogServer = http.createServer((req, res) => {
-      if ((req.url ?? '').startsWith('/rest/v1/clothes')) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify([
+    const nowMs = Date.now();
+    const clothesTable: Array<Record<string, unknown>> = [
+      {
+        id: 'vip-archive-coat',
+        sku: '099',
+        name: 'VIP ARCHIVE COAT',
+        price_cents: 24000,
+        specs: 'Midnight Melton / Limited Drop',
+        image: '/images/product-hoodie.png',
+        category: 'OUTERWEAR',
+        sizes: ['M', 'L'],
+        status: 'PUBLISHED',
+        is_exclusive: true,
+        stock: 8,
+      },
+    ];
+    const styledFitsTable: Array<Record<string, unknown>> = [];
+    const waitlistTable: Array<Record<string, unknown>> = [
+      {
+        id: 'uid-invited',
+        user_id: 'uid-invited',
+        email: 'invited@bernos.test',
+        status: 'INVITED',
+        drop_id: 'DROP-002',
+        invited_at_ms: nowMs - 10_000,
+        expires_at_ms: nowMs + 3_600_000,
+        max_units: 2,
+        units_claimed: 0,
+        created_at_ms: nowMs - 10_000,
+        updated_at_ms: nowMs - 10_000,
+        payload: {
+          id: 'uid-invited',
+          userId: 'uid-invited',
+          customerName: 'Invited VIP',
+          email: 'invited@bernos.test',
+          preferredCategory: 'OUTERWEAR',
+          preferredSize: 'L',
+          ordersCount: 1,
+          totalSpent: 120,
+          totalUnitsBought: 1,
+          proofOrderIds: ['BRN-PROOF1'],
+          status: 'INVITED',
+          dropId: 'DROP-002',
+          invitedAtMs: nowMs - 10_000,
+          expiresAtMs: nowMs + 3_600_000,
+          maxUnits: 2,
+          unitsClaimed: 0,
+          createdAtMs: nowMs - 10_000,
+          updatedAtMs: nowMs - 10_000,
+        },
+      },
+      {
+        id: 'uid-expired',
+        user_id: 'uid-expired',
+        email: 'expired@bernos.test',
+        status: 'INVITED',
+        drop_id: 'DROP-002',
+        invited_at_ms: nowMs - 200_000,
+        expires_at_ms: nowMs - 5_000,
+        max_units: 2,
+        units_claimed: 0,
+        created_at_ms: nowMs - 200_000,
+        updated_at_ms: nowMs - 200_000,
+        payload: {
+          id: 'uid-expired',
+          userId: 'uid-expired',
+          customerName: 'Expired VIP',
+          email: 'expired@bernos.test',
+          preferredCategory: 'OUTERWEAR',
+          preferredSize: 'L',
+          ordersCount: 2,
+          totalSpent: 200,
+          totalUnitsBought: 2,
+          proofOrderIds: ['BRN-EXP1'],
+          status: 'INVITED',
+          dropId: 'DROP-002',
+          invitedAtMs: nowMs - 200_000,
+          expiresAtMs: nowMs - 5_000,
+          maxUnits: 2,
+          unitsClaimed: 0,
+          createdAtMs: nowMs - 200_000,
+          updatedAtMs: nowMs - 200_000,
+        },
+      },
+      {
+        id: 'uid-exhausted',
+        user_id: 'uid-exhausted',
+        email: 'exhausted@bernos.test',
+        status: 'INVITED',
+        drop_id: 'DROP-002',
+        invited_at_ms: nowMs - 10_000,
+        expires_at_ms: nowMs + 3_600_000,
+        max_units: 2,
+        units_claimed: 2,
+        created_at_ms: nowMs - 10_000,
+        updated_at_ms: nowMs - 10_000,
+        payload: {
+          id: 'uid-exhausted',
+          userId: 'uid-exhausted',
+          customerName: 'Exhausted VIP',
+          email: 'exhausted@bernos.test',
+          preferredCategory: 'OUTERWEAR',
+          preferredSize: 'L',
+          ordersCount: 3,
+          totalSpent: 320,
+          totalUnitsBought: 3,
+          proofOrderIds: ['BRN-EXH1'],
+          status: 'INVITED',
+          dropId: 'DROP-002',
+          invitedAtMs: nowMs - 10_000,
+          expiresAtMs: nowMs + 3_600_000,
+          maxUnits: 2,
+          unitsClaimed: 2,
+          createdAtMs: nowMs - 10_000,
+          updatedAtMs: nowMs - 10_000,
+        },
+      },
+    ];
+    const teamTable: Array<Record<string, unknown>> = [
+      {
+        id: 'staff_bernos_test',
+        email: 'staff@bernos.test',
+        name: 'Branch Admin Staff',
+        role: 'ADMIN',
+        status: 'ACTIVE',
+        branch_id: 'addis-bole',
+        branch_name: 'ADDIS BOLE',
+        updated_at_ms: nowMs,
+      },
+    ];
+    const ordersTable: Array<Record<string, unknown>> = [
+      {
+        id: 'ord-top-qualify',
+        order_number: 'BRN-TOP1',
+        buyer_uid: 'uid-top',
+        email: 'top@bernos.test',
+        branch_id: 'addis-bole',
+        status: 'COMPLETED',
+        payment_method: 'PAYPAL_BRAINTREE',
+        payment_status: 'PAID',
+        total_cents: 35000,
+        created_at_ms: nowMs - 60_000,
+        updated_at_ms: nowMs - 60_000,
+        payload: {
+          id: 'ord-top-qualify',
+          orderNumber: 'BRN-TOP1',
+          buyerUid: 'uid-top',
+          buyerAuthProvider: 'email',
+          customerName: 'Top VIP',
+          email: 'top@bernos.test',
+          shippingAddress: 'Bole Medhanialem, Addis Ababa',
+          fulfillmentType: 'PICKUP',
+          paymentMethod: 'PAYPAL_BRAINTREE',
+          paymentStatus: 'PAID',
+          paymentGateway: 'PAYPAL_BRAINTREE',
+          branchId: 'addis-bole',
+          verificationCode: 'BRN-VIPTOP',
+          itemCount: 4,
+          subtotalCents: 35000,
+          bundleDiscountCents: 0,
+          shippingCents: 0,
+          driverDeliveryFeeCents: 0,
+          totalCents: 35000,
+          subtotal: 350,
+          bundleDiscount: 0,
+          shipping: 0,
+          deliveryDistanceKm: 0,
+          driverDeliveryFee: 0,
+          total: 350,
+          currency: 'USD',
+          items: [
             {
-              id: 'vip-archive-coat',
-              sku: '099',
-              name: 'VIP ARCHIVE COAT',
-              price_cents: 24000,
-              specs: 'Midnight Melton / Limited Drop',
-              image: '/images/product-hoodie.png',
-              category: 'OUTERWEAR',
-              sizes: ['M', 'L'],
-              status: 'PUBLISHED',
-              is_exclusive: true,
-              stock: 8,
+              productId: 'signature-hoodie',
+              name: 'SIGNATURE HOODIE',
+              sku: '001',
+              size: 'L',
+              quantity: 4,
+              unitPriceCents: 9500,
+              lineTotalCents: 35000,
+              lineTotal: 350,
             },
-          ])
-        );
-        return;
-      }
-      if ((req.url ?? '').startsWith('/rest/v1/rpc/reserve_stock_and_insert_order')) {
-        let rawBody = '';
+          ],
+          status: 'COMPLETED',
+          createdAtMs: nowMs - 60_000,
+          updatedAtMs: nowMs - 60_000,
+          isGuestOrder: false,
+        },
+      },
+    ];
+    const idempotencyTable: Array<Record<string, unknown>> = [];
+    const productStockTable: Array<Record<string, unknown>> = [];
+
+    const readJsonBody = (req: http.IncomingMessage): Promise<unknown> =>
+      new Promise((resolve) => {
+        let raw = '';
         req.on('data', (chunk) => {
-          rawBody += String(chunk);
+          raw += String(chunk);
         });
         req.on('end', () => {
-          const parsed = JSON.parse(rawBody || '{}') as { p_order?: { id?: string } };
-          res.writeHead(200, { 'Content-Type': 'application/json' });
+          try {
+            resolve(JSON.parse(raw || '{}'));
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    const matchesFilter = (row: Record<string, unknown>, urlObj: URL): boolean => {
+      for (const [key, val] of urlObj.searchParams.entries()) {
+        if (key === 'select' || key === 'order' || key === 'limit' || key === 'on_conflict') {
+          continue;
+        }
+        const field = key.startsWith('payload->>') ? key.slice('payload->>'.length) : key;
+        const targetObj =
+          key.startsWith('payload->>') && row.payload && typeof row.payload === 'object'
+            ? (row.payload as Record<string, unknown>)
+            : row;
+        const actual = targetObj[field];
+        if (val.startsWith('eq.')) {
+          if (String(actual ?? '') !== val.slice(3)) return false;
+        } else if (val.startsWith('neq.')) {
+          if (String(actual ?? '') === val.slice(4)) return false;
+        } else if (val.startsWith('in.(') && val.endsWith(')')) {
+          const items = val
+            .slice(4, -1)
+            .split(',')
+            .map((s) => s.trim().replace(/^"|"$/g, ''));
+          if (!items.includes(String(actual ?? ''))) return false;
+        } else if (val.startsWith('not.in.(') && val.endsWith(')')) {
+          const items = val
+            .slice(8, -1)
+            .split(',')
+            .map((s) => s.trim().replace(/^"|"$/g, ''));
+          if (items.includes(String(actual ?? ''))) return false;
+        }
+      }
+      return true;
+    };
+
+    const sendPostgrest = (
+      req: http.IncomingMessage,
+      res: http.ServerResponse,
+      rows: Array<Record<string, unknown>>
+    ) => {
+      const accept = String(req.headers.accept ?? '');
+      if (accept.includes('application/vnd.pgrst.object+json')) {
+        if (rows.length === 0) {
+          res.writeHead(406, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
-              ok: true,
-              orderId: parsed.p_order?.id ?? 'ord-vip-1',
+              code: 'PGRST116',
+              details: 'The result contains 0 rows',
+              hint: null,
+              message: 'JSON object requested, multiple (or no) rows returned',
             })
           );
-        });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(rows[0]));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end('[]');
+      res.end(JSON.stringify(rows));
+    };
+
+    // Mock Supabase server backing all targeted Postgres tables + RPCs
+    const vipCatalogServer = http.createServer(async (req, res) => {
+      const urlObj = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const pathName = urlObj.pathname;
+
+      if (pathName === '/rest/v1/rpc/reserve_stock_and_insert_order') {
+        const body = (await readJsonBody(req)) as {
+          p_order?: Record<string, unknown>;
+          p_exclusive_claim?: { userId?: string; dropId?: string; units?: number } | null;
+          p_idempotency_key?: string;
+          p_route?: string;
+          p_idempotency_status?: string;
+        };
+        const claim = body.p_exclusive_claim;
+        if (claim?.userId) {
+          const wl = waitlistTable.find((w) => w.user_id === claim.userId);
+          if (!wl || wl.status !== 'INVITED') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, code: 'EXCLUSIVE_ACCESS_REQUIRED' }));
+            return;
+          }
+          const maxU = Number(wl.max_units ?? 0);
+          const claimedU = Number(wl.units_claimed ?? 0);
+          const reqU = Number(claim.units ?? 1);
+          if (claimedU + reqU > maxU) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, code: 'EXCLUSIVE_ALLOCATION_EXHAUSTED' }));
+            return;
+          }
+          wl.units_claimed = claimedU + reqU;
+          if (wl.payload && typeof wl.payload === 'object') {
+            (wl.payload as Record<string, unknown>).unitsClaimed = wl.units_claimed;
+          }
+        }
+        const pOrder = (body.p_order ?? {}) as Record<string, unknown>;
+        ordersTable.unshift({
+          id: pOrder.id,
+          order_number: pOrder.orderNumber,
+          buyer_uid: pOrder.buyerUid,
+          email: pOrder.email,
+          branch_id: pOrder.branchId,
+          status: pOrder.status,
+          payment_method: pOrder.paymentMethod,
+          payment_status: pOrder.paymentStatus,
+          created_at_ms: pOrder.createdAtMs,
+          updated_at_ms: pOrder.updatedAtMs,
+          payload: pOrder,
+        });
+        if (body.p_idempotency_key) {
+          const existingIdx = idempotencyTable.findIndex(
+            (r) => r.key === body.p_idempotency_key && r.route === body.p_route
+          );
+          const nextRec = {
+            key: body.p_idempotency_key,
+            route: body.p_route ?? 'cod',
+            order_id: pOrder.id,
+            status: body.p_idempotency_status ?? 'COMPLETED',
+            created_at_ms: Date.now(),
+            updated_at_ms: Date.now(),
+          };
+          if (existingIdx >= 0) idempotencyTable[existingIdx] = nextRec;
+          else idempotencyTable.push(nextRec);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, orderId: pOrder.id ?? 'ord-vip-1' }));
+        return;
+      }
+
+      if (pathName === '/rest/v1/rpc/restore_stock_and_cancel_order') {
+        const body = (await readJsonBody(req)) as {
+          p_order_id_or_number?: string;
+          p_next_payment_status?: string;
+          p_now_ms?: number;
+        };
+        const target = ordersTable.find(
+          (o) =>
+            o.id === body.p_order_id_or_number ||
+            o.order_number === body.p_order_id_or_number
+        );
+        if (!target) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+          return;
+        }
+        target.status = 'CANCELLED';
+        target.payment_status = body.p_next_payment_status ?? target.payment_status;
+        const payload = (target.payload ?? {}) as Record<string, unknown>;
+        payload.status = 'CANCELLED';
+        payload.paymentStatus = target.payment_status;
+        const claim = payload.exclusiveClaim as
+          | { userId?: string; units?: number }
+          | undefined;
+        let restoredUnits = 0;
+        if (claim?.userId && claim.units) {
+          const wl = waitlistTable.find((w) => w.user_id === claim.userId);
+          if (wl) {
+            wl.units_claimed = Math.max(0, Number(wl.units_claimed ?? 0) - claim.units);
+            if (wl.payload && typeof wl.payload === 'object') {
+              (wl.payload as Record<string, unknown>).unitsClaimed = wl.units_claimed;
+            }
+            restoredUnits = claim.units;
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, restoredUnits }));
+        return;
+      }
+
+      const tableMap: Record<string, Array<Record<string, unknown>>> = {
+        '/rest/v1/clothes': clothesTable,
+        '/rest/v1/styled_fits': styledFitsTable,
+        '/rest/v1/exclusive_waitlist': waitlistTable,
+        '/rest/v1/team_members': teamTable,
+        '/rest/v1/orders': ordersTable,
+        '/rest/v1/idempotency_keys': idempotencyTable,
+        '/rest/v1/product_stock': productStockTable,
+      };
+      const table = tableMap[pathName];
+      if (!table) {
+        sendPostgrest(req, res, []);
+        return;
+      }
+
+      if (req.method === 'GET') {
+        const matched = table.filter((r) => matchesFilter(r, urlObj));
+        sendPostgrest(req, res, matched);
+        return;
+      }
+      if (req.method === 'POST') {
+        const body = (await readJsonBody(req)) as
+          | Record<string, unknown>
+          | Array<Record<string, unknown>>;
+        const incoming = Array.isArray(body) ? body : [body];
+        const inserted: Array<Record<string, unknown>> = [];
+        for (const row of incoming) {
+          const id = row.id ?? row.key ?? row.product_id;
+          const idx = id
+            ? table.findIndex((r) => (r.id ?? r.key ?? r.product_id) === id)
+            : -1;
+          if (idx >= 0) table[idx] = { ...table[idx], ...row };
+          else table.push(row);
+          inserted.push(row);
+        }
+        sendPostgrest(req, res, inserted);
+        return;
+      }
+      if (req.method === 'PATCH') {
+        const patch = (await readJsonBody(req)) as Record<string, unknown>;
+        const matched = table.filter((r) => matchesFilter(r, urlObj));
+        for (const row of matched) Object.assign(row, patch);
+        sendPostgrest(req, res, matched);
+        return;
+      }
+      if (req.method === 'DELETE') {
+        const matched = table.filter((r) => matchesFilter(r, urlObj));
+        for (const row of matched) {
+          const idx = table.indexOf(row);
+          if (idx >= 0) table.splice(idx, 1);
+        }
+        sendPostgrest(req, res, matched);
+        return;
+      }
+
+      sendPostgrest(req, res, []);
     });
 
     await new Promise<void>((resolve) => vipCatalogServer.listen(0, '127.0.0.1', () => resolve()));
@@ -2516,33 +2903,38 @@ describe('Express custom backend routes', () => {
     resetSupabaseAdminClientForTests();
 
     let strictCheckCount = 0;
+    const resolveVipCaller = async (token: string) => {
+      if (token === 'root-token') {
+        return { uid: 'uid-root', email: 'root@bernos.test', email_verified: true };
+      }
+      if (token === 'staff-token') {
+        return { uid: 'uid-staff', email: 'staff@bernos.test', email_verified: true };
+      }
+      if (token === 'ordinary-buyer') {
+        return { uid: 'uid-ordinary', email: 'ordinary@bernos.test', email_verified: true };
+      }
+      if (token === 'invited-buyer') {
+        return { uid: 'uid-invited', email: 'invited@bernos.test', email_verified: true };
+      }
+      if (token === 'top-buyer') {
+        return { uid: 'uid-top', email: 'top@bernos.test', email_verified: true };
+      }
+      if (token === 'expired-buyer') {
+        return { uid: 'uid-expired', email: 'expired@bernos.test', email_verified: true };
+      }
+      if (token === 'exhausted-buyer') {
+        return { uid: 'uid-exhausted', email: 'exhausted@bernos.test', email_verified: true };
+      }
+      throw new Error('INVALID_TOKEN');
+    };
+
     const vipApp = createBernosBackendApp({
       rootAdminEmail: 'root@bernos.test',
       disableEmailSend: true,
-      verifyToken: async (token: string) => {
-        if (token === 'ordinary-buyer') {
-          return { uid: 'uid-ordinary', email: 'ordinary@bernos.test', email_verified: true };
-        }
-        if (token === 'invited-buyer') {
-          return { uid: 'uid-invited', email: 'invited@bernos.test', email_verified: true };
-        }
-        if (token === 'top-buyer') {
-          return { uid: 'uid-top', email: 'top@bernos.test', email_verified: true };
-        }
-        throw new Error('INVALID_TOKEN');
-      },
+      verifyToken: resolveVipCaller,
       verifyTokenStrict: async (token: string) => {
         strictCheckCount += 1;
-        if (token === 'ordinary-buyer') {
-          return { uid: 'uid-ordinary', email: 'ordinary@bernos.test', email_verified: true };
-        }
-        if (token === 'invited-buyer') {
-          return { uid: 'uid-invited', email: 'invited@bernos.test', email_verified: true };
-        }
-        if (token === 'top-buyer') {
-          return { uid: 'uid-top', email: 'top@bernos.test', email_verified: true };
-        }
-        throw new Error('INVALID_TOKEN');
+        return resolveVipCaller(token);
       },
     });
 
@@ -2566,69 +2958,6 @@ describe('Express custom backend routes', () => {
       assert.match(cspHeader, /script-src-attr\s+'none'/i);
       assert.match(cspHeader, /form-action\s+'self'/i);
 
-      // Seed VIP waitlist invite & Top Customer qualifying history in local state
-      const st = loadBackendState();
-      st.waitlist.push({
-        id: 'uid-invited',
-        userId: 'uid-invited',
-        customerName: 'Invited VIP',
-        email: 'invited@bernos.test',
-        preferredCategory: 'OUTERWEAR',
-        preferredSize: 'L',
-        ordersCount: 1,
-        totalSpent: 120,
-        totalUnitsBought: 1,
-        proofOrderIds: ['BRN-PROOF1'],
-        status: 'INVITED',
-        createdAtMs: Date.now() - 10_000,
-        updatedAtMs: Date.now() - 10_000,
-      });
-      st.orders.push({
-        id: 'ord-top-qualify',
-        orderNumber: 'BRN-TOP1',
-        buyerUid: 'uid-top',
-        buyerAuthProvider: 'email',
-        customerName: 'Top VIP',
-        email: 'top@bernos.test',
-        shippingAddress: 'Bole Medhanialem, Addis Ababa',
-        fulfillmentType: 'PICKUP',
-        paymentMethod: 'PAYPAL_BRAINTREE',
-        paymentStatus: 'PAID',
-        paymentGateway: 'PAYPAL_BRAINTREE',
-        branchId: 'addis-bole',
-        verificationCode: 'BRN-VIPTOP',
-        itemCount: 4,
-        subtotalCents: 35000,
-        bundleDiscountCents: 0,
-        shippingCents: 0,
-        driverDeliveryFeeCents: 0,
-        totalCents: 35000,
-        subtotal: 350,
-        bundleDiscount: 0,
-        shipping: 0,
-        deliveryDistanceKm: 0,
-        driverDeliveryFee: 0,
-        total: 350,
-        currency: 'USD',
-        items: [
-          {
-            productId: 'signature-hoodie',
-            name: 'SIGNATURE HOODIE',
-            sku: '001',
-            size: 'L',
-            quantity: 4,
-            unitPriceCents: 9500,
-            lineTotalCents: 35000,
-            lineTotal: 350,
-          },
-        ],
-        status: 'COMPLETED',
-        createdAtMs: Date.now() - 60_000,
-        updatedAtMs: Date.now() - 60_000,
-        isGuestOrder: false,
-      });
-      saveBackendStateLocally(st);
-
       const vipPayload = {
         customerName: 'VIP Tester',
         email: 'ordinary@bernos.test',
@@ -2638,6 +2967,21 @@ describe('Express custom backend routes', () => {
         deliveryCoordinates: { lng: 38.788, lat: 8.999 },
         items: [{ productId: 'vip-archive-coat', size: 'L', quantity: 1 }],
       };
+
+      // 0) Unknown product IDs fail closed (400)
+      const unknownSkuRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer invited-buyer',
+          'Idempotency-Key': 'vip-unknown-sku-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          items: [{ productId: 'does-not-exist-vip', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(unknownSkuRes.status, 400);
 
       // 1) Guest cannot order exclusive drop item
       const guestVipRes = await fetch(`${baseUrl}/api/orders`, {
@@ -2681,7 +3025,74 @@ describe('Express custom backend routes', () => {
       const ordinaryBtJson = (await ordinaryBtRes.json()) as { code: string };
       assert.equal(ordinaryBtJson.code, 'EXCLUSIVE_ACCESS_REQUIRED');
 
-      // 3) INVITED waitlist member can reserve & place exclusive order via transactional RPC
+      // 3) Uninvited Top Customer (milestone only unlocks waitlist eligibility) is blocked (403)
+      const topRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer top-buyer',
+          'Idempotency-Key': 'vip-top-blocked-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          email: 'top@bernos.test',
+        }),
+      });
+      assert.equal(topRes.status, 403);
+      assert.equal(((await topRes.json()) as { code: string }).code, 'EXCLUSIVE_ACCESS_REQUIRED');
+
+      // 4) Staff / Branch Admin without active Drop-002 invite is also blocked (no staff bypass)
+      const staffRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer staff-token',
+          'Idempotency-Key': 'vip-staff-blocked-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          email: 'staff@bernos.test',
+        }),
+      });
+      assert.equal(staffRes.status, 403);
+      assert.equal(((await staffRes.json()) as { code: string }).code, 'EXCLUSIVE_ACCESS_REQUIRED');
+
+      // 5) Expired invite is rejected (403 EXCLUSIVE_INVITE_EXPIRED)
+      const expiredRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer expired-buyer',
+          'Idempotency-Key': 'vip-expired-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          email: 'expired@bernos.test',
+        }),
+      });
+      assert.equal(expiredRes.status, 403);
+      assert.equal(((await expiredRes.json()) as { code: string }).code, 'EXCLUSIVE_INVITE_EXPIRED');
+
+      // 6) Exhausted invite quota is rejected (403 EXCLUSIVE_ALLOCATION_EXHAUSTED)
+      const exhaustedRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer exhausted-buyer',
+          'Idempotency-Key': 'vip-exhausted-1',
+        },
+        body: JSON.stringify({
+          ...vipPayload,
+          email: 'exhausted@bernos.test',
+        }),
+      });
+      assert.equal(exhaustedRes.status, 403);
+      assert.equal(
+        ((await exhaustedRes.json()) as { code: string }).code,
+        'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+      );
+
+      // 7) Active INVITED member can reserve up to maxUnits (2), gets blocked once claimed, and cancel restores unitsClaimed
       const invitedRes = await fetch(`${baseUrl}/api/orders`, {
         method: 'POST',
         headers: {
@@ -2692,24 +3103,117 @@ describe('Express custom backend routes', () => {
         body: JSON.stringify({
           ...vipPayload,
           email: 'invited@bernos.test',
+          items: [{ productId: 'vip-archive-coat', size: 'L', quantity: 2 }],
         }),
       });
       assert.equal(invitedRes.status, 201);
+      const invitedOrderBody = (await invitedRes.json()) as { order: { orderNumber: string } };
+      assert.equal(waitlistTable.find((w) => w.user_id === 'uid-invited')?.units_claimed, 2);
 
-      // 4) Qualifying Top Customer (COMPLETED + PAID) can purchase exclusive garment
-      const topRes = await fetch(`${baseUrl}/api/orders`, {
+      // Second attempt over quota fails closed
+      const overQuotaRes = await fetch(`${baseUrl}/api/orders`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer top-buyer',
-          'Idempotency-Key': 'vip-top-1',
+          Authorization: 'Bearer invited-buyer',
+          'Idempotency-Key': 'vip-invited-over-1',
         },
         body: JSON.stringify({
           ...vipPayload,
-          email: 'top@bernos.test',
+          email: 'invited@bernos.test',
         }),
       });
-      assert.equal(topRes.status, 201);
+      assert.equal(overQuotaRes.status, 403);
+      assert.equal(
+        ((await overQuotaRes.json()) as { code: string }).code,
+        'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+      );
+
+      // Cancelling the exclusive order restores units_claimed back to 0
+      const cancelRes = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(invitedOrderBody.order.orderNumber)}/cancel`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer invited-buyer',
+          },
+          body: JSON.stringify({ reason: 'Changed mind' }),
+        }
+      );
+      assert.equal(cancelRes.status, 200);
+      assert.equal(waitlistTable.find((w) => w.user_id === 'uid-invited')?.units_claimed, 0);
+
+      // 8) Server-managed Catalog API enforces Root Admin exclusivity (blocks Branch Admin)
+      const branchClothRes = await fetch(`${baseUrl}/api/admin/clothes`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer staff-token',
+        },
+        body: JSON.stringify({
+          id: 'branch-denied-hoodie',
+          sku: '055',
+          name: 'BRANCH DENIED HOODIE',
+          price: '$120',
+          category: 'OUTERWEAR',
+          image: '/images/product-hoodie.png',
+          sizes: ['M', 'L'],
+          stock: 10,
+        }),
+      });
+      assert.equal(branchClothRes.status, 403);
+
+      const rootClothRes = await fetch(`${baseUrl}/api/admin/clothes`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer root-token',
+        },
+        body: JSON.stringify({
+          id: 'root-studio-anorak',
+          sku: '056',
+          name: 'ROOT STUDIO ANORAK',
+          price: '$180',
+          category: 'OUTERWEAR',
+          image: '/images/product-hoodie.png',
+          sizes: ['M', 'L'],
+          stock: 12,
+        }),
+      });
+      assert.equal(rootClothRes.status, 201);
+      assert.ok(clothesTable.some((c) => c.id === 'root-studio-anorak'));
+
+      const rootFitRes = await fetch(`${baseUrl}/api/admin/styled-fits`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer root-token',
+        },
+        body: JSON.stringify({
+          id: 'fit-root-99',
+          code: 'LOOK 99',
+          name: 'ROOT ARCHIVE UNIFORM',
+          occasion: 'NIGHT RUN',
+          stylistNote: 'Layered shell and heavy jersey',
+          slots: { OUTERWEAR: 'root-studio-anorak', TOPS: 'everyday-tee' },
+        }),
+      });
+      assert.equal(rootFitRes.status, 201);
+      assert.ok(styledFitsTable.some((f) => f.id === 'fit-root-99'));
+
+      const branchDeleteRes = await fetch(`${baseUrl}/api/admin/clothes/root-studio-anorak`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer staff-token' },
+      });
+      assert.equal(branchDeleteRes.status, 403);
+
+      const rootDeleteRes = await fetch(`${baseUrl}/api/admin/clothes/root-studio-anorak`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer root-token' },
+      });
+      assert.equal(rootDeleteRes.status, 200);
+      assert.equal(clothesTable.some((c) => c.id === 'root-studio-anorak'), false);
     } finally {
       if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
       else process.env.SUPABASE_URL = prevSupabaseUrl;
@@ -2758,9 +3262,26 @@ describe('Express custom backend routes', () => {
     let profileLookupCount = 0;
     let claimUpdateAttempts = 0;
     let revokeRpcCount = 0;
+    const mockTeamMembersTable: Array<Record<string, unknown>> = [];
 
-    const mockSupabaseServer = http.createServer((req, res) => {
+    const readBody = (req: http.IncomingMessage): Promise<unknown> =>
+      new Promise((resolve) => {
+        let raw = '';
+        req.on('data', (c) => {
+          raw += String(c);
+        });
+        req.on('end', () => {
+          try {
+            resolve(JSON.parse(raw || '{}'));
+          } catch {
+            resolve({});
+          }
+        });
+      });
+
+    const mockSupabaseServer = http.createServer(async (req, res) => {
       const reqUrl = req.url ?? '';
+      const accept = String(req.headers.accept ?? '');
       if (reqUrl.startsWith('/auth/v1/admin/users?')) {
         listUsersCalled = true;
         res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -2801,6 +3322,40 @@ describe('Express custom backend routes', () => {
         );
         return;
       }
+      if (reqUrl.startsWith('/rest/v1/team_members')) {
+        const urlObj = new URL(reqUrl, 'http://127.0.0.1');
+        if (req.method === 'GET') {
+          const eqEmail = urlObj.searchParams.get('email')?.replace(/^eq\./, '');
+          const rows = eqEmail
+            ? mockTeamMembersTable.filter((r) => String(r.email) === eqEmail)
+            : mockTeamMembersTable;
+          if (accept.includes('application/vnd.pgrst.object+json')) {
+            if (rows.length === 0) {
+              res.writeHead(406, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ code: 'PGRST116', message: '0 rows' }));
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(rows[0]));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(rows));
+          return;
+        }
+        if (req.method === 'POST') {
+          const body = (await readBody(req)) as Record<string, unknown>;
+          const incoming = Array.isArray(body) ? body : [body];
+          for (const row of incoming) {
+            const idx = mockTeamMembersTable.findIndex((r) => r.id === row.id);
+            if (idx >= 0) mockTeamMembersTable[idx] = { ...mockTeamMembersTable[idx], ...row };
+            else mockTeamMembersTable.push(row);
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(incoming));
+          return;
+        }
+      }
       if (reqUrl.startsWith('/rest/v1/rpc/revoke_user_sessions')) {
         revokeRpcCount += 1;
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2818,6 +3373,11 @@ describe('Express custom backend routes', () => {
         return;
       }
       if (reqUrl.startsWith('/rest/v1/')) {
+        if (accept.includes('application/vnd.pgrst.object+json')) {
+          res.writeHead(406, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ code: 'PGRST116', message: '0 rows' }));
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(req.method === 'GET' ? '[]' : '{}');
         return;
@@ -2862,7 +3422,7 @@ describe('Express custom backend routes', () => {
     });
 
     try {
-      // 1) Claim sync failure returns 502 and leaves roster unmutated (#4)
+      // 1) Claim sync failure returns 502 and leaves Postgres team_members unmutated (#4)
       const failAddRes = await fetch(`${baseUrl}/api/team/members`, {
         method: 'POST',
         headers: {
@@ -2883,11 +3443,11 @@ describe('Express custom backend routes', () => {
       assert.ok(profileLookupCount >= 1);
       assert.equal(claimUpdateAttempts, 2, 'Expected 2 claim sync attempts on retry');
       assert.equal(
-        loadBackendState().teamAccess.some((m) => m.email === 'staff.ops@bernos.test'),
+        mockTeamMembersTable.some((m) => m.email === 'staff.ops@bernos.test'),
         false
       );
 
-      // 2) Claim sync success updates roster and revokes sessions (#4, #5)
+      // 2) Claim sync success updates Postgres team_members and revokes sessions (#4, #5)
       failClaimUpdate = false;
       const okAddRes = await fetch(`${baseUrl}/api/team/members`, {
         method: 'POST',
@@ -2906,7 +3466,7 @@ describe('Express custom backend routes', () => {
       assert.equal(okAddRes.status, 201, `Unexpected response: ${JSON.stringify(okAddBody)}`);
       assert.equal(revokeRpcCount, 1);
       assert.equal(
-        loadBackendState().teamAccess.some((m) => m.email === 'staff.ops@bernos.test'),
+        mockTeamMembersTable.some((m) => m.email === 'staff.ops@bernos.test'),
         true
       );
 
@@ -2952,4 +3512,5 @@ describe('Express custom backend routes', () => {
     }
   });
 });
+
 

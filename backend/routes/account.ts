@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
+  anonymizeUserDataOnAccountDeleteRepo,
+  appendAuditRepo,
+  listActiveOrdersForUserRepo,
+} from '../services/repo.ts';
+import {
   deleteSupabaseAuthUserAndUserData,
   syncSupabaseTeamClaims,
 } from '../services/supabase.ts';
-import {
-  appendAuditLog,
-  loadBackendState,
-  saveBackendStateStrictly,
-} from '../store.ts';
 
 export function createAccountRouter(
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>
@@ -53,13 +53,7 @@ export function createAccountRouter(
         return;
       }
 
-      const state = loadBackendState();
-      const activeOrders = state.orders.filter(
-        (order) =>
-          order.buyerUid === caller.uid &&
-          order.status !== 'COMPLETED' &&
-          order.status !== 'CANCELLED'
-      );
+      const activeOrders = await listActiveOrdersForUserRepo(caller.uid);
       if (activeOrders.length > 0) {
         res.status(409).json({
           code: 'ACTIVE_ORDERS_PRESENT',
@@ -71,46 +65,19 @@ export function createAccountRouter(
       }
 
       const now = Date.now();
-      let scrubbedOrders = 0;
+      const scrubbedOrders = await anonymizeUserDataOnAccountDeleteRepo(
+        caller.uid,
+        caller.email,
+        now
+      );
 
-      state.orders = state.orders.map((order) => {
-        if (order.buyerUid !== caller.uid) return order;
-        if (order.status !== 'COMPLETED' && order.status !== 'CANCELLED') return order;
-        scrubbedOrders += 1;
-        const next = { ...order };
-        next.buyerUid = 'deleted-user';
-        next.customerName = 'Deleted Customer';
-        next.email = 'deleted@redacted.local';
-        delete next.customerPhone;
-        next.shippingAddress = 'Redacted upon account deletion';
-        delete next.deliveryNote;
-        delete next.deliveryCoordinates;
-        next.updatedAtMs = now;
-        return next;
-      });
-
-      state.waitlist = state.waitlist.filter((entry) => entry.userId !== caller.uid);
-
-      if (caller.email) {
-        const normalized = caller.email.toLowerCase();
-        state.teamAccess = state.teamAccess.filter(
-          (entry) => entry.email.toLowerCase() !== normalized
-        );
-        state.teamInvites = state.teamInvites.map((inv) =>
-          inv.email.toLowerCase() === normalized && !inv.revokedAtMs
-            ? { ...inv, revokedAtMs: now }
-            : inv
-        );
-      }
-
-      appendAuditLog(state, {
+      await appendAuditRepo({
         action: 'ACCOUNT_DELETED',
         actorUid: 'deleted-user',
         actorLabel: 'self-service-erasure',
         targetId: caller.uid,
         summary: `User requested account deletion; anonymized ${scrubbedOrders} finalized order record(s) and pruned waitlist state.`,
       });
-      await saveBackendStateStrictly(state);
 
       await deleteSupabaseAuthUserAndUserData(caller.uid);
 

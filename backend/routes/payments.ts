@@ -1,4 +1,5 @@
 import express, { Router, type RequestHandler } from 'express';
+import type { ProductItem } from '../../shared/catalog.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import { reportBackendError } from '../middleware/logger.ts';
 import {
@@ -23,29 +24,38 @@ import {
   generateServerVerificationCode,
   resolveServerDeliveryQuote,
 } from '../services/orderRules.ts';
-import { getResolvedShopsState, resolveBranchInfo } from '../services/shops.ts';
-import type { ProductItem } from '../../shared/catalog.ts';
 import {
-  reserveAndDecrementStock,
-  restoreStockForLines,
-} from '../services/stock.ts';
-import { isSupabaseBackendConfigured } from '../services/supabase.ts';
-import {
-  cancelOrderViaSupabaseRpc,
-  commitOrderViaSupabaseRpc,
-} from '../services/supabaseStore.ts';
+  appendAuditRepo,
+  cancelAtomicOrderRepo,
+  commitAtomicOrderRepo,
+  deleteInProgressIdempotencyRepo,
+  findIdempotencyRepo,
+  findOrderByBraintreeRefRepo,
+  findOrderByIdempotencyKeyRepo,
+  findOrderByIdOrNumberRepo,
+  findOrderByNumberCaseInsensitiveRepo,
+  findWaitlistByUserIdRepo,
+  getResolvedShopsStateRepo,
+  resolveBranchInfoRepo,
+  updateIdempotencyStatusByOrderIdRepo,
+  upsertIdempotencyRepo,
+  upsertOrderRepo,
+} from '../services/repo.ts';
 import {
   resolveExtraCatalogProducts,
   resolvePublicOrigin,
   sanitizeShortText,
 } from '../services/utils.ts';
-import {
-  appendAuditLog,
-  loadBackendState,
-  saveBackendStateLocally,
-  saveBackendStateStrictly,
-  type ServerOrderRecord,
-} from '../store.ts';
+import type { ServerOrderRecord } from '../store.ts';
+
+async function generateUniqueOrderNumber(): Promise<string> {
+  for (let i = 0; i < 4; i++) {
+    const candidate = generateServerOrderNumber(new Set());
+    const collision = await findOrderByNumberCaseInsensitiveRepo(candidate);
+    if (!collision) return candidate;
+  }
+  return generateServerOrderNumber(new Set());
+}
 
 export function createPaymentsRouter(params: {
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>;
@@ -56,13 +66,12 @@ export function createPaymentsRouter(params: {
   const { auth, paymentTokenLimiter, guestOrderLimiter, disableEmailSend } = params;
   const router = Router();
 
-  router.get('/payments/config', (req, res) => {
-    const state = loadBackendState();
+  router.get('/payments/config', async (req, res) => {
     const requestedBranchId = sanitizeShortText(req.query.branchId, 64);
     const branchInfo = requestedBranchId
-      ? resolveBranchInfo(state, requestedBranchId, true)
-      : (() => {
-          const shops = getResolvedShopsState(state);
+      ? await resolveBranchInfoRepo(requestedBranchId, true)
+      : await (async () => {
+          const shops = await getResolvedShopsStateRepo();
           return {
             branchId: shops.activeShop.id,
             branchName: shops.activeShop.shortLabel,
@@ -108,10 +117,6 @@ export function createPaymentsRouter(params: {
     }
   });
 
-  // Order-First Safe Checkout:
-  // - Requires Idempotency-Key and reserves lock synchronously before any await
-  // - Never cancels/restocks on gateway timeout/error; reconciles or recovers via Braintree search(orderId)
-  // - Never exposes raw internal err.message or verificationCode/PII on replays
   router.post(
     '/payments/braintree/checkout',
     guestOrderLimiter,
@@ -171,8 +176,7 @@ export function createPaymentsRouter(params: {
         return;
       }
 
-      const state = loadBackendState();
-      const branchInfo = resolveBranchInfo(state, body.branchId, true);
+      const branchInfo = await resolveBranchInfoRepo(body.branchId, true);
       const quote = resolveServerDeliveryQuote({
         fulfillmentType,
         shopCoordinates: branchInfo.coordinates,
@@ -187,18 +191,10 @@ export function createPaymentsRouter(params: {
         return;
       }
 
-      const existingIdemp = state.idempotencyRecords.find(
-        (rec) => rec.key === rawIdempotencyKey && rec.route === 'braintree'
-      );
-      const existingOrder =
-        (existingIdemp
-          ? state.orders.find((o) => o.id === existingIdemp.orderId)
-          : undefined) ??
-        state.orders.find(
-          (o) =>
-            o.idempotencyKey === rawIdempotencyKey &&
-            o.paymentMethod === 'PAYPAL_BRAINTREE'
-        );
+      const existingIdemp = await findIdempotencyRepo(rawIdempotencyKey, 'braintree');
+      const existingOrder = existingIdemp
+        ? await findOrderByIdOrNumberRepo(existingIdemp.orderId)
+        : await findOrderByIdempotencyKeyRepo(rawIdempotencyKey, 'PAYPAL_BRAINTREE');
 
       if (existingIdemp?.status === 'IN_PROGRESS') {
         res.status(409).json({
@@ -251,22 +247,16 @@ export function createPaymentsRouter(params: {
           return;
         }
 
-        if (existingIdemp) {
-          existingIdemp.status = 'IN_PROGRESS';
-          existingIdemp.updatedAtMs = now;
-        } else {
-          state.idempotencyRecords.unshift({
-            key: rawIdempotencyKey,
-            route: 'braintree',
-            orderId: existingOrder.id,
-            buyerUid,
-            email,
-            createdAtMs: now,
-            updatedAtMs: now,
-            status: 'IN_PROGRESS',
-          });
-        }
-        saveBackendStateLocally(state);
+        await upsertIdempotencyRepo({
+          key: rawIdempotencyKey,
+          route: 'braintree',
+          orderId: existingOrder.id,
+          buyerUid,
+          email,
+          createdAtMs: existingIdemp?.createdAtMs ?? now,
+          updatedAtMs: now,
+          status: 'IN_PROGRESS',
+        });
 
         try {
           const foundTx = existingOrder.braintreeTransactionId
@@ -275,28 +265,23 @@ export function createPaymentsRouter(params: {
 
           if (foundTx) {
             const cls = classifyBraintreeTransactionStatus(foundTx.status);
-            const freshState = loadBackendState();
-            const orderIdx = freshState.orders.findIndex((o) => o.id === existingOrder.id);
-            const idRec = freshState.idempotencyRecords.find(
-              (r) => r.key === rawIdempotencyKey && r.route === 'braintree'
-            );
-
             if (cls === 'PAID') {
               const settledAt = Date.now();
               const updatedOrder: ServerOrderRecord = {
-                ...(orderIdx >= 0 ? freshState.orders[orderIdx]! : existingOrder),
+                ...existingOrder,
                 paymentStatus: 'PAID',
                 braintreeTransactionId: foundTx.id,
                 braintreePaymentInstrument: foundTx.paymentInstrumentType || 'braintree',
                 paidAtMs: settledAt,
                 updatedAtMs: settledAt,
               };
-              if (orderIdx >= 0) freshState.orders[orderIdx] = updatedOrder;
-              if (idRec) {
-                idRec.status = 'COMPLETED';
-                idRec.updatedAtMs = settledAt;
-              }
-              appendAuditLog(freshState, {
+              await upsertOrderRepo(updatedOrder);
+              await updateIdempotencyStatusByOrderIdRepo(
+                updatedOrder.id,
+                'COMPLETED',
+                settledAt
+              );
+              await appendAuditRepo({
                 action: 'BRAINTREE_PAYMENT_SUCCEEDED',
                 actorUid: updatedOrder.buyerUid,
                 actorLabel: isVerifiedCaller
@@ -306,8 +291,6 @@ export function createPaymentsRouter(params: {
                 branchId: updatedOrder.branchId,
                 summary: `Recovered PayPal Braintree settlement for ${updatedOrder.orderNumber} via orderId lookup`,
               });
-              saveBackendStateLocally(freshState);
-              await saveBackendStateStrictly(freshState);
 
               void sendOrderConfirmationEmail({
                 order: updatedOrder,
@@ -328,38 +311,19 @@ export function createPaymentsRouter(params: {
             }
 
             if (cls === 'CANCELLED') {
-              const lines = existingOrder.items.map((item) => ({
-                productId: item.productId,
-                size: item.size,
-                quantity: item.quantity,
-              }));
               const cancelNow = Date.now();
-              if (isSupabaseBackendConfigured()) {
-                await cancelOrderViaSupabaseRpc({
-                  orderIdOrNumber: existingOrder.id,
-                  nextPaymentStatus: 'CANCELLED',
-                  cancelledBy: 'braintree-gateway',
-                  cancelReason: 'Payment gateway declined',
-                  nowMs: cancelNow,
-                });
-              }
-              if (orderIdx >= 0 && freshState.orders[orderIdx]!.status !== 'CANCELLED') {
-                restoreStockForLines(freshState, lines);
-                freshState.orders[orderIdx] = {
-                  ...freshState.orders[orderIdx]!,
-                  status: 'CANCELLED',
-                  paymentStatus: 'CANCELLED',
-                  braintreeTransactionId: foundTx.id,
-                  cancelReason: 'Payment gateway declined',
-                  updatedAtMs: cancelNow,
-                  cancelledAtMs: cancelNow,
-                };
-              }
-              if (idRec) {
-                idRec.status = 'FAILED';
-                idRec.updatedAtMs = cancelNow;
-              }
-              await saveBackendStateStrictly(freshState);
+              await cancelAtomicOrderRepo({
+                orderIdOrNumber: existingOrder.id,
+                nextPaymentStatus: 'CANCELLED',
+                cancelledBy: 'braintree-gateway',
+                cancelReason: 'Payment gateway declined',
+                nowMs: cancelNow,
+              });
+              await updateIdempotencyStatusByOrderIdRepo(
+                existingOrder.id,
+                'FAILED',
+                cancelNow
+              );
 
               const paymentMode = getBraintreePaymentConfig().mode;
               res.status(402).json({
@@ -399,44 +363,20 @@ export function createPaymentsRouter(params: {
             },
           });
 
-          const freshState = loadBackendState();
-          const orderIdx = freshState.orders.findIndex((o) => o.id === existingOrder.id);
-          const idRec = freshState.idempotencyRecords.find(
-            (r) => r.key === rawIdempotencyKey && r.route === 'braintree'
-          );
-
           if (!saleResult.success || !saleResult.transaction?.id) {
-            const lines = existingOrder.items.map((item) => ({
-              productId: item.productId,
-              size: item.size,
-              quantity: item.quantity,
-            }));
             const cancelNow = Date.now();
-            if (isSupabaseBackendConfigured()) {
-              await cancelOrderViaSupabaseRpc({
-                orderIdOrNumber: existingOrder.id,
-                nextPaymentStatus: 'CANCELLED',
-                cancelledBy: 'braintree-gateway',
-                cancelReason: 'Payment gateway declined',
-                nowMs: cancelNow,
-              });
-            }
-            if (orderIdx >= 0 && freshState.orders[orderIdx]!.status !== 'CANCELLED') {
-              restoreStockForLines(freshState, lines);
-              freshState.orders[orderIdx] = {
-                ...freshState.orders[orderIdx]!,
-                status: 'CANCELLED',
-                paymentStatus: 'CANCELLED',
-                cancelReason: 'Payment gateway declined',
-                updatedAtMs: cancelNow,
-                cancelledAtMs: cancelNow,
-              };
-            }
-            if (idRec) {
-              idRec.status = 'FAILED';
-              idRec.updatedAtMs = cancelNow;
-            }
-            await saveBackendStateStrictly(freshState);
+            await cancelAtomicOrderRepo({
+              orderIdOrNumber: existingOrder.id,
+              nextPaymentStatus: 'CANCELLED',
+              cancelledBy: 'braintree-gateway',
+              cancelReason: 'Payment gateway declined',
+              nowMs: cancelNow,
+            });
+            await updateIdempotencyStatusByOrderIdRepo(
+              existingOrder.id,
+              'FAILED',
+              cancelNow
+            );
 
             const paymentMode = getBraintreePaymentConfig().mode;
             res.status(402).json({
@@ -455,19 +395,20 @@ export function createPaymentsRouter(params: {
           const braintreePaymentInstrument =
             saleResult.transaction.paymentInstrumentType || 'braintree';
           const completedRecord: ServerOrderRecord = {
-            ...(orderIdx >= 0 ? freshState.orders[orderIdx]! : existingOrder),
+            ...existingOrder,
             paymentStatus: 'PAID',
             braintreeTransactionId,
             braintreePaymentInstrument,
             paidAtMs: settledAt,
             updatedAtMs: settledAt,
           };
-          if (orderIdx >= 0) freshState.orders[orderIdx] = completedRecord;
-          if (idRec) {
-            idRec.status = 'COMPLETED';
-            idRec.updatedAtMs = settledAt;
-          }
-          appendAuditLog(freshState, {
+          await upsertOrderRepo(completedRecord);
+          await updateIdempotencyStatusByOrderIdRepo(
+            completedRecord.id,
+            'COMPLETED',
+            settledAt
+          );
+          await appendAuditRepo({
             action: 'BRAINTREE_PAYMENT_SUCCEEDED',
             actorUid: completedRecord.buyerUid,
             actorLabel: isVerifiedCaller
@@ -477,7 +418,6 @@ export function createPaymentsRouter(params: {
             branchId: completedRecord.branchId,
             summary: `PayPal Braintree settled ${completedRecord.orderNumber} on retry`,
           });
-          await saveBackendStateStrictly(freshState);
 
           void sendOrderConfirmationEmail({
             order: completedRecord,
@@ -495,19 +435,16 @@ export function createPaymentsRouter(params: {
           });
           return;
         } catch (err) {
-          const freshState = loadBackendState();
-          const orderIdx = freshState.orders.findIndex((o) => o.id === existingOrder.id);
-          if (orderIdx >= 0) {
-            freshState.orders[orderIdx]!.updatedAtMs = Date.now();
-          }
-          const idRec = freshState.idempotencyRecords.find(
-            (r) => r.key === rawIdempotencyKey && r.route === 'braintree'
-          );
-          if (idRec) {
-            idRec.status = 'PENDING_GATEWAY';
-            idRec.updatedAtMs = Date.now();
-          }
-          await saveBackendStateStrictly(freshState).catch(() => {});
+          const errNow = Date.now();
+          await upsertOrderRepo({
+            ...existingOrder,
+            updatedAtMs: errNow,
+          }).catch(() => {});
+          await updateIdempotencyStatusByOrderIdRepo(
+            existingOrder.id,
+            'PENDING_GATEWAY',
+            errNow
+          ).catch(() => {});
 
           void reportBackendError(err, {
             requestId: (req as { requestId?: string }).requestId,
@@ -522,9 +459,9 @@ export function createPaymentsRouter(params: {
         }
       }
 
-      // Brand-new checkout: reserve idempotency lock synchronously BEFORE any await
+      // Brand-new checkout: reserve idempotency lock BEFORE gateway/stock work
       const orderId = generateServerOrderId();
-      state.idempotencyRecords.unshift({
+      await upsertIdempotencyRepo({
         key: rawIdempotencyKey,
         route: 'braintree',
         orderId,
@@ -534,13 +471,8 @@ export function createPaymentsRouter(params: {
         updatedAtMs: now,
         status: 'IN_PROGRESS',
       });
-      if (state.idempotencyRecords.length > 500) {
-        state.idempotencyRecords.length = 500;
-      }
-      saveBackendStateLocally(state);
 
       let pendingOrderCommitted = false;
-      let reservationLines: Array<{ productId: string; size: string; quantity: number }> = [];
       let extraProducts: ProductItem[] = [];
 
       try {
@@ -574,7 +506,6 @@ export function createPaymentsRouter(params: {
           return;
         }
 
-        const freshState = loadBackendState();
         const exclusiveProducts = findExclusiveProductsInOrder(rawItems, extraProducts);
         let callerForExclusive = caller;
         if (exclusiveProducts.length > 0 && req.headers.authorization) {
@@ -588,8 +519,13 @@ export function createPaymentsRouter(params: {
           }
           callerForExclusive = strictCaller;
         }
+
+        const waitlistEntry =
+          callerForExclusive?.isVerified
+            ? await findWaitlistByUserIdRepo(callerForExclusive.uid)
+            : null;
         const exclusiveCheck = checkExclusiveOrderAccess({
-          state: freshState,
+          waitlistEntry,
           caller: callerForExclusive,
           rawItems,
           extraProducts,
@@ -603,22 +539,14 @@ export function createPaymentsRouter(params: {
           return;
         }
 
-        reservationLines = pricing.items.map((item) => ({
+        const reservationLines = pricing.items.map((item) => ({
           productId: item.productId,
           size: item.size,
           quantity: item.quantity,
         }));
 
-        const existingNumbers = new Set(freshState.orders.map((o) => o.orderNumber));
-        const existingCodes = new Set(freshState.orders.map((o) => o.verificationCode));
-        const existingIds = new Set(freshState.orders.map((o) => o.id));
-        if (existingIds.has(orderId)) {
-          res.status(409).json({ error: 'Order ID collision detected. Please retry.' });
-          return;
-        }
-
-        const orderNumber = generateServerOrderNumber(existingNumbers);
-        const verificationCode = generateServerVerificationCode(existingCodes);
+        const orderNumber = await generateUniqueOrderNumber();
+        const verificationCode = generateServerVerificationCode(new Set());
         const createdAtMs = Date.now();
 
         const pendingRecord: ServerOrderRecord = {
@@ -652,6 +580,9 @@ export function createPaymentsRouter(params: {
           total: pricing.total,
           currency: 'USD',
           ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
+          ...(exclusiveCheck.exclusiveClaim
+            ? { exclusiveClaim: exclusiveCheck.exclusiveClaim }
+            : {}),
           items: pricing.items,
           status: 'CONFIRMED',
           createdAtMs,
@@ -660,58 +591,65 @@ export function createPaymentsRouter(params: {
           idempotencyKey: rawIdempotencyKey,
         };
 
-        if (isSupabaseBackendConfigured()) {
-          let rpcOutcome;
-          try {
-            rpcOutcome = await commitOrderViaSupabaseRpc({
-              idempotencyKey: rawIdempotencyKey,
-              route: 'braintree',
-              idempotencyStatus: 'PENDING_GATEWAY',
-              order: pendingRecord,
-              lines: reservationLines,
-              extraProducts,
-              auditEntry: null,
-            });
-          } catch {
-            res.status(503).json({
-              code: 'DATABASE_TX_UNAVAILABLE',
-              error: 'Order database transaction unavailable. Please retry in a moment.',
-            });
-            return;
-          }
-          if (rpcOutcome.ok === false) {
-            if (rpcOutcome.code === 'INSUFFICIENT_STOCK') {
-              res.status(409).json({
-                error: `Insufficient stock for ${rpcOutcome.productId}: requested ${rpcOutcome.requested}, ${rpcOutcome.available} remaining.`,
-              });
-              return;
-            }
-            if (rpcOutcome.code === 'DUPLICATE_ORDER_SUBMISSION') {
-              res.status(409).json({
-                code: 'CHECKOUT_IN_PROGRESS',
-                error: 'Duplicate checkout submission detected for this Idempotency-Key.',
-              });
-              return;
-            }
-            res.status(500).json({
-              code: 'ORDER_PERSISTENCE_FAILED',
-              error: 'Could not reserve stock and commit checkout order.',
-            });
-            return;
-          }
-        }
-
-        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
-        if (stockCheck.ok === false) {
-          res.status(409).json({
-            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
+        let rpcOutcome;
+        try {
+          rpcOutcome = await commitAtomicOrderRepo({
+            idempotencyKey: rawIdempotencyKey,
+            route: 'braintree',
+            idempotencyStatus: 'PENDING_GATEWAY',
+            order: pendingRecord,
+            lines: reservationLines,
+            extraProducts,
+            exclusiveClaim: exclusiveCheck.exclusiveClaim ?? null,
+            auditEntry: null,
+          });
+        } catch {
+          res.status(503).json({
+            code: 'DATABASE_TX_UNAVAILABLE',
+            error: 'Order database transaction unavailable. Please retry in a moment.',
           });
           return;
         }
 
-        freshState.orders.unshift(pendingRecord);
+        if (rpcOutcome.ok === false) {
+          if (rpcOutcome.code === 'INSUFFICIENT_STOCK') {
+            res.status(409).json({
+              error: `Insufficient stock for ${rpcOutcome.productId}: requested ${rpcOutcome.requested}, ${rpcOutcome.available} remaining.`,
+            });
+            return;
+          }
+          if (rpcOutcome.code === 'DUPLICATE_ORDER_SUBMISSION') {
+            res.status(409).json({
+              code: 'CHECKOUT_IN_PROGRESS',
+              error: 'Duplicate checkout submission detected for this Idempotency-Key.',
+            });
+            return;
+          }
+          if (
+            rpcOutcome.code === 'EXCLUSIVE_ACCESS_REQUIRED' ||
+            rpcOutcome.code === 'EXCLUSIVE_INVITE_EXPIRED' ||
+            rpcOutcome.code === 'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+          ) {
+            res.status(403).json({
+              code: rpcOutcome.code,
+              productIds: exclusiveProducts.map((p) => p.id),
+              error:
+                rpcOutcome.code === 'EXCLUSIVE_INVITE_EXPIRED'
+                  ? 'Your exclusive drop invitation has expired.'
+                  : rpcOutcome.code === 'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+                    ? 'Your Drop 002 allocation quota has been reached.'
+                    : 'An active Drop 002 waitlist invitation is required for exclusive items.',
+            });
+            return;
+          }
+          res.status(500).json({
+            code: 'ORDER_PERSISTENCE_FAILED',
+            error: 'Could not reserve stock and commit checkout order.',
+          });
+          return;
+        }
+
         pendingOrderCommitted = true;
-        saveBackendStateLocally(freshState);
 
         const nameParts = customerName.split(/\s+/).filter(Boolean);
         const firstName = nameParts[0] || customerName;
@@ -738,39 +676,16 @@ export function createPaymentsRouter(params: {
             },
           });
 
-          const postState = loadBackendState();
-          const orderIdx = postState.orders.findIndex((o) => o.id === orderId);
-          const idRec = postState.idempotencyRecords.find(
-            (r) => r.key === rawIdempotencyKey && r.route === 'braintree' && r.orderId === orderId
-          );
-
           if (!saleResult.success || !saleResult.transaction?.id) {
             const declineNow = Date.now();
-            if (isSupabaseBackendConfigured()) {
-              await cancelOrderViaSupabaseRpc({
-                orderIdOrNumber: orderId,
-                nextPaymentStatus: 'CANCELLED',
-                cancelledBy: 'braintree-gateway',
-                cancelReason: 'Payment gateway declined',
-                nowMs: declineNow,
-              });
-            }
-            restoreStockForLines(postState, reservationLines, extraProducts);
-            if (orderIdx >= 0) {
-              postState.orders[orderIdx] = {
-                ...postState.orders[orderIdx]!,
-                status: 'CANCELLED',
-                paymentStatus: 'CANCELLED',
-                cancelReason: 'Payment gateway declined',
-                updatedAtMs: declineNow,
-                cancelledAtMs: declineNow,
-              };
-            }
-            if (idRec) {
-              idRec.status = 'FAILED';
-              idRec.updatedAtMs = declineNow;
-            }
-            await saveBackendStateStrictly(postState);
+            await cancelAtomicOrderRepo({
+              orderIdOrNumber: orderId,
+              nextPaymentStatus: 'CANCELLED',
+              cancelledBy: 'braintree-gateway',
+              cancelReason: 'Payment gateway declined',
+              nowMs: declineNow,
+            });
+            await updateIdempotencyStatusByOrderIdRepo(orderId, 'FAILED', declineNow);
 
             const paymentMode = getBraintreePaymentConfig().mode;
             res.status(402).json({
@@ -790,7 +705,7 @@ export function createPaymentsRouter(params: {
           const settledAt = Date.now();
 
           const completedRecord: ServerOrderRecord = {
-            ...(orderIdx >= 0 ? postState.orders[orderIdx]! : pendingRecord),
+            ...pendingRecord,
             paymentStatus: 'PAID',
             braintreeTransactionId,
             braintreePaymentInstrument,
@@ -798,17 +713,9 @@ export function createPaymentsRouter(params: {
             updatedAtMs: settledAt,
           };
 
-          if (orderIdx >= 0) {
-            postState.orders[orderIdx] = completedRecord;
-          } else {
-            postState.orders.unshift(completedRecord);
-          }
-          if (idRec) {
-            idRec.status = 'COMPLETED';
-            idRec.updatedAtMs = settledAt;
-          }
-
-          appendAuditLog(postState, {
+          await upsertOrderRepo(completedRecord);
+          await updateIdempotencyStatusByOrderIdRepo(orderId, 'COMPLETED', settledAt);
+          await appendAuditRepo({
             action: 'BRAINTREE_PAYMENT_SUCCEEDED',
             actorUid: completedRecord.buyerUid,
             actorLabel: isVerifiedCaller
@@ -818,7 +725,6 @@ export function createPaymentsRouter(params: {
             branchId: branchInfo.branchId,
             summary: `PayPal Braintree settled ${completedRecord.orderNumber} [${branchInfo.branchName}] ($${completedRecord.total.toFixed(2)} goods${completedRecord.driverDeliveryFee > 0 ? ` · $${completedRecord.driverDeliveryFee.toFixed(2)} driver fee separate` : ''})`,
           });
-          await saveBackendStateStrictly(postState);
 
           void sendOrderConfirmationEmail({
             order: completedRecord,
@@ -835,25 +741,18 @@ export function createPaymentsRouter(params: {
             },
           });
         } catch (err) {
-          // Gateway exception/timeout: DO NOT cancel or restock! Leave PENDING_BRAINTREE so retry / reconciliation resolves safely.
-          const errState = loadBackendState();
-          const orderIdx = errState.orders.findIndex((o) => o.id === orderId);
-          if (orderIdx >= 0) {
-            errState.orders[orderIdx] = {
-              ...errState.orders[orderIdx]!,
-              status: 'CONFIRMED',
-              paymentStatus: 'PENDING_BRAINTREE',
-              updatedAtMs: Date.now(),
-            };
-          }
-          const idRec = errState.idempotencyRecords.find(
-            (r) => r.key === rawIdempotencyKey && r.route === 'braintree' && r.orderId === orderId
-          );
-          if (idRec) {
-            idRec.status = 'PENDING_GATEWAY';
-            idRec.updatedAtMs = Date.now();
-          }
-          await saveBackendStateStrictly(errState).catch(() => {});
+          const errNow = Date.now();
+          await upsertOrderRepo({
+            ...pendingRecord,
+            status: 'CONFIRMED',
+            paymentStatus: 'PENDING_BRAINTREE',
+            updatedAtMs: errNow,
+          }).catch(() => {});
+          await updateIdempotencyStatusByOrderIdRepo(
+            orderId,
+            'PENDING_GATEWAY',
+            errNow
+          ).catch(() => {});
 
           void reportBackendError(err, {
             requestId: (req as { requestId?: string }).requestId,
@@ -867,18 +766,11 @@ export function createPaymentsRouter(params: {
         }
       } finally {
         if (!pendingOrderCommitted) {
-          const rollbackState = loadBackendState();
-          const idx = rollbackState.idempotencyRecords.findIndex(
-            (rec) =>
-              rec.key === rawIdempotencyKey &&
-              rec.route === 'braintree' &&
-              rec.orderId === orderId &&
-              rec.status === 'IN_PROGRESS'
-          );
-          if (idx >= 0) {
-            rollbackState.idempotencyRecords.splice(idx, 1);
-            saveBackendStateLocally(rollbackState);
-          }
+          await deleteInProgressIdempotencyRepo(
+            rawIdempotencyKey,
+            'braintree',
+            orderId
+          ).catch(() => {});
         }
       }
     }
@@ -927,49 +819,30 @@ export function createPaymentsRouter(params: {
               : undefined;
 
         if (txId || txOrderId) {
-          const state = loadBackendState();
-          const idx = state.orders.findIndex(
-            (item) =>
-              (txId && item.braintreeTransactionId === txId) ||
-              (txOrderId && item.orderNumber === txOrderId)
-          );
-          if (idx >= 0) {
-            const prev = state.orders[idx]!;
+          const prev = await findOrderByBraintreeRefRepo(txId, txOrderId);
+          if (prev) {
             const now = Date.now();
             if (kind.includes('dispute_opened') || kind.includes('settlement_declined')) {
               const shouldCancelAndRestock =
                 prev.status !== 'CANCELLED' && prev.status !== 'COMPLETED';
               if (shouldCancelAndRestock) {
-                restoreStockForLines(
-                  state,
-                  prev.items.map((item) => ({
-                    productId: item.productId,
-                    size: item.size,
-                    quantity: item.quantity,
-                  }))
-                );
+                await cancelAtomicOrderRepo({
+                  orderIdOrNumber: prev.id,
+                  nextPaymentStatus: 'CANCELLED',
+                  cancelledBy: 'braintree-webhook',
+                  cancelReason: `Braintree ${kind}`,
+                  nowMs: now,
+                });
+              } else {
+                await upsertOrderRepo({
+                  ...prev,
+                  ...(txId && !prev.braintreeTransactionId ? { braintreeTransactionId: txId } : {}),
+                  paymentStatus: 'CANCELLED',
+                  updatedAtMs: now,
+                });
               }
-              state.orders[idx] = {
-                ...prev,
-                ...(txId && !prev.braintreeTransactionId ? { braintreeTransactionId: txId } : {}),
-                paymentStatus: 'CANCELLED',
-                ...(shouldCancelAndRestock
-                  ? {
-                      status: 'CANCELLED',
-                      cancelledAtMs: now,
-                      cancelledBy: 'braintree-webhook',
-                      cancelReason: `Braintree ${kind}`,
-                    }
-                  : {}),
-                updatedAtMs: now,
-              };
-              for (const idRec of state.idempotencyRecords) {
-                if (idRec.orderId === prev.id && idRec.status !== 'FAILED') {
-                  idRec.status = 'FAILED';
-                  idRec.updatedAtMs = now;
-                }
-              }
-              appendAuditLog(state, {
+              await updateIdempotencyStatusByOrderIdRepo(prev.id, 'FAILED', now);
+              await appendAuditRepo({
                 action: 'BRAINTREE_WEBHOOK_DISPUTED',
                 actorUid: prev.buyerUid,
                 actorLabel: 'braintree-webhook',
@@ -977,14 +850,13 @@ export function createPaymentsRouter(params: {
                 branchId: prev.branchId,
                 summary: `Braintree webhook (${kind}) flagged ${prev.orderNumber}${shouldCancelAndRestock ? ' (cancelled & restocked)' : ''}`,
               });
-              await saveBackendStateStrictly(state);
             } else if (kind.includes('settled') || kind.includes('disbursed')) {
               if (
                 prev.status === 'CANCELLED' ||
                 prev.paymentStatus === 'REFUNDED' ||
                 prev.paymentStatus === 'CANCELLED'
               ) {
-                appendAuditLog(state, {
+                await appendAuditRepo({
                   action: 'BRAINTREE_WEBHOOK_SETTLED',
                   actorUid: prev.buyerUid,
                   actorLabel: 'braintree-webhook',
@@ -992,9 +864,8 @@ export function createPaymentsRouter(params: {
                   branchId: prev.branchId,
                   summary: `Ignored late Braintree (${kind}) settlement for already ${prev.status}/${prev.paymentStatus} order ${prev.orderNumber}`,
                 });
-                await saveBackendStateStrictly(state);
               } else {
-                state.orders[idx] = {
+                await upsertOrderRepo({
                   ...prev,
                   ...(txId && !prev.braintreeTransactionId
                     ? { braintreeTransactionId: txId }
@@ -1002,14 +873,9 @@ export function createPaymentsRouter(params: {
                   paymentStatus: 'PAID',
                   paidAtMs: prev.paidAtMs ?? now,
                   updatedAtMs: now,
-                };
-                for (const idRec of state.idempotencyRecords) {
-                  if (idRec.orderId === prev.id) {
-                    idRec.status = 'COMPLETED';
-                    idRec.updatedAtMs = now;
-                  }
-                }
-                appendAuditLog(state, {
+                });
+                await updateIdempotencyStatusByOrderIdRepo(prev.id, 'COMPLETED', now);
+                await appendAuditRepo({
                   action: 'BRAINTREE_WEBHOOK_SETTLED',
                   actorUid: prev.buyerUid,
                   actorLabel: 'braintree-webhook',
@@ -1017,7 +883,6 @@ export function createPaymentsRouter(params: {
                   branchId: prev.branchId,
                   summary: `Braintree webhook (${kind}) confirmed settlement for ${prev.orderNumber}`,
                 });
-                await saveBackendStateStrictly(state);
               }
             }
           }

@@ -57,9 +57,7 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
       'BRANCH ADMIN · LONDON STUDIO'
     );
 
-    // Allowed branch & merchandising capabilities
-    assert.equal(branchAdmin.canManageCatalog, true);
-    assert.equal(branchAdmin.canManageStyledFits, true);
+    // Allowed branch capabilities
     assert.equal(branchAdmin.canViewWaitlist, true);
     assert.equal(branchAdmin.canManageTeam, true);
     assert.equal(branchAdmin.canViewFinancialMetrics, true);
@@ -70,14 +68,14 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
     assert.equal(branchAdmin.canModifyFinalizedOrders, true);
 
     // Strictly Root-Admin-only capabilities denied to Branch Admins
+    assert.equal(branchAdmin.canManageCatalog, false);
+    assert.equal(branchAdmin.canManageStyledFits, false);
     assert.equal(branchAdmin.canManageLookbook, false);
     assert.equal(branchAdmin.canManageShops, false);
     assert.equal(branchAdmin.canManageBranchAdmins, false);
     assert.equal(branchAdmin.canViewAllBranches, false);
 
     assert.deepEqual(branchAdmin.allowedTabs, [
-      'CATALOG',
-      'STYLED_FITS',
       'DISPATCH',
       'RECORDS',
       'WAITLIST',
@@ -88,7 +86,14 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
         isRootAdmin: false,
         branchId: 'london-shoreditch',
       }),
-      'CATALOG'
+      'DISPATCH'
+    );
+    assert.equal(
+      resolveStudioActiveTab('CATALOG', true, true, {
+        isRootAdmin: false,
+        branchId: 'london-shoreditch',
+      }),
+      'DISPATCH'
     );
   });
 
@@ -143,7 +148,7 @@ describe('Root Admin > Branch Admin > Team RBAC hierarchy', () => {
     );
     assert.equal(
       resolveStudioActiveTab('SHOPS', true, true, { isRootAdmin: false }),
-      'CATALOG'
+      'DISPATCH'
     );
     assert.equal(
       resolveStudioActiveTab('TEAM', true, true, { isRootAdmin: false }),

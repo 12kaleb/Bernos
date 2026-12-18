@@ -497,6 +497,49 @@ test('exclusive drops block non-top customers and allow verified top customers',
     true
   );
   assert.match(bagBlocked.blockingMessage ?? '', /Top Customers/);
+
+  // Invited buyer with 2 remaining drop units cannot exceed allocation across SKUs or bundles
+  const secondExclusiveTee = {
+    ...ALL_CLOTHES[1]!,
+    id: 'vault-tee',
+    name: 'VAULT ARCHIVE TEE',
+    isExclusive: true,
+    stock: 10,
+  };
+  const exclusiveSet = new Set([exclusiveHoodie.id, secondExclusiveTee.id]);
+  const withinQuota = canAddProductToBag({
+    product: secondExclusiveTee,
+    bag: [{ productId: exclusiveHoodie.id, size: 'L', quantity: 1 }],
+    statsMap: {},
+    hasExclusiveAccess: true,
+    remainingDropUnits: 2,
+    exclusiveProductIds: exclusiveSet,
+  });
+  assert.equal(withinQuota.allowed, true);
+
+  const overQuota = canAddProductToBag({
+    product: secondExclusiveTee,
+    bag: [{ productId: exclusiveHoodie.id, size: 'L', quantity: 2 }],
+    statsMap: {},
+    hasExclusiveAccess: true,
+    remainingDropUnits: 2,
+    exclusiveProductIds: exclusiveSet,
+  });
+  assert.equal(overQuota.allowed, false);
+  assert.equal(overQuota.reason, 'EXCLUSIVE_LOCKED');
+
+  const bagOverQuota = validateBagStock(
+    [
+      { productId: exclusiveHoodie.id, size: 'L', quantity: 1 },
+      { productId: secondExclusiveTee.id, size: 'M', quantity: 2 },
+    ],
+    [exclusiveHoodie, secondExclusiveTee, ...ALL_CLOTHES],
+    {},
+    true,
+    2
+  );
+  assert.equal(bagOverQuota.isValid, false);
+  assert.match(bagOverQuota.blockingMessage ?? '', /Drop allocation limit/);
 });
 
 test('per-size inventory enforces availability per garment size across add, bundle, and bag checks', () => {

@@ -7,6 +7,7 @@ export interface ProductReviewRecord {
   productId: string;
   userId: string;
   userName: string;
+  isStaff?: boolean;
   rating: number;
   comment: string;
   createdAtMs?: number;
@@ -47,15 +48,24 @@ export function buildProductReviewId(productId: string, userId: string): string 
   return `${safeProduct}__${safeUser}`.slice(0, 128);
 }
 
+function normalizeReviewerDisplayText(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function sanitizeReviewerName(
   displayName?: string | null,
   email?: string | null
 ): string {
-  const rawName = displayName?.trim();
+  const rawName = displayName ? normalizeReviewerDisplayText(displayName) : '';
   if (rawName && rawName.length >= 1) {
     return rawName.slice(0, REVIEW_USERNAME_MAX);
   }
-  const emailLocal = email?.split('@')[0]?.trim();
+  const emailLocalRaw = email?.split('@')[0];
+  const emailLocal = emailLocalRaw ? normalizeReviewerDisplayText(emailLocalRaw) : '';
   if (emailLocal && emailLocal.length >= 1) {
     return emailLocal.slice(0, REVIEW_USERNAME_MAX);
   }
@@ -115,7 +125,10 @@ export function parseProductReviewDoc(
 ): ProductReviewRecord | null {
   const productId = typeof data.productId === 'string' ? data.productId : '';
   const userId = typeof data.userId === 'string' ? data.userId : '';
-  const userName = typeof data.userName === 'string' ? data.userName.trim() : '';
+  const userName =
+    typeof data.userName === 'string'
+      ? normalizeReviewerDisplayText(data.userName)
+      : '';
   const comment = typeof data.comment === 'string' ? data.comment.trim() : '';
   const rating =
     typeof data.rating === 'number' && Number.isInteger(data.rating)
@@ -137,22 +150,35 @@ export function parseProductReviewDoc(
 
   const createdAtRaw = data.createdAt as { toMillis?: () => number } | undefined;
   const updatedAtRaw = data.updatedAt as { toMillis?: () => number } | undefined;
+  const createdAtMs =
+    typeof data.createdAtMs === 'number' && Number.isFinite(data.createdAtMs)
+      ? data.createdAtMs
+      : createdAtRaw && typeof createdAtRaw.toMillis === 'function'
+        ? createdAtRaw.toMillis()
+        : undefined;
+  const updatedAtMs =
+    typeof data.updatedAtMs === 'number' && Number.isFinite(data.updatedAtMs)
+      ? data.updatedAtMs
+      : updatedAtRaw && typeof updatedAtRaw.toMillis === 'function'
+        ? updatedAtRaw.toMillis()
+        : undefined;
+  const isStaff =
+    typeof data.isStaff === 'boolean'
+      ? data.isStaff
+      : typeof data.is_staff === 'boolean'
+        ? data.is_staff
+        : undefined;
 
   return {
     id: typeof data.id === 'string' && data.id ? data.id : docId,
     productId,
     userId,
     userName,
+    ...(isStaff !== undefined ? { isStaff } : {}),
     rating,
     comment,
-    createdAtMs:
-      createdAtRaw && typeof createdAtRaw.toMillis === 'function'
-        ? createdAtRaw.toMillis()
-        : undefined,
-    updatedAtMs:
-      updatedAtRaw && typeof updatedAtRaw.toMillis === 'function'
-        ? updatedAtRaw.toMillis()
-        : undefined,
+    createdAtMs,
+    updatedAtMs,
   };
 }
 

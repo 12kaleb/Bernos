@@ -5,15 +5,24 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { sendTeamInviteEmail } from '../services/email.ts';
-import { getCallerBranchId, resolveBranchInfo, sanitizeBranchId } from '../services/shops.ts';
+import {
+  appendAuditRepo,
+  deleteTeamMemberRepo,
+  findTeamInviteByTokenHashRepo,
+  findTeamMemberByEmailRepo,
+  getResolvedShopsStateRepo,
+  listTeamInvitesRepo,
+  listTeamMembersRepo,
+  resolveBranchInfoRepo,
+  revokePendingTeamInvitesForEmailRepo,
+  upsertTeamInviteRepo,
+  upsertTeamMemberRepo,
+} from '../services/repo.ts';
+import { getCallerBranchId, sanitizeBranchId } from '../services/shops.ts';
 import { syncSupabaseTeamClaims } from '../services/supabase.ts';
 import { resolvePublicOrigin, sanitizeShortText } from '../services/utils.ts';
 import {
-  appendAuditLog,
   DEFAULT_BACKEND_SHOP_ID,
-  loadBackendState,
-  saveBackendStateLocally,
-  saveBackendStateStrictly,
   type ServerTeamAccessEntry,
   type ServerTeamInviteRecord,
 } from '../store.ts';
@@ -65,14 +74,13 @@ export function createTeamRouter(params: {
   const { auth, inviteActionLimiter, rootAdminEmail, disableEmailSend } = params;
   const router = Router();
 
-  // Granular Team Roster Directory (replaces unsafe full-roster /api/team/sync overwrite)
-  router.get('/team/members', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/team/members', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
+    const allMembers = await listTeamMembersRepo();
     const callerBranchId = getCallerBranchId(caller);
     const requestedBranch = sanitizeBranchId(req.query.branchId);
 
-    const members = state.teamAccess.filter((member) => {
+    const members = allMembers.filter((member) => {
       const memberBranch = sanitizeBranchId(member.branchId) || DEFAULT_BACKEND_SHOP_ID;
       if (caller.isRootAdmin) {
         if (requestedBranch && requestedBranch !== 'all') {
@@ -122,17 +130,19 @@ export function createTeamRouter(params: {
       }
     }
 
-    const state = loadBackendState();
-    if (state.teamAccess.some((entry) => entry.email.toLowerCase() === email)) {
+    const existingMember = await findTeamMemberByEmailRepo(email);
+    if (existingMember) {
       res.status(409).json({
         error: 'A staff member with that email already exists. Use PATCH to update their role or status.',
       });
       return;
     }
 
-    const branchInfo = resolveBranchInfo(
-      state,
-      caller.isRootAdmin ? requestedBranch || state.activeShopId : callerBranchId
+    const shopsResolved = caller.isRootAdmin && !requestedBranch
+      ? await getResolvedShopsStateRepo()
+      : null;
+    const branchInfo = await resolveBranchInfoRepo(
+      caller.isRootAdmin ? requestedBranch || shopsResolved?.activeShopId : callerBranchId
     );
     const member: ServerTeamAccessEntry = {
       email,
@@ -160,8 +170,8 @@ export function createTeamRouter(params: {
       return;
     }
 
-    state.teamAccess.push(member);
-    appendAuditLog(state, {
+    await upsertTeamMemberRepo(member);
+    await appendAuditRepo({
       action: 'TEAM_MEMBER_ADDED',
       actorUid: caller.uid,
       actorLabel: caller.email || caller.uid,
@@ -169,7 +179,6 @@ export function createTeamRouter(params: {
       branchId: branchInfo.branchId,
       summary: `Added ${member.role} staff member ${email} to ${branchInfo.branchName}`,
     });
-    await saveBackendStateStrictly(state);
 
     res.status(201).json({ member });
   });
@@ -188,14 +197,12 @@ export function createTeamRouter(params: {
       return;
     }
 
-    const state = loadBackendState();
-    const idx = state.teamAccess.findIndex((entry) => entry.email.toLowerCase() === email);
-    if (idx < 0) {
+    const existing = await findTeamMemberByEmailRepo(email);
+    if (!existing) {
       res.status(404).json({ error: 'Team member not found.' });
       return;
     }
 
-    const existing = state.teamAccess[idx]!;
     const callerBranchId = getCallerBranchId(caller);
     const existingBranch = sanitizeBranchId(existing.branchId) || DEFAULT_BACKEND_SHOP_ID;
 
@@ -229,8 +236,7 @@ export function createTeamRouter(params: {
       typeof req.body?.name === 'string' && req.body.name.trim()
         ? sanitizeShortText(req.body.name, 80)
         : existing.name;
-    const branchInfo = resolveBranchInfo(
-      state,
+    const branchInfo = await resolveBranchInfoRepo(
       caller.isRootAdmin && req.body?.branchId ? req.body.branchId : existingBranch
     );
 
@@ -265,8 +271,8 @@ export function createTeamRouter(params: {
       return;
     }
 
-    state.teamAccess[idx] = updated;
-    appendAuditLog(state, {
+    await upsertTeamMemberRepo(updated);
+    await appendAuditRepo({
       action: 'TEAM_MEMBER_UPDATED',
       actorUid: caller.uid,
       actorLabel: caller.email || caller.uid,
@@ -274,7 +280,6 @@ export function createTeamRouter(params: {
       branchId: branchInfo.branchId,
       summary: `Updated ${email} (${updated.role} · ${updated.status} · ${branchInfo.branchName})`,
     });
-    await saveBackendStateStrictly(state);
 
     res.json({ member: updated });
   });
@@ -293,14 +298,12 @@ export function createTeamRouter(params: {
       return;
     }
 
-    const state = loadBackendState();
-    const idx = state.teamAccess.findIndex((entry) => entry.email.toLowerCase() === email);
-    if (idx < 0) {
+    const existing = await findTeamMemberByEmailRepo(email);
+    if (!existing) {
       res.status(404).json({ error: 'Team member not found.' });
       return;
     }
 
-    const existing = state.teamAccess[idx]!;
     const callerBranchId = getCallerBranchId(caller);
     const existingBranch = sanitizeBranchId(existing.branchId) || DEFAULT_BACKEND_SHOP_ID;
 
@@ -327,15 +330,10 @@ export function createTeamRouter(params: {
       return;
     }
 
-    state.teamAccess.splice(idx, 1);
     const now = Date.now();
-    for (const inv of state.teamInvites) {
-      if (inv.email.toLowerCase() === email && !inv.consumedAtMs && !inv.revokedAtMs) {
-        inv.revokedAtMs = now;
-      }
-    }
-
-    appendAuditLog(state, {
+    await deleteTeamMemberRepo(email);
+    await revokePendingTeamInvitesForEmailRepo(email, now);
+    await appendAuditRepo({
       action: 'TEAM_MEMBER_REMOVED',
       actorUid: caller.uid,
       actorLabel: caller.email || caller.uid,
@@ -343,12 +341,10 @@ export function createTeamRouter(params: {
       branchId: existingBranch,
       summary: `Removed ${existing.role} access for ${email} (${existing.branchName || existingBranch})`,
     });
-    await saveBackendStateStrictly(state);
 
     res.json({ ok: true });
   });
 
-  // Explicitly deprecate bulk roster overwrite endpoint so stale tabs cannot wipe staff
   router.post('/team/sync', auth.requireAdminAuth, (_req, res) => {
     res.status(410).json({
       error:
@@ -356,15 +352,14 @@ export function createTeamRouter(params: {
     });
   });
 
-  // List sanitized invite status summaries
-  router.get('/team/invites', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/team/invites', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
+    const allInvites = await listTeamInvitesRepo(500);
     const now = Date.now();
     const requestedBranch = sanitizeBranchId(req.query.branchId);
     const callerBranchId = getCallerBranchId(caller);
 
-    const invites = state.teamInvites
+    const invites = allInvites
       .filter((item) => {
         const itemBranch = sanitizeBranchId(item.branchId) || DEFAULT_BACKEND_SHOP_ID;
         if (caller.isRootAdmin) {
@@ -382,7 +377,6 @@ export function createTeamRouter(params: {
     res.json({ invites });
   });
 
-  // Create or re-issue single-use invitation link
   router.post(
     '/team/invites',
     inviteActionLimiter,
@@ -404,7 +398,6 @@ export function createTeamRouter(params: {
         return;
       }
 
-      const state = loadBackendState();
       const callerBranchId = getCallerBranchId(caller);
       const requestedBranchId = sanitizeBranchId(req.body?.branchId);
 
@@ -423,11 +416,8 @@ export function createTeamRouter(params: {
         }
       }
 
-      const existingAccessIdx = state.teamAccess.findIndex(
-        (entry) => entry.email.toLowerCase() === email
-      );
-      if (!caller.isRootAdmin && existingAccessIdx >= 0) {
-        const existingEntry = state.teamAccess[existingAccessIdx]!;
+      const existingEntry = await findTeamMemberByEmailRepo(email);
+      if (!caller.isRootAdmin && existingEntry) {
         const existingBranch = sanitizeBranchId(existingEntry.branchId) || DEFAULT_BACKEND_SHOP_ID;
         if (existingEntry.role === 'ADMIN' || existingBranch !== callerBranchId) {
           res.status(403).json({
@@ -437,43 +427,25 @@ export function createTeamRouter(params: {
         }
       }
 
-      const branchInfo = resolveBranchInfo(
-        state,
-        caller.isRootAdmin ? requestedBranchId || state.activeShopId : callerBranchId
+      const shopsResolved = caller.isRootAdmin && !requestedBranchId
+        ? await getResolvedShopsStateRepo()
+        : null;
+      const branchInfo = await resolveBranchInfoRepo(
+        caller.isRootAdmin ? requestedBranchId || shopsResolved?.activeShopId : callerBranchId
       );
       const now = Date.now();
 
-      if (existingAccessIdx >= 0) {
-        state.teamAccess[existingAccessIdx] = {
-          email,
-          name,
-          role,
-          status: 'ACTIVE',
-          branchId: branchInfo.branchId,
-          branchName: branchInfo.branchName,
-          updatedAtMs: now,
-        };
-      } else {
-        state.teamAccess.push({
-          email,
-          name,
-          role,
-          status: 'ACTIVE',
-          branchId: branchInfo.branchId,
-          branchName: branchInfo.branchName,
-          updatedAtMs: now,
-        });
-      }
+      await upsertTeamMemberRepo({
+        email,
+        name,
+        role,
+        status: 'ACTIVE',
+        branchId: branchInfo.branchId,
+        branchName: branchInfo.branchName,
+        updatedAtMs: now,
+      });
 
-      for (const prev of state.teamInvites) {
-        if (
-          prev.email.toLowerCase() === email &&
-          !prev.consumedAtMs &&
-          !prev.revokedAtMs
-        ) {
-          prev.revokedAtMs = now;
-        }
-      }
+      await revokePendingTeamInvitesForEmailRepo(email, now);
 
       const rawToken = crypto.randomBytes(32).toString('hex');
       const tokenHash = hashInviteToken(rawToken);
@@ -506,12 +478,8 @@ export function createTeamRouter(params: {
         emailDeliveryNote: delivery.note,
       };
 
-      state.teamInvites.unshift(record);
-      if (state.teamInvites.length > 500) {
-        state.teamInvites = state.teamInvites.slice(0, 500);
-      }
-
-      appendAuditLog(state, {
+      await upsertTeamInviteRepo(record);
+      await appendAuditRepo({
         action: 'TEAM_INVITE_CREATED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
@@ -519,7 +487,6 @@ export function createTeamRouter(params: {
         branchId: branchInfo.branchId,
         summary: `Issued ${role} invite link for ${name} (${email}) · ${branchInfo.branchName}${delivery.sent ? ' · Email dispatched' : ''}`,
       });
-      await saveBackendStateStrictly(state);
 
       res.status(201).json({
         invite: toSanitizedInviteSummary(record, now),
@@ -531,7 +498,7 @@ export function createTeamRouter(params: {
     }
   );
 
-  router.get('/team/invites/verify', inviteActionLimiter, (req, res) => {
+  router.get('/team/invites/verify', inviteActionLimiter, async (req, res) => {
     const rawToken = sanitizeShortText(req.query.token, 200);
     if (!rawToken || rawToken.length < 16) {
       res.status(400).json({
@@ -543,8 +510,7 @@ export function createTeamRouter(params: {
     }
 
     const tokenHash = hashInviteToken(rawToken);
-    const state = loadBackendState();
-    const invite = state.teamInvites.find((item) => item.tokenHash === tokenHash);
+    const invite = await findTeamInviteByTokenHashRepo(tokenHash);
     if (!invite) {
       res.status(404).json({
         valid: false,
@@ -554,10 +520,7 @@ export function createTeamRouter(params: {
       return;
     }
 
-    const inviteBranch = resolveBranchInfo(
-      state,
-      invite.branchId || DEFAULT_BACKEND_SHOP_ID
-    );
+    const inviteBranch = await resolveBranchInfoRepo(invite.branchId || DEFAULT_BACKEND_SHOP_ID);
     const inviteBranchName = invite.branchName || inviteBranch.branchName;
 
     const now = Date.now();
@@ -602,9 +565,7 @@ export function createTeamRouter(params: {
       return;
     }
 
-    const rosterEntry = state.teamAccess.find(
-      (entry) => entry.email.toLowerCase() === invite.email.toLowerCase()
-    );
+    const rosterEntry = await findTeamMemberByEmailRepo(invite.email);
     if (rosterEntry && rosterEntry.status === 'PAUSED') {
       res.status(403).json({
         valid: false,
@@ -631,7 +592,6 @@ export function createTeamRouter(params: {
     });
   });
 
-  // Require verified email BEFORE burning/consuming invite tokens
   router.post('/team/invites/consume', inviteActionLimiter, async (req, res) => {
     const decoded = await auth.resolveDecodedTokenFromHeader(req);
     if (!decoded) {
@@ -652,14 +612,12 @@ export function createTeamRouter(params: {
     }
 
     const tokenHash = hashInviteToken(rawToken);
-    const state = loadBackendState();
-    const idx = state.teamInvites.findIndex((item) => item.tokenHash === tokenHash);
-    if (idx < 0) {
+    const invite = await findTeamInviteByTokenHashRepo(tokenHash);
+    if (!invite) {
       res.status(404).json({ error: 'Invitation not found.' });
       return;
     }
 
-    const invite = state.teamInvites[idx]!;
     const now = Date.now();
     const status = computeInviteLifecycleStatus(invite, now);
     if (status === 'CONSUMED') {
@@ -684,15 +642,15 @@ export function createTeamRouter(params: {
       return;
     }
 
-    const inviteBranch = resolveBranchInfo(
-      state,
-      invite.branchId || DEFAULT_BACKEND_SHOP_ID
-    );
+    const existingAccess = await findTeamMemberByEmailRepo(invite.email);
+    if (existingAccess && existingAccess.status === 'PAUSED') {
+      res.status(403).json({ error: 'Team access for this email is currently paused.' });
+      return;
+    }
+
+    const inviteBranch = await resolveBranchInfoRepo(invite.branchId || DEFAULT_BACKEND_SHOP_ID);
     const inviteBranchName = invite.branchName || inviteBranch.branchName;
 
-    const accessIdx = state.teamAccess.findIndex(
-      (entry) => entry.email.toLowerCase() === invite.email.toLowerCase()
-    );
     const syncResult = await syncSupabaseTeamClaims({
       email: invite.email,
       uid: decoded.uid,
@@ -709,36 +667,23 @@ export function createTeamRouter(params: {
       return;
     }
 
-    if (accessIdx >= 0) {
-      const accessEntry = state.teamAccess[accessIdx]!;
-      if (accessEntry.status === 'PAUSED') {
-        res.status(403).json({ error: 'Team access for this email is currently paused.' });
-        return;
-      }
-      accessEntry.role = invite.role;
-      accessEntry.name = invite.name;
-      accessEntry.branchId = inviteBranch.branchId;
-      accessEntry.branchName = inviteBranchName;
-      accessEntry.updatedAtMs = now;
-    } else {
-      state.teamAccess.push({
-        email: invite.email.toLowerCase(),
-        name: invite.name,
-        role: invite.role,
-        status: 'ACTIVE',
-        branchId: inviteBranch.branchId,
-        branchName: inviteBranchName,
-        updatedAtMs: now,
-      });
-    }
+    await upsertTeamMemberRepo({
+      email: invite.email.toLowerCase(),
+      name: invite.name,
+      role: invite.role,
+      status: 'ACTIVE',
+      branchId: inviteBranch.branchId,
+      branchName: inviteBranchName,
+      updatedAtMs: now,
+    });
 
-    state.teamInvites[idx] = {
+    await upsertTeamInviteRepo({
       ...invite,
       consumedAtMs: now,
       consumedByUid: decoded.uid,
-    };
+    });
 
-    appendAuditLog(state, {
+    await appendAuditRepo({
       action: 'TEAM_INVITE_ACCEPTED',
       actorUid: decoded.uid,
       actorLabel: callerEmail,
@@ -746,8 +691,6 @@ export function createTeamRouter(params: {
       branchId: inviteBranch.branchId,
       summary: `${invite.name} (${callerEmail}) completed ${invite.role} setup for ${inviteBranchName}`,
     });
-    saveBackendStateLocally(state);
-    await saveBackendStateStrictly(state);
 
     res.json({
       ok: true,
@@ -767,13 +710,14 @@ export function createTeamRouter(params: {
       res.status(400).json({ error: 'Invalid team email.' });
       return;
     }
-    const state = loadBackendState();
+
     const callerBranchId = getCallerBranchId(caller);
     if (!caller.isRootAdmin) {
-      const existingAccess = state.teamAccess.find(
-        (entry) => entry.email.toLowerCase() === email
-      );
-      const hasForbiddenInvite = state.teamInvites.some(
+      const [existingAccess, allInvites] = await Promise.all([
+        findTeamMemberByEmailRepo(email),
+        listTeamInvitesRepo(500),
+      ]);
+      const hasForbiddenInvite = allInvites.some(
         (inv) =>
           inv.email.toLowerCase() === email &&
           !inv.consumedAtMs &&
@@ -798,15 +742,9 @@ export function createTeamRouter(params: {
     }
 
     const now = Date.now();
-    let revokedCount = 0;
-    for (const inv of state.teamInvites) {
-      if (inv.email.toLowerCase() === email && !inv.consumedAtMs && !inv.revokedAtMs) {
-        inv.revokedAtMs = now;
-        revokedCount += 1;
-      }
-    }
+    const revokedCount = await revokePendingTeamInvitesForEmailRepo(email, now);
     if (revokedCount > 0) {
-      appendAuditLog(state, {
+      await appendAuditRepo({
         action: 'TEAM_INVITE_REVOKED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
@@ -814,7 +752,6 @@ export function createTeamRouter(params: {
         branchId: caller.isRootAdmin ? undefined : callerBranchId,
         summary: `Revoked ${revokedCount} pending team invite(s) for ${email}`,
       });
-      await saveBackendStateStrictly(state);
     }
     res.json({ ok: true, revokedCount });
   });

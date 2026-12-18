@@ -7,11 +7,18 @@ import {
 } from './reviews';
 
 function mapReviewRowToDocData(row: Record<string, unknown>): Record<string, unknown> {
+  const isStaff =
+    typeof row.is_staff === 'boolean'
+      ? row.is_staff
+      : typeof row.isStaff === 'boolean'
+        ? row.isStaff
+        : undefined;
   return {
     id: row.id,
     productId: row.product_id ?? row.productId,
     userId: row.user_id ?? row.userId,
     userName: row.user_name ?? row.userName,
+    ...(isStaff !== undefined ? { isStaff } : {}),
     rating: row.rating,
     comment: row.comment,
     createdAtMs: typeof row.created_at === 'string' ? Date.parse(row.created_at) : undefined,

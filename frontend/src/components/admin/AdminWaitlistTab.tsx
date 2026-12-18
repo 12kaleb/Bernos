@@ -1,15 +1,29 @@
+import { useState } from 'react';
 import { Check, Copy, Crown, Mail, Send } from 'lucide-react';
 import type { ProductItem } from '../../data/collection';
 import { ADMIN_EMAIL } from '../../utils/adminCatalog';
 import type { ProductStatsRecord } from '../../utils/adminOperations';
 import { formatCurrency } from '../../utils/catalog';
 import {
+  CURRENT_EXCLUSIVE_DROP_ID,
+  DEFAULT_DROP_INVITE_TTL_HOURS,
+  DEFAULT_DROP_MAX_UNITS,
+  MAX_DROP_MAX_UNITS,
   TOP_CUSTOMER_MIN_ORDERS,
   TOP_CUSTOMER_MIN_SPENT,
   TOP_CUSTOMER_MIN_UNITS,
+  getRemainingDropUnits,
+  hasActiveDropAllocation,
   type ExclusiveWaitlistEntry,
   type TopCustomerLeaderboardRow,
 } from '../../utils/exclusiveWaitlist';
+
+export interface WaitlistInviteActionOptions {
+  dropId?: string;
+  expiresInHours?: number;
+  maxUnits?: number;
+  limit?: number;
+}
 
 export interface AdminWaitlistTabProps {
   isAdminManager: boolean;
@@ -23,8 +37,11 @@ export interface AdminWaitlistTabProps {
   copiedWaitlistUid: string | null;
   waitlistNotice: string | null;
   waitlistError: string | null;
-  onInviteAllWaiting: () => void;
-  onToggleWaitlistStatus: (entry: ExclusiveWaitlistEntry) => void;
+  onInviteAllWaiting: (options?: WaitlistInviteActionOptions) => void;
+  onToggleWaitlistStatus: (
+    entry: ExclusiveWaitlistEntry,
+    options?: Omit<WaitlistInviteActionOptions, 'limit'>
+  ) => void;
   onCopyInviteNote: (entry: ExclusiveWaitlistEntry) => void;
   onSelectProduct: (product: ProductItem) => void;
   buildWaitlistMailtoHref: (entry: ExclusiveWaitlistEntry) => string;
@@ -48,6 +65,23 @@ export function AdminWaitlistTab({
   onSelectProduct,
   buildWaitlistMailtoHref,
 }: AdminWaitlistTabProps) {
+  const [dropId] = useState(CURRENT_EXCLUSIVE_DROP_ID);
+  const [expiresInHours, setExpiresInHours] = useState<number>(
+    DEFAULT_DROP_INVITE_TTL_HOURS
+  );
+  const [maxUnits, setMaxUnits] = useState<number>(DEFAULT_DROP_MAX_UNITS);
+  const [topNLimit, setTopNLimit] = useState<string>('');
+
+  const parsedLimit = Number(topNLimit);
+  const activeInviteOptions: WaitlistInviteActionOptions = {
+    dropId,
+    expiresInHours: Math.max(1, Math.min(720, Math.round(expiresInHours) || DEFAULT_DROP_INVITE_TTL_HOURS)),
+    maxUnits: Math.max(1, Math.min(MAX_DROP_MAX_UNITS, Math.round(maxUnits) || DEFAULT_DROP_MAX_UNITS)),
+    ...(topNLimit.trim() !== '' && Number.isFinite(parsedLimit) && parsedLimit >= 1
+      ? { limit: Math.round(parsedLimit) }
+      : {}),
+  };
+
   return (
     <div className="flex flex-col gap-8">
       <section
@@ -58,7 +92,7 @@ export function AdminWaitlistTab({
           <div>
             <p className="inline-flex items-center gap-1.5 font-body text-[11px] tracking-[0.04em] text-[#C1FF00]">
               <Crown className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>EXCLUSIVE CLOTHES PRODUCTION &amp; VIP QUEUE</span>
+              <span>{dropId} ALLOCATION &amp; TOP-N VIP QUEUE</span>
             </p>
             <h3
               id="vip-waitlist-dispatch-heading"
@@ -67,25 +101,74 @@ export function AdminWaitlistTab({
               TOP-CUSTOMER WAITLIST DISPATCH
             </h3>
             <p className="mt-1 font-body text-[12px] text-[#F1F0EA]/75">
-              Qualification rule: {TOP_CUSTOMER_MIN_ORDERS}+ orders, $
-              {TOP_CUSTOMER_MIN_SPENT}+ spent, or {TOP_CUSTOMER_MIN_UNITS}+ pieces bought.
+              Waitlist qualification: {TOP_CUSTOMER_MIN_ORDERS}+ orders, $
+              {TOP_CUSTOMER_MIN_SPENT}+ spent, or {TOP_CUSTOMER_MIN_UNITS}+ pieces bought. Exclusive checkout requires an active invite.
             </p>
           </div>
 
           {isAdminManager && (
-            <button
-              type="button"
-              disabled={invitingAllWaitlist || waitingVipCount === 0}
-              onClick={onInviteAllWaiting}
-              className="inline-flex items-center justify-center gap-2 bg-[#C1FF00] hover:bg-[#d2ff47] disabled:bg-white/15 disabled:text-white/40 text-[#101010] px-4 py-3 font-body text-[11px] font-semibold tracking-[0.04em] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>
-                {invitingAllWaitlist
-                  ? 'INVITING...'
-                  : `NOTIFY ALL WAITING (${waitingVipCount})`}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-end gap-2.5 shrink-0">
+              <label className="flex flex-col gap-1 font-body text-[10px] tracking-[0.04em] text-[#F1F0EA]/70">
+                <span>TOP N LIMIT</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  placeholder="ALL"
+                  value={topNLimit}
+                  onChange={(e) => setTopNLimit(e.target.value)}
+                  className="w-20 bg-[#1B1B1B] border border-white/25 focus:border-[#C1FF00] px-2.5 py-2 font-body text-[11px] text-[#F1F0EA] focus:outline-none tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1 font-body text-[10px] tracking-[0.04em] text-[#F1F0EA]/70">
+                <span>MAX UNITS</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={MAX_DROP_MAX_UNITS}
+                  value={maxUnits}
+                  onChange={(e) =>
+                    setMaxUnits(
+                      Math.max(
+                        1,
+                        Math.min(MAX_DROP_MAX_UNITS, Number(e.target.value) || 1)
+                      )
+                    )
+                  }
+                  className="w-20 bg-[#1B1B1B] border border-white/25 focus:border-[#C1FF00] px-2.5 py-2 font-body text-[11px] text-[#F1F0EA] focus:outline-none tabular-nums"
+                />
+              </label>
+              <label className="flex flex-col gap-1 font-body text-[10px] tracking-[0.04em] text-[#F1F0EA]/70">
+                <span>TTL (HRS)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={expiresInHours}
+                  onChange={(e) =>
+                    setExpiresInHours(
+                      Math.max(1, Math.min(720, Number(e.target.value) || 1))
+                    )
+                  }
+                  className="w-20 bg-[#1B1B1B] border border-white/25 focus:border-[#C1FF00] px-2.5 py-2 font-body text-[11px] text-[#F1F0EA] focus:outline-none tabular-nums"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={invitingAllWaitlist || waitingVipCount === 0}
+                onClick={() => onInviteAllWaiting(activeInviteOptions)}
+                className="inline-flex items-center justify-center gap-2 bg-[#C1FF00] hover:bg-[#d2ff47] disabled:bg-white/15 disabled:text-white/40 text-[#101010] px-4 py-2.5 font-body text-[11px] font-semibold tracking-[0.04em] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {invitingAllWaitlist
+                    ? 'INVITING...'
+                    : activeInviteOptions.limit
+                      ? `INVITE TOP ${activeInviteOptions.limit} (${Math.min(activeInviteOptions.limit, waitingVipCount)})`
+                      : `INVITE ALL WAITING (${waitingVipCount})`}
+                </span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -187,7 +270,13 @@ export function AdminWaitlistTab({
             </p>
           ) : (
             <ul className="divide-y divide-[#101010]/15">
-              {waitlistEntries.map((entry) => (
+              {waitlistEntries.map((entry) => {
+                const isInviteActive = hasActiveDropAllocation(entry);
+                const remainingUnits = getRemainingDropUnits(entry);
+                const expiresLabel = entry.expiresAtMs
+                  ? new Date(entry.expiresAtMs).toLocaleDateString()
+                  : null;
+                return (
                 <li key={entry.userId} className="py-3.5 flex flex-col gap-3">
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -197,13 +286,20 @@ export function AdminWaitlistTab({
                         </p>
                         <span
                           className={`px-2 py-0.5 font-body text-[10px] tracking-[0.03em] ${
-                            entry.status === 'INVITED'
+                            isInviteActive
                               ? 'bg-[#C1FF00] text-[#101010] font-semibold'
                               : 'bg-[#101010] text-[#F1F0EA]'
                           }`}
                         >
-                          {entry.status}
+                          {entry.status === 'INVITED' && !isInviteActive
+                            ? 'INVITED (EXPIRED/USED)'
+                            : entry.status}
                         </span>
+                        {entry.dropId && (
+                          <span className="border border-[#101010]/25 bg-white px-2 py-0.5 font-body text-[10px] tracking-[0.03em] text-[#101010] tabular-nums">
+                            {entry.dropId} · {entry.unitsClaimed ?? 0}/{entry.maxUnits ?? 0} CLAIMED
+                          </span>
+                        )}
                       </div>
                       <p className="font-body text-[12px] text-[#101010]/70 truncate">
                         {entry.email}
@@ -212,6 +308,9 @@ export function AdminWaitlistTab({
                         {entry.ordersCount} ORDERS · ${entry.totalSpent} ·{' '}
                         {entry.totalUnitsBought} PCS · PREF {entry.preferredCategory} (
                         {entry.preferredSize})
+                        {entry.status === 'INVITED'
+                          ? ` · ${remainingUnits} LEFT${expiresLabel ? ` · EXP ${expiresLabel}` : ''}`
+                          : ''}
                       </p>
                     </div>
 
@@ -219,7 +318,13 @@ export function AdminWaitlistTab({
                       <button
                         type="button"
                         disabled={updatingWaitlistUid === entry.userId}
-                        onClick={() => onToggleWaitlistStatus(entry)}
+                        onClick={() =>
+                          onToggleWaitlistStatus(entry, {
+                            dropId: activeInviteOptions.dropId,
+                            expiresInHours: activeInviteOptions.expiresInHours,
+                            maxUnits: activeInviteOptions.maxUnits,
+                          })
+                        }
                         className="border border-[#101010] bg-white hover:bg-[#101010] hover:text-[#C1FF00] text-[#101010] px-3 py-1.5 font-body text-[10px] tracking-[0.04em] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 self-start"
                       >
                         {updatingWaitlistUid === entry.userId
@@ -259,7 +364,8 @@ export function AdminWaitlistTab({
                     </div>
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>

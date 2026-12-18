@@ -60,16 +60,26 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Start local Supabase PostgreSQL stack
+        run: supabase start -x realtime,storage-api,imgproxy,inbucket,edge-runtime,logflare,vector,supavisor
+
+      - name: Apply migrations cleanly to fresh database
+        run: supabase db reset
+
+      - name: Execute pgTAP RLS & RPC test suite
+        run: supabase test db
+
       - name: Verify SQL migrations, RLS policy structure & JWKS verification
         run: npx tsx --test backend/supabasePolicy.test.ts
 
-      - name: Run pgTAP RLS assertions (when Supabase CLI is available)
-        run: |
-          if command -v supabase >/dev/null 2>&1; then
-            supabase db test --file supabase/tests/rls_security.test.sql
-          else
-            echo "Supabase CLI not preinstalled on runner; static RLS policy + multi-token API tests verified above."
-          fi
+      - name: Stop local Supabase PostgreSQL stack
+        if: always()
+        run: supabase stop --no-backup
 
   e2e-storefront:
     name: Playwright Storefront E2E

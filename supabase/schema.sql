@@ -342,12 +342,16 @@ create table if not exists public.product_reviews (
   product_id text not null,
   user_id uuid not null references auth.users(id) on delete cascade,
   user_name text not null,
+  is_staff boolean not null default false,
   rating integer not null check (rating between 1 and 5),
   comment text not null check (char_length(comment) between 1 and 1200),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (product_id, user_id)
 );
+
+alter table public.product_reviews
+  add column if not exists is_staff boolean not null default false;
 
 create index if not exists idx_product_reviews_product_id
   on public.product_reviews (product_id);
@@ -475,10 +479,25 @@ create table if not exists public.exclusive_waitlist (
   user_id text not null unique,
   email text not null,
   status text not null check (status in ('WAITING', 'INVITED')),
+  drop_id text not null default 'DROP-002',
+  invited_at_ms bigint,
+  expires_at_ms bigint,
+  max_units integer not null default 1 check (max_units >= 0 and max_units <= 5),
+  units_claimed integer not null default 0 check (units_claimed >= 0),
   created_at_ms bigint not null,
   updated_at_ms bigint not null,
   payload jsonb not null
 );
+
+alter table public.exclusive_waitlist
+  add column if not exists drop_id text not null default 'DROP-002',
+  add column if not exists invited_at_ms bigint,
+  add column if not exists expires_at_ms bigint,
+  add column if not exists max_units integer not null default 1,
+  add column if not exists units_claimed integer not null default 0;
+
+create index if not exists idx_exclusive_waitlist_drop_status
+  on public.exclusive_waitlist (drop_id, status);
 
 create table if not exists public.lookbook_frames (
   id text primary key,
@@ -549,24 +568,69 @@ create or replace function public.enforce_product_review_integrity()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, auth
 as $$
 declare
+  v_author_uid uuid;
   v_profile_name text;
+  v_normalized_name text;
+  v_is_staff boolean := false;
 begin
   if (tg_op = 'INSERT') then
+    v_author_uid := coalesce(auth.uid(), new.user_id);
+
+    select
+      (
+        (u.email_confirmed_at is not null or u.phone_confirmed_at is not null)
+        and (
+          coalesce(u.raw_app_meta_data ->> 'role', '') in ('ROOT_ADMIN', 'ADMIN', 'TEAM')
+          or coalesce((u.raw_app_meta_data ->> 'rootAdmin')::boolean, false) = true
+          or exists (
+            select 1
+            from public.team_members tm
+            where lower(tm.email) = lower(coalesce(u.email, ''))
+              and tm.status = 'ACTIVE'
+          )
+        )
+      )
+      into v_is_staff
+      from auth.users u
+      where u.id = v_author_uid
+      limit 1;
+
+    v_is_staff := coalesce(v_is_staff, false);
+
     select nullif(btrim(p.display_name), '')
       into v_profile_name
       from public.profiles p
-      where p.id = coalesce(auth.uid(), new.user_id)
+      where p.id = v_author_uid
       limit 1;
 
-    -- Prevent impersonation of staff/brands or spoofed timestamps
-    if v_profile_name is null or lower(v_profile_name) ~ 'bernos\s*(team|admin|staff|official)' then
-      v_profile_name := 'Bernos Member';
+    v_normalized_name := nullif(
+      btrim(
+        regexp_replace(
+          normalize(coalesce(v_profile_name, ''), NFKC),
+          E'[\\u0001-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]',
+          '',
+          'g'
+        )
+      ),
+      ''
+    );
+
+    if not v_is_staff and (
+      v_normalized_name is null
+      or lower(v_normalized_name) ~ 'bernos\s*[-_.]?\s*(team|admin|staff|official|support)'
+    ) then
+      v_normalized_name := 'Bernos Member';
     end if;
 
-    new.user_name := left(v_profile_name, 80);
+    if v_normalized_name is null then
+      v_normalized_name := 'Bernos Member';
+    end if;
+
+    new.user_name := left(v_normalized_name, 80);
+    new.is_staff := v_is_staff;
     new.created_at := now();
     new.updated_at := now();
     return new;
@@ -575,6 +639,7 @@ begin
     new.product_id := old.product_id;
     new.user_id := old.user_id;
     new.user_name := old.user_name;
+    new.is_staff := old.is_staff;
     new.created_at := old.created_at;
     new.updated_at := now();
     return new;
@@ -589,8 +654,10 @@ create trigger trg_product_reviews_integrity
   for each row execute function public.enforce_product_review_integrity();
 
 -- ---------------------------------------------------------------------------
--- Atomic Server RPCs (Stock + Order ACID Transaction, Session Revocation)
+-- Atomic Server RPCs (Stock + Order + Drop Allocation ACID Transaction, Session Revocation)
 -- ---------------------------------------------------------------------------
+
+drop function if exists public.reserve_stock_and_insert_order(text, text, text, jsonb, jsonb, jsonb, jsonb);
 
 create or replace function public.reserve_stock_and_insert_order(
   p_idempotency_key text,
@@ -599,7 +666,8 @@ create or replace function public.reserve_stock_and_insert_order(
   p_order jsonb,
   p_lines jsonb,
   p_initial_stock jsonb default '[]'::jsonb,
-  p_audit jsonb default null
+  p_audit jsonb default null,
+  p_exclusive_claim jsonb default null
 )
 returns jsonb
 language plpgsql
@@ -608,6 +676,12 @@ set search_path = public
 as $$
 declare
   v_existing_idemp record;
+  v_waitlist_row record;
+  v_claim_uid text;
+  v_claim_drop text;
+  v_claim_units integer := 0;
+  v_next_claimed integer := 0;
+  v_waitlist_payload jsonb;
   v_init record;
   v_line record;
   v_stock_row record;
@@ -639,6 +713,62 @@ begin
       'orderId', v_existing_idemp.order_id,
       'idempotencyStatus', v_existing_idemp.status
     );
+  end if;
+
+  -- Atomically validate & reserve drop-scoped exclusive waitlist allocation when claiming exclusive SKUs
+  if p_exclusive_claim is not null then
+    v_claim_uid := nullif(btrim(p_exclusive_claim ->> 'userId'), '');
+    v_claim_drop := nullif(btrim(p_exclusive_claim ->> 'dropId'), '');
+    v_claim_units := coalesce((p_exclusive_claim ->> 'units')::integer, 0);
+
+    if v_claim_uid is null or v_claim_units <= 0 then
+      return jsonb_build_object('ok', false, 'code', 'EXCLUSIVE_ACCESS_REQUIRED');
+    end if;
+
+    select *
+      into v_waitlist_row
+      from public.exclusive_waitlist
+      where user_id = v_claim_uid
+      for update;
+
+    if not found or v_waitlist_row.status <> 'INVITED' then
+      return jsonb_build_object('ok', false, 'code', 'EXCLUSIVE_ACCESS_REQUIRED');
+    end if;
+
+    if v_claim_drop is not null and v_waitlist_row.drop_id <> v_claim_drop then
+      return jsonb_build_object('ok', false, 'code', 'EXCLUSIVE_ACCESS_REQUIRED');
+    end if;
+
+    if v_waitlist_row.expires_at_ms is null or v_waitlist_row.expires_at_ms <= v_now_ms then
+      return jsonb_build_object(
+        'ok', false,
+        'code', 'EXCLUSIVE_INVITE_EXPIRED',
+        'expiresAtMs', v_waitlist_row.expires_at_ms
+      );
+    end if;
+
+    if coalesce(v_waitlist_row.units_claimed, 0) + v_claim_units > coalesce(v_waitlist_row.max_units, 0) then
+      return jsonb_build_object(
+        'ok', false,
+        'code', 'EXCLUSIVE_ALLOCATION_EXHAUSTED',
+        'maxUnits', coalesce(v_waitlist_row.max_units, 0),
+        'unitsClaimed', coalesce(v_waitlist_row.units_claimed, 0),
+        'requestedUnits', v_claim_units
+      );
+    end if;
+
+    v_next_claimed := coalesce(v_waitlist_row.units_claimed, 0) + v_claim_units;
+    v_waitlist_payload := coalesce(v_waitlist_row.payload, '{}'::jsonb)
+      || jsonb_build_object(
+        'unitsClaimed', v_next_claimed,
+        'updatedAtMs', v_now_ms
+      );
+
+    update public.exclusive_waitlist
+      set units_claimed = v_next_claimed,
+          updated_at_ms = v_now_ms,
+          payload = v_waitlist_payload
+      where id = v_waitlist_row.id;
   end if;
 
   -- Ensure initial stock rows exist for referenced SKUs
@@ -792,8 +922,8 @@ exception when others then
 end;
 $$;
 
-revoke all on function public.reserve_stock_and_insert_order(text, text, text, jsonb, jsonb, jsonb, jsonb) from public, anon, authenticated;
-grant execute on function public.reserve_stock_and_insert_order(text, text, text, jsonb, jsonb, jsonb, jsonb) to service_role;
+revoke all on function public.reserve_stock_and_insert_order(text, text, text, jsonb, jsonb, jsonb, jsonb, jsonb) from public, anon, authenticated;
+grant execute on function public.reserve_stock_and_insert_order(text, text, text, jsonb, jsonb, jsonb, jsonb, jsonb) to service_role;
 
 create or replace function public.restore_stock_and_cancel_order(
   p_order_id_or_number text,
@@ -820,6 +950,11 @@ declare
   v_sum_stock integer;
   v_restored integer := 0;
   v_now bigint := coalesce(p_now_ms, (extract(epoch from clock_timestamp()) * 1000)::bigint);
+  v_claim_uid text;
+  v_claim_drop text;
+  v_restore_claim_units integer := 0;
+  v_waitlist_row record;
+  v_next_claimed integer := 0;
 begin
   select *
     into v_order_row
@@ -876,6 +1011,32 @@ begin
     end if;
     v_restored := v_restored + v_line.quantity;
   end loop;
+
+  -- Restore claimed drop allocation units if this order consumed an exclusive allocation on the active drop
+  v_claim_uid := nullif(btrim(v_order_row.payload -> 'exclusiveClaim' ->> 'userId'), '');
+  v_claim_drop := nullif(btrim(v_order_row.payload -> 'exclusiveClaim' ->> 'dropId'), '');
+  v_restore_claim_units := greatest(0, coalesce((v_order_row.payload -> 'exclusiveClaim' ->> 'units')::integer, 0));
+
+  if v_claim_uid is not null and v_restore_claim_units > 0 then
+    select *
+      into v_waitlist_row
+      from public.exclusive_waitlist
+      where user_id = v_claim_uid
+      for update;
+
+    if found and (v_claim_drop is null or v_waitlist_row.drop_id = v_claim_drop) then
+      v_next_claimed := greatest(0, coalesce(v_waitlist_row.units_claimed, 0) - v_restore_claim_units);
+      update public.exclusive_waitlist
+        set units_claimed = v_next_claimed,
+            updated_at_ms = v_now,
+            payload = coalesce(v_waitlist_row.payload, '{}'::jsonb)
+              || jsonb_build_object(
+                'unitsClaimed', v_next_claimed,
+                'updatedAtMs', v_now
+              )
+        where id = v_waitlist_row.id;
+    end if;
+  end if;
 
   v_payload := v_order_row.payload
     || jsonb_build_object(
@@ -998,33 +1159,21 @@ drop policy if exists "profiles_delete_own" on public.profiles;
 create policy "profiles_delete_own" on public.profiles
   for delete using (auth.uid() = id);
 
--- Clothes: public read published, Admin write via server-set app_metadata
+-- Clothes: public read published (or Root Admin); all mutations behind Express Root Admin API
 drop policy if exists "clothes_public_read_published" on public.clothes;
-create policy "clothes_public_read_published" on public.clothes
-  for select using (status = 'PUBLISHED' or public.is_bernos_admin());
 drop policy if exists "clothes_admin_insert" on public.clothes;
-create policy "clothes_admin_insert" on public.clothes
-  for insert with check (public.is_bernos_admin());
 drop policy if exists "clothes_admin_update" on public.clothes;
-create policy "clothes_admin_update" on public.clothes
-  for update using (public.is_bernos_admin()) with check (public.is_bernos_admin());
 drop policy if exists "clothes_admin_delete" on public.clothes;
-create policy "clothes_admin_delete" on public.clothes
-  for delete using (public.is_bernos_admin());
+create policy "clothes_public_read_published" on public.clothes
+  for select using (status = 'PUBLISHED' or public.is_bernos_root_admin());
 
--- Styled Fits: public read published, Admin write via server-set app_metadata
+-- Styled Fits: public read published (or Root Admin); all mutations behind Express Root Admin API
 drop policy if exists "styled_fits_public_read_published" on public.styled_fits;
-create policy "styled_fits_public_read_published" on public.styled_fits
-  for select using (status = 'PUBLISHED' or public.is_bernos_admin());
 drop policy if exists "styled_fits_admin_insert" on public.styled_fits;
-create policy "styled_fits_admin_insert" on public.styled_fits
-  for insert with check (public.is_bernos_admin());
 drop policy if exists "styled_fits_admin_update" on public.styled_fits;
-create policy "styled_fits_admin_update" on public.styled_fits
-  for update using (public.is_bernos_admin()) with check (public.is_bernos_admin());
 drop policy if exists "styled_fits_admin_delete" on public.styled_fits;
-create policy "styled_fits_admin_delete" on public.styled_fits
-  for delete using (public.is_bernos_admin());
+create policy "styled_fits_public_read_published" on public.styled_fits
+  for select using (status = 'PUBLISHED' or public.is_bernos_root_admin());
 
 -- Product Stats: admin read ONLY (revenue & sales counts are hidden from public; storefront likes read product_public_stats view)
 drop policy if exists "product_stats_public_read" on public.product_stats;

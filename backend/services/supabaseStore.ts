@@ -1,8 +1,11 @@
 import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
-import type { ProductStockEntry, StockReservationLine } from '../../shared/types.ts';
+import type {
+  ExclusiveOrderClaim,
+  ProductStockEntry,
+  StockReservationLine,
+} from '../../shared/types.ts';
 import {
   DEFAULT_BACKEND_SHOP_ID,
-  type BackendDatabaseState,
   type IdempotencyRecord,
   type ServerAuditEntry,
   type ServerLookbookFrame,
@@ -12,9 +15,7 @@ import {
   type ServerTeamInviteRecord,
   type ServerWaitlistEntry,
 } from '../store.ts';
-import { getSupabaseAdminClient, isSupabaseBackendConfigured } from './supabase.ts';
-
-let persistQueue: Promise<void> = Promise.resolve();
+import { getSupabaseAdminClient } from './supabase.ts';
 
 function resolvePriceStringFromRow(row: Record<string, unknown>): string {
   const cents = Number(row.price_cents);
@@ -85,7 +86,7 @@ export function parseClothRowToProductItem(row: Record<string, unknown>): Produc
   };
 }
 
-function teamMemberRowId(email: string): string {
+export function teamMemberRowId(email: string): string {
   return email.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
 }
 
@@ -131,87 +132,503 @@ function mapAuditToRow(entry: ServerAuditEntry) {
   };
 }
 
-/**
- * Hydrates authoritative storefront state directly from normalized PostgreSQL tables.
- * Replaces the legacy single-row app_state JSON blob completely (no 500-order cap).
- */
-export async function loadBackendStateFromSupabase(): Promise<Partial<BackendDatabaseState> | null> {
+function mapIdempotencyRow(row: Record<string, unknown>): IdempotencyRecord {
+  return {
+    key: String(row.key ?? ''),
+    route: String(row.route ?? 'cod'),
+    orderId: String(row.order_id ?? ''),
+    ...(typeof row.buyer_uid === 'string' && row.buyer_uid ? { buyerUid: row.buyer_uid } : {}),
+    ...(typeof row.email === 'string' && row.email ? { email: row.email } : {}),
+    status: (row.status as IdempotencyRecord['status']) ?? 'IN_PROGRESS',
+    ...(typeof row.error_message === 'string' && row.error_message
+      ? { errorMessage: row.error_message }
+      : {}),
+    createdAtMs: Number(row.created_at_ms ?? Date.now()),
+    updatedAtMs: Number(row.updated_at_ms ?? Date.now()),
+  };
+}
+
+function mapWaitlistRow(row: Record<string, unknown>): ServerWaitlistEntry | null {
+  const payload =
+    row.payload && typeof row.payload === 'object'
+      ? (row.payload as Partial<ServerWaitlistEntry>)
+      : {};
+  const id = typeof row.id === 'string' ? row.id : payload.id ?? '';
+  const userId = typeof row.user_id === 'string' ? row.user_id : payload.userId ?? '';
+  if (!id || !userId) return null;
+
+  return {
+    id,
+    userId,
+    customerName: payload.customerName ?? 'BERNOS MEMBER',
+    email: typeof row.email === 'string' ? row.email : payload.email ?? '',
+    preferredCategory: payload.preferredCategory ?? 'ALL',
+    preferredSize: payload.preferredSize ?? 'L',
+    ordersCount: Number(payload.ordersCount ?? 0),
+    totalSpent: Number(payload.totalSpent ?? 0),
+    totalUnitsBought: Number(payload.totalUnitsBought ?? 0),
+    proofOrderIds: Array.isArray(payload.proofOrderIds) ? payload.proofOrderIds : [],
+    status: row.status === 'INVITED' ? 'INVITED' : 'WAITING',
+    dropId:
+      typeof row.drop_id === 'string' && row.drop_id
+        ? row.drop_id
+        : payload.dropId ?? 'DROP-002',
+    ...(row.invited_at_ms != null
+      ? { invitedAtMs: Number(row.invited_at_ms) }
+      : payload.invitedAtMs != null
+        ? { invitedAtMs: Number(payload.invitedAtMs) }
+        : {}),
+    ...(row.expires_at_ms != null
+      ? { expiresAtMs: Number(row.expires_at_ms) }
+      : payload.expiresAtMs != null
+        ? { expiresAtMs: Number(payload.expiresAtMs) }
+        : {}),
+    maxUnits:
+      row.max_units != null
+        ? Number(row.max_units)
+        : payload.maxUnits != null
+          ? Number(payload.maxUnits)
+          : 0,
+    unitsClaimed:
+      row.units_claimed != null
+        ? Number(row.units_claimed)
+        : payload.unitsClaimed != null
+          ? Number(payload.unitsClaimed)
+          : 0,
+    createdAtMs: Number(row.created_at_ms ?? payload.createdAtMs ?? Date.now()),
+    updatedAtMs: Number(row.updated_at_ms ?? payload.updatedAtMs ?? Date.now()),
+  };
+}
+
+function mapWaitlistToRow(entry: ServerWaitlistEntry) {
+  return {
+    id: entry.id,
+    user_id: entry.userId,
+    email: entry.email,
+    status: entry.status,
+    drop_id: entry.dropId || 'DROP-002',
+    invited_at_ms: entry.invitedAtMs ?? null,
+    expires_at_ms: entry.expiresAtMs ?? null,
+    max_units: Math.max(0, Math.round(entry.maxUnits ?? 0)),
+    units_claimed: Math.max(0, Math.round(entry.unitsClaimed ?? 0)),
+    created_at_ms: entry.createdAtMs,
+    updated_at_ms: entry.updatedAtMs,
+    payload: entry,
+  };
+}
+
+function mapTeamMemberRow(row: Record<string, unknown>): ServerTeamAccessEntry {
+  return {
+    email: String(row.email ?? '').toLowerCase(),
+    ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
+    role: row.role === 'ADMIN' ? 'ADMIN' : 'TEAM',
+    status: row.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
+    ...(typeof row.branch_id === 'string' && row.branch_id ? { branchId: row.branch_id } : {}),
+    ...(typeof row.branch_name === 'string' && row.branch_name
+      ? { branchName: row.branch_name }
+      : {}),
+    updatedAtMs: Number(row.updated_at_ms ?? Date.now()),
+  };
+}
+
+function mapInviteRow(row: Record<string, unknown>): ServerTeamInviteRecord {
+  return {
+    id: String(row.id ?? ''),
+    tokenHash: String(row.token_hash ?? ''),
+    email: String(row.email ?? '').toLowerCase(),
+    name: String(row.name ?? ''),
+    role: row.role === 'ADMIN' ? 'ADMIN' : 'TEAM',
+    ...(typeof row.branch_id === 'string' && row.branch_id ? { branchId: row.branch_id } : {}),
+    ...(typeof row.branch_name === 'string' && row.branch_name
+      ? { branchName: row.branch_name }
+      : {}),
+    createdByUid: String(row.created_by_uid ?? ''),
+    createdByEmail: String(row.created_by_email ?? ''),
+    createdAtMs: Number(row.created_at_ms ?? Date.now()),
+    expiresAtMs: Number(row.expires_at_ms ?? Date.now()),
+    ...(row.consumed_at_ms != null ? { consumedAtMs: Number(row.consumed_at_ms) } : {}),
+    ...(typeof row.consumed_by_uid === 'string' && row.consumed_by_uid
+      ? { consumedByUid: row.consumed_by_uid }
+      : {}),
+    ...(row.revoked_at_ms != null ? { revokedAtMs: Number(row.revoked_at_ms) } : {}),
+    emailDeliveryStatus: row.email_delivery_status === 'SENT' ? 'SENT' : 'LINK_ONLY',
+    ...(typeof row.email_delivery_note === 'string' && row.email_delivery_note
+      ? { emailDeliveryNote: row.email_delivery_note }
+      : {}),
+  };
+}
+
+function mapLookbookRow(row: Record<string, unknown>): ServerLookbookFrame {
+  return {
+    id: String(row.id ?? ''),
+    number: String(row.number ?? ''),
+    title: String(row.title ?? ''),
+    location: String(row.location ?? ''),
+    image: String(row.image ?? ''),
+    alt: String(row.alt ?? ''),
+    caption: String(row.caption ?? ''),
+    featuredProductIds: Array.isArray(row.featured_product_ids)
+      ? row.featured_product_ids.filter((x): x is string => typeof x === 'string')
+      : [],
+    createdBy: String(row.created_by ?? ''),
+    createdAtMs: Number(row.created_at_ms ?? Date.now()),
+    updatedAtMs: Number(row.updated_at_ms ?? Date.now()),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Targeted Orders Queries & Mutations
+// ---------------------------------------------------------------------------
+
+export async function listOrdersFromSupabase(filter?: {
+  buyerUid?: string;
+  branchId?: string;
+  fulfillmentType?: 'DELIVERY' | 'PICKUP';
+  excludeCancelled?: boolean;
+  paymentStatuses?: string[];
+}): Promise<ServerOrderRecord[]> {
   const admin = getSupabaseAdminClient();
-  if (!admin) return null;
+  if (!admin) return [];
 
-  const [
-    ordersRes,
-    stockRes,
-    idempRes,
-    auditRes,
-    teamRes,
-    invitesRes,
-    waitlistRes,
-    lookbookRes,
-    shopsRes,
-    settingsRes,
-  ] = await Promise.all([
-    admin.from('orders').select('payload').order('created_at_ms', { ascending: false }),
-    admin.from('product_stock').select('product_id, stock, size_stock, updated_at_ms'),
-    admin
-      .from('idempotency_keys')
-      .select('key, route, order_id, buyer_uid, email, status, error_message, created_at_ms, updated_at_ms')
-      .order('created_at_ms', { ascending: false }),
-    admin
-      .from('audit_logs')
-      .select('id, action, actor_uid, actor_label, target_id, branch_id, summary, created_at_ms')
-      .order('created_at_ms', { ascending: false })
-      .limit(5000),
-    admin
-      .from('team_members')
-      .select('email, name, role, status, branch_id, branch_name, updated_at_ms'),
-    admin
-      .from('team_invites')
-      .select(
-        'id, token_hash, email, name, role, branch_id, branch_name, created_by_uid, created_by_email, created_at_ms, expires_at_ms, consumed_at_ms, consumed_by_uid, revoked_at_ms, email_delivery_status, email_delivery_note'
-      )
-      .order('created_at_ms', { ascending: false }),
-    admin
-      .from('exclusive_waitlist')
-      .select('payload')
-      .order('created_at_ms', { ascending: false }),
-    admin
-      .from('lookbook_frames')
-      .select(
-        'id, number, title, location, image, alt, caption, featured_product_ids, created_by, created_at_ms, updated_at_ms'
-      )
-      .order('created_at_ms', { ascending: false }),
-    admin.from('shop_locations').select('id, payload'),
-    admin
-      .from('store_settings')
-      .select('active_shop_id, deleted_default_shop_ids, deleted_default_lookbook_ids')
-      .eq('id', 'primary')
-      .maybeSingle(),
-  ]);
+  let query = admin
+    .from('orders')
+    .select('payload')
+    .order('created_at_ms', { ascending: false });
 
-  assertSupabaseOk(ordersRes, 'LOAD_ORDERS');
-  assertSupabaseOk(stockRes, 'LOAD_PRODUCT_STOCK');
-  assertSupabaseOk(idempRes, 'LOAD_IDEMPOTENCY');
-  assertSupabaseOk(auditRes, 'LOAD_AUDIT_LOGS');
-  assertSupabaseOk(teamRes, 'LOAD_TEAM_MEMBERS');
-  assertSupabaseOk(invitesRes, 'LOAD_TEAM_INVITES');
-  assertSupabaseOk(waitlistRes, 'LOAD_WAITLIST');
-  assertSupabaseOk(lookbookRes, 'LOAD_LOOKBOOK');
-  assertSupabaseOk(shopsRes, 'LOAD_SHOPS');
-  assertSupabaseOk(settingsRes, 'LOAD_STORE_SETTINGS');
+  if (filter?.buyerUid) {
+    query = query.eq('buyer_uid', filter.buyerUid);
+  }
+  if (filter?.branchId) {
+    query = query.eq('branch_id', filter.branchId);
+  }
+  if (filter?.paymentStatuses && filter.paymentStatuses.length > 0) {
+    query = query.in('payment_status', filter.paymentStatuses);
+  }
+  if (filter?.excludeCancelled) {
+    query = query.neq('status', 'CANCELLED');
+  }
 
-  const orders: ServerOrderRecord[] = Array.isArray(ordersRes.data)
-    ? ordersRes.data
-        .map((row) => (row as { payload?: ServerOrderRecord }).payload)
+  const res = await query;
+  assertSupabaseOk(res, 'LIST_ORDERS');
+  const rows = Array.isArray(res.data)
+    ? res.data
+        .map((r) => (r as { payload?: ServerOrderRecord }).payload)
         .filter((o): o is ServerOrderRecord => Boolean(o && typeof o === 'object'))
     : [];
 
-  const productStock: Record<string, ProductStockEntry> = {};
-  if (Array.isArray(stockRes.data)) {
-    for (const row of stockRes.data as Array<Record<string, unknown>>) {
+  if (filter?.fulfillmentType) {
+    return rows.filter((o) => o.fulfillmentType === filter.fulfillmentType);
+  }
+  return rows;
+}
+
+export async function listOpenCodOrdersFromSupabase(): Promise<ServerOrderRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin
+    .from('orders')
+    .select('payload')
+    .eq('payment_method', 'PAY_CARRIER_AT_ARRIVAL')
+    .not('status', 'in', '("COMPLETED","CANCELLED")')
+    .order('created_at_ms', { ascending: false });
+
+  assertSupabaseOk(res, 'LIST_OPEN_COD_ORDERS');
+  return Array.isArray(res.data)
+    ? res.data
+        .map((r) => (r as { payload?: ServerOrderRecord }).payload)
+        .filter((o): o is ServerOrderRecord => Boolean(o && typeof o === 'object'))
+    : [];
+}
+
+export async function findOrderByIdOrNumberFromSupabase(
+  idOrNumber: string
+): Promise<ServerOrderRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const byId = await admin
+    .from('orders')
+    .select('payload')
+    .eq('id', idOrNumber)
+    .maybeSingle();
+  assertSupabaseOk(byId, 'FIND_ORDER_BY_ID');
+  if (byId.data && typeof (byId.data as { payload?: ServerOrderRecord }).payload === 'object') {
+    return (byId.data as { payload: ServerOrderRecord }).payload;
+  }
+
+  const byNumber = await admin
+    .from('orders')
+    .select('payload')
+    .eq('order_number', idOrNumber)
+    .maybeSingle();
+  assertSupabaseOk(byNumber, 'FIND_ORDER_BY_NUMBER');
+  if (byNumber.data && typeof (byNumber.data as { payload?: ServerOrderRecord }).payload === 'object') {
+    return (byNumber.data as { payload: ServerOrderRecord }).payload;
+  }
+  return null;
+}
+
+export async function findOrderByNumberCaseInsensitiveFromSupabase(
+  orderNumber: string
+): Promise<ServerOrderRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin
+    .from('orders')
+    .select('payload')
+    .ilike('order_number', orderNumber)
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_ORDER_BY_NUMBER_ILIKE');
+  if (res.data && typeof (res.data as { payload?: ServerOrderRecord }).payload === 'object') {
+    return (res.data as { payload: ServerOrderRecord }).payload;
+  }
+  return null;
+}
+
+export async function findOrderByVerificationOrNumberFromSupabase(
+  rawCode: string,
+  prefixed: string
+): Promise<ServerOrderRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  // Query by order_number OR payload->>verificationCode using exact matches via separate targeted lookups
+  const byOrderNo = await admin
+    .from('orders')
+    .select('payload')
+    .in('order_number', Array.from(new Set([rawCode, prefixed])))
+    .limit(1)
+    .maybeSingle();
+  assertSupabaseOk(byOrderNo, 'LOOKUP_ORDER_BY_NUMBER');
+  if (byOrderNo.data && (byOrderNo.data as { payload?: ServerOrderRecord }).payload) {
+    return (byOrderNo.data as { payload: ServerOrderRecord }).payload;
+  }
+
+  const byCodeRaw = await admin
+    .from('orders')
+    .select('payload')
+    .in('payload->>verificationCode', Array.from(new Set([rawCode, prefixed])))
+    .limit(1)
+    .maybeSingle();
+  assertSupabaseOk(byCodeRaw, 'LOOKUP_ORDER_BY_CODE');
+  if (byCodeRaw.data && (byCodeRaw.data as { payload?: ServerOrderRecord }).payload) {
+    return (byCodeRaw.data as { payload: ServerOrderRecord }).payload;
+  }
+
+  return null;
+}
+
+export async function findOrderByBraintreeRefFromSupabase(
+  txId?: string,
+  orderNumber?: string
+): Promise<ServerOrderRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  if (txId) {
+    const byTx = await admin
+      .from('orders')
+      .select('payload')
+      .eq('payload->>braintreeTransactionId', txId)
+      .limit(1)
+      .maybeSingle();
+    assertSupabaseOk(byTx, 'FIND_ORDER_BY_BT_TX');
+    if (byTx.data && (byTx.data as { payload?: ServerOrderRecord }).payload) {
+      return (byTx.data as { payload: ServerOrderRecord }).payload;
+    }
+  }
+
+  if (orderNumber) {
+    const byNo = await admin
+      .from('orders')
+      .select('payload')
+      .eq('order_number', orderNumber)
+      .maybeSingle();
+    assertSupabaseOk(byNo, 'FIND_ORDER_BY_BT_ORDER_NO');
+    if (byNo.data && (byNo.data as { payload?: ServerOrderRecord }).payload) {
+      return (byNo.data as { payload: ServerOrderRecord }).payload;
+    }
+  }
+  return null;
+}
+
+export async function findOrderByIdempotencyKeyFromSupabase(
+  key: string,
+  paymentMethod?: string
+): Promise<ServerOrderRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  let query = admin
+    .from('orders')
+    .select('payload')
+    .eq('payload->>idempotencyKey', key);
+  if (paymentMethod) {
+    query = query.eq('payment_method', paymentMethod);
+  }
+  const res = await query.limit(1).maybeSingle();
+  assertSupabaseOk(res, 'FIND_ORDER_BY_IDEMPOTENCY');
+  if (res.data && (res.data as { payload?: ServerOrderRecord }).payload) {
+    return (res.data as { payload: ServerOrderRecord }).payload;
+  }
+  return null;
+}
+
+export async function upsertOrderToSupabase(order: ServerOrderRecord): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('orders').upsert(mapOrderToRow(order), { onConflict: 'id' });
+  assertSupabaseOk(res, 'UPSERT_ORDER');
+}
+
+export async function listActiveOrdersForUserFromSupabase(
+  buyerUid: string
+): Promise<ServerOrderRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin
+    .from('orders')
+    .select('payload')
+    .eq('buyer_uid', buyerUid)
+    .not('status', 'in', '("COMPLETED","CANCELLED")');
+  assertSupabaseOk(res, 'LIST_ACTIVE_USER_ORDERS');
+  return Array.isArray(res.data)
+    ? res.data
+        .map((r) => (r as { payload?: ServerOrderRecord }).payload)
+        .filter((o): o is ServerOrderRecord => Boolean(o && typeof o === 'object'))
+    : [];
+}
+
+export async function anonymizeFinalizedOrdersForUserInSupabase(
+  buyerUid: string,
+  nowMs: number
+): Promise<number> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return 0;
+
+  const res = await admin
+    .from('orders')
+    .select('payload')
+    .eq('buyer_uid', buyerUid)
+    .in('status', ['COMPLETED', 'CANCELLED']);
+  assertSupabaseOk(res, 'SELECT_FINALIZED_USER_ORDERS');
+
+  const rows = Array.isArray(res.data)
+    ? res.data
+        .map((r) => (r as { payload?: ServerOrderRecord }).payload)
+        .filter((o): o is ServerOrderRecord => Boolean(o && typeof o === 'object'))
+    : [];
+
+  let count = 0;
+  for (const order of rows) {
+    count += 1;
+    const next: ServerOrderRecord = { ...order };
+    next.buyerUid = 'deleted-user';
+    next.customerName = 'Deleted Customer';
+    next.email = 'deleted@redacted.local';
+    delete next.customerPhone;
+    next.shippingAddress = 'Redacted upon account deletion';
+    delete next.deliveryNote;
+    delete next.deliveryCoordinates;
+    next.updatedAtMs = nowMs;
+    await upsertOrderToSupabase(next);
+  }
+  return count;
+}
+
+// ---------------------------------------------------------------------------
+// Targeted Idempotency Keys
+// ---------------------------------------------------------------------------
+
+export async function findIdempotencyFromSupabase(
+  key: string,
+  route: string
+): Promise<IdempotencyRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin
+    .from('idempotency_keys')
+    .select('key, route, order_id, buyer_uid, email, status, error_message, created_at_ms, updated_at_ms')
+    .eq('key', key)
+    .eq('route', route)
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_IDEMPOTENCY');
+  return res.data ? mapIdempotencyRow(res.data as Record<string, unknown>) : null;
+}
+
+export async function upsertIdempotencyToSupabase(rec: IdempotencyRecord): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('idempotency_keys').upsert(
+    {
+      key: rec.key,
+      route: rec.route,
+      order_id: rec.orderId,
+      buyer_uid: rec.buyerUid ?? '',
+      email: rec.email ?? '',
+      status: rec.status,
+      error_message: rec.errorMessage ?? null,
+      created_at_ms: rec.createdAtMs,
+      updated_at_ms: rec.updatedAtMs ?? rec.createdAtMs,
+    },
+    { onConflict: 'key,route' }
+  );
+  assertSupabaseOk(res, 'UPSERT_IDEMPOTENCY');
+}
+
+export async function updateIdempotencyStatusByOrderIdInSupabase(
+  orderId: string,
+  status: IdempotencyRecord['status'],
+  nowMs: number
+): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin
+    .from('idempotency_keys')
+    .update({ status, updated_at_ms: nowMs })
+    .eq('order_id', orderId);
+  assertSupabaseOk(res, 'UPDATE_IDEMPOTENCY_BY_ORDER');
+}
+
+export async function deleteInProgressIdempotencyInSupabase(
+  key: string,
+  route: string,
+  orderId: string
+): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  await admin
+    .from('idempotency_keys')
+    .delete()
+    .eq('key', key)
+    .eq('route', route)
+    .eq('order_id', orderId)
+    .eq('status', 'IN_PROGRESS');
+}
+
+// ---------------------------------------------------------------------------
+// Targeted Product Stock
+// ---------------------------------------------------------------------------
+
+export async function listProductStockFromSupabase(): Promise<Record<string, ProductStockEntry>> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return {};
+
+  const res = await admin
+    .from('product_stock')
+    .select('product_id, stock, size_stock, updated_at_ms');
+  assertSupabaseOk(res, 'LIST_PRODUCT_STOCK');
+
+  const out: Record<string, ProductStockEntry> = {};
+  if (Array.isArray(res.data)) {
+    for (const row of res.data as Array<Record<string, unknown>>) {
       const pid = typeof row.product_id === 'string' ? row.product_id : '';
       if (!pid) continue;
-      productStock[pid] = {
+      out[pid] = {
         productId: pid,
         stock: Number(row.stock ?? 0),
         ...(row.size_stock && typeof row.size_stock === 'object'
@@ -221,118 +638,357 @@ export async function loadBackendStateFromSupabase(): Promise<Partial<BackendDat
       };
     }
   }
+  return out;
+}
 
-  const idempotencyRecords: IdempotencyRecord[] = Array.isArray(idempRes.data)
-    ? (idempRes.data as Array<Record<string, unknown>>).map((row) => ({
-        key: String(row.key ?? ''),
-        route: String(row.route ?? 'cod'),
-        orderId: String(row.order_id ?? ''),
-        ...(typeof row.buyer_uid === 'string' && row.buyer_uid ? { buyerUid: row.buyer_uid } : {}),
-        ...(typeof row.email === 'string' && row.email ? { email: row.email } : {}),
-        status: (row.status as IdempotencyRecord['status']) ?? 'IN_PROGRESS',
-        ...(typeof row.error_message === 'string' && row.error_message
-          ? { errorMessage: row.error_message }
-          : {}),
-        createdAtMs: Number(row.created_at_ms ?? Date.now()),
-        updatedAtMs: Number(row.updated_at_ms ?? Date.now()),
-      }))
-    : [];
+export async function findProductStockFromSupabase(
+  productId: string
+): Promise<ProductStockEntry | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
 
-  const auditLogs: ServerAuditEntry[] = Array.isArray(auditRes.data)
-    ? (auditRes.data as Array<Record<string, unknown>>).map((row) => ({
+  const res = await admin
+    .from('product_stock')
+    .select('product_id, stock, size_stock, updated_at_ms')
+    .eq('product_id', productId)
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_PRODUCT_STOCK');
+  if (!res.data) return null;
+  const row = res.data as Record<string, unknown>;
+  return {
+    productId,
+    stock: Number(row.stock ?? 0),
+    ...(row.size_stock && typeof row.size_stock === 'object'
+      ? { sizeStock: row.size_stock as Record<string, number> }
+      : {}),
+    updatedAtMs: Number(row.updated_at_ms ?? 0),
+  };
+}
+
+export async function upsertProductStockToSupabase(entry: ProductStockEntry): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('product_stock').upsert(
+    {
+      product_id: entry.productId,
+      stock: Math.max(0, Math.round(entry.stock)),
+      size_stock: entry.sizeStock ?? null,
+      updated_at_ms: entry.updatedAtMs ?? Date.now(),
+    },
+    { onConflict: 'product_id' }
+  );
+  assertSupabaseOk(res, 'UPSERT_PRODUCT_STOCK');
+}
+
+// ---------------------------------------------------------------------------
+// Targeted Audit Logs
+// ---------------------------------------------------------------------------
+
+export async function insertAuditLogToSupabase(entry: ServerAuditEntry): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('audit_logs').insert(mapAuditToRow(entry));
+  assertSupabaseOk(res, 'INSERT_AUDIT_LOG');
+}
+
+export async function listAuditLogsFromSupabase(
+  branchId?: string,
+  limit = 150
+): Promise<ServerAuditEntry[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  let query = admin
+    .from('audit_logs')
+    .select('id, action, actor_uid, actor_label, target_id, branch_id, summary, created_at_ms')
+    .order('created_at_ms', { ascending: false })
+    .limit(limit);
+
+  if (branchId) {
+    query = query.eq('branch_id', branchId);
+  }
+
+  const res = await query;
+  assertSupabaseOk(res, 'LIST_AUDIT_LOGS');
+  return Array.isArray(res.data)
+    ? (res.data as Array<Record<string, unknown>>).map((row) => ({
         id: String(row.id ?? ''),
         action: row.action as ServerAuditEntry['action'],
         actorUid: String(row.actor_uid ?? ''),
         actorLabel: String(row.actor_label ?? ''),
         targetId: String(row.target_id ?? ''),
-        ...(typeof row.branch_id === 'string' && row.branch_id ? { branchId: row.branch_id } : {}),
+        ...(typeof row.branch_id === 'string' && row.branch_id
+          ? { branchId: row.branch_id }
+          : {}),
         summary: String(row.summary ?? ''),
         createdAtMs: Number(row.created_at_ms ?? Date.now()),
       }))
     : [];
+}
 
-  const teamAccess: ServerTeamAccessEntry[] = Array.isArray(teamRes.data)
-    ? (teamRes.data as Array<Record<string, unknown>>).map((row) => ({
-        email: String(row.email ?? '').toLowerCase(),
-        ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
-        role: row.role === 'ADMIN' ? 'ADMIN' : 'TEAM',
-        status: row.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE',
-        ...(typeof row.branch_id === 'string' && row.branch_id ? { branchId: row.branch_id } : {}),
-        ...(typeof row.branch_name === 'string' && row.branch_name
-          ? { branchName: row.branch_name }
-          : {}),
-        updatedAtMs: Number(row.updated_at_ms ?? Date.now()),
-      }))
-    : [];
+// ---------------------------------------------------------------------------
+// Targeted Team Members & Invites
+// ---------------------------------------------------------------------------
 
-  const teamInvites: ServerTeamInviteRecord[] = Array.isArray(invitesRes.data)
-    ? (invitesRes.data as Array<Record<string, unknown>>).map((row) => ({
-        id: String(row.id ?? ''),
-        tokenHash: String(row.token_hash ?? ''),
-        email: String(row.email ?? '').toLowerCase(),
-        name: String(row.name ?? ''),
-        role: row.role === 'ADMIN' ? 'ADMIN' : 'TEAM',
-        ...(typeof row.branch_id === 'string' && row.branch_id ? { branchId: row.branch_id } : {}),
-        ...(typeof row.branch_name === 'string' && row.branch_name
-          ? { branchName: row.branch_name }
-          : {}),
-        createdByUid: String(row.created_by_uid ?? ''),
-        createdByEmail: String(row.created_by_email ?? ''),
-        createdAtMs: Number(row.created_at_ms ?? Date.now()),
-        expiresAtMs: Number(row.expires_at_ms ?? Date.now()),
-        ...(row.consumed_at_ms != null ? { consumedAtMs: Number(row.consumed_at_ms) } : {}),
-        ...(typeof row.consumed_by_uid === 'string' && row.consumed_by_uid
-          ? { consumedByUid: row.consumed_by_uid }
-          : {}),
-        ...(row.revoked_at_ms != null ? { revokedAtMs: Number(row.revoked_at_ms) } : {}),
-        emailDeliveryStatus: row.email_delivery_status === 'SENT' ? 'SENT' : 'LINK_ONLY',
-        ...(typeof row.email_delivery_note === 'string' && row.email_delivery_note
-          ? { emailDeliveryNote: row.email_delivery_note }
-          : {}),
-      }))
-    : [];
+export async function listTeamMembersFromSupabase(): Promise<ServerTeamAccessEntry[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
 
-  const waitlist: ServerWaitlistEntry[] = Array.isArray(waitlistRes.data)
-    ? waitlistRes.data
-        .map((row) => (row as { payload?: ServerWaitlistEntry }).payload)
-        .filter((w): w is ServerWaitlistEntry => Boolean(w && typeof w === 'object'))
+  const res = await admin
+    .from('team_members')
+    .select('email, name, role, status, branch_id, branch_name, updated_at_ms');
+  assertSupabaseOk(res, 'LIST_TEAM_MEMBERS');
+  return Array.isArray(res.data)
+    ? (res.data as Array<Record<string, unknown>>).map(mapTeamMemberRow)
     : [];
+}
 
-  const lookbook: ServerLookbookFrame[] = Array.isArray(lookbookRes.data)
-    ? (lookbookRes.data as Array<Record<string, unknown>>).map((row) => ({
-        id: String(row.id ?? ''),
-        number: String(row.number ?? ''),
-        title: String(row.title ?? ''),
-        location: String(row.location ?? ''),
-        image: String(row.image ?? ''),
-        alt: String(row.alt ?? ''),
-        caption: String(row.caption ?? ''),
-        featuredProductIds: Array.isArray(row.featured_product_ids)
-          ? row.featured_product_ids.filter((x): x is string => typeof x === 'string')
-          : [],
-        createdBy: String(row.created_by ?? ''),
-        createdAtMs: Number(row.created_at_ms ?? Date.now()),
-        updatedAtMs: Number(row.updated_at_ms ?? Date.now()),
-      }))
+export async function findTeamMemberByEmailFromSupabase(
+  email: string
+): Promise<ServerTeamAccessEntry | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin
+    .from('team_members')
+    .select('email, name, role, status, branch_id, branch_name, updated_at_ms')
+    .eq('email', email.toLowerCase())
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_TEAM_MEMBER');
+  return res.data ? mapTeamMemberRow(res.data as Record<string, unknown>) : null;
+}
+
+export async function upsertTeamMemberToSupabase(
+  member: ServerTeamAccessEntry,
+  activeShopId = DEFAULT_BACKEND_SHOP_ID
+): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const now = member.updatedAtMs ?? Date.now();
+  const res = await admin.from('team_members').upsert(
+    {
+      id: teamMemberRowId(member.email),
+      email: member.email.toLowerCase(),
+      name: member.name || member.email.split('@')[0] || 'Staff',
+      role: member.role,
+      status: member.status,
+      branch_id: member.branchId || activeShopId || DEFAULT_BACKEND_SHOP_ID,
+      branch_name: member.branchName || 'ADDIS BOLE',
+      added_by: 'server',
+      added_by_email: 'server',
+      created_at_ms: now,
+      updated_at_ms: now,
+    },
+    { onConflict: 'id' }
+  );
+  assertSupabaseOk(res, 'UPSERT_TEAM_MEMBER');
+}
+
+export async function deleteTeamMemberByEmailFromSupabase(email: string): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('team_members').delete().eq('email', email.toLowerCase());
+  assertSupabaseOk(res, 'DELETE_TEAM_MEMBER');
+}
+
+export async function listTeamInvitesFromSupabase(limit = 500): Promise<ServerTeamInviteRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin
+    .from('team_invites')
+    .select(
+      'id, token_hash, email, name, role, branch_id, branch_name, created_by_uid, created_by_email, created_at_ms, expires_at_ms, consumed_at_ms, consumed_by_uid, revoked_at_ms, email_delivery_status, email_delivery_note'
+    )
+    .order('created_at_ms', { ascending: false })
+    .limit(limit);
+  assertSupabaseOk(res, 'LIST_TEAM_INVITES');
+  return Array.isArray(res.data)
+    ? (res.data as Array<Record<string, unknown>>).map(mapInviteRow)
     : [];
+}
+
+export async function findTeamInviteByTokenHashFromSupabase(
+  tokenHash: string
+): Promise<ServerTeamInviteRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin
+    .from('team_invites')
+    .select(
+      'id, token_hash, email, name, role, branch_id, branch_name, created_by_uid, created_by_email, created_at_ms, expires_at_ms, consumed_at_ms, consumed_by_uid, revoked_at_ms, email_delivery_status, email_delivery_note'
+    )
+    .eq('token_hash', tokenHash)
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_TEAM_INVITE');
+  return res.data ? mapInviteRow(res.data as Record<string, unknown>) : null;
+}
+
+export async function listPendingTeamInvitesByEmailFromSupabase(
+  email: string
+): Promise<ServerTeamInviteRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin
+    .from('team_invites')
+    .select(
+      'id, token_hash, email, name, role, branch_id, branch_name, created_by_uid, created_by_email, created_at_ms, expires_at_ms, consumed_at_ms, consumed_by_uid, revoked_at_ms, email_delivery_status, email_delivery_note'
+    )
+    .eq('email', email.toLowerCase())
+    .is('consumed_at_ms', null)
+    .is('revoked_at_ms', null);
+  assertSupabaseOk(res, 'LIST_PENDING_INVITES_BY_EMAIL');
+  return Array.isArray(res.data)
+    ? (res.data as Array<Record<string, unknown>>).map(mapInviteRow)
+    : [];
+}
+
+export async function upsertTeamInviteToSupabase(invite: ServerTeamInviteRecord): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('team_invites').upsert(
+    {
+      id: invite.id,
+      token_hash: invite.tokenHash,
+      email: invite.email.toLowerCase(),
+      name: invite.name,
+      role: invite.role,
+      branch_id: invite.branchId || DEFAULT_BACKEND_SHOP_ID,
+      branch_name: invite.branchName || 'ADDIS STUDIO',
+      created_by_uid: invite.createdByUid,
+      created_by_email: invite.createdByEmail,
+      created_at_ms: invite.createdAtMs,
+      expires_at_ms: invite.expiresAtMs,
+      consumed_at_ms: invite.consumedAtMs ?? null,
+      consumed_by_uid: invite.consumedByUid ?? null,
+      revoked_at_ms: invite.revokedAtMs ?? null,
+      email_delivery_status: invite.emailDeliveryStatus,
+      email_delivery_note: invite.emailDeliveryNote ?? null,
+    },
+    { onConflict: 'id' }
+  );
+  assertSupabaseOk(res, 'UPSERT_TEAM_INVITE');
+}
+
+export async function revokePendingTeamInvitesForEmailInSupabase(
+  email: string,
+  nowMs: number
+): Promise<number> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return 0;
+
+  const res = await admin
+    .from('team_invites')
+    .update({ revoked_at_ms: nowMs })
+    .eq('email', email.toLowerCase())
+    .is('consumed_at_ms', null)
+    .is('revoked_at_ms', null)
+    .select('id');
+  assertSupabaseOk(res, 'REVOKE_TEAM_INVITES');
+  return Array.isArray(res.data) ? res.data.length : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Targeted Exclusive Waitlist
+// ---------------------------------------------------------------------------
+
+export async function findWaitlistEntryByUserIdFromSupabase(
+  userId: string
+): Promise<ServerWaitlistEntry | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin
+    .from('exclusive_waitlist')
+    .select(
+      'id, user_id, email, status, drop_id, invited_at_ms, expires_at_ms, max_units, units_claimed, created_at_ms, updated_at_ms, payload'
+    )
+    .eq('user_id', userId)
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_WAITLIST_ENTRY');
+  return res.data ? mapWaitlistRow(res.data as Record<string, unknown>) : null;
+}
+
+export async function listWaitlistFromSupabase(): Promise<ServerWaitlistEntry[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin
+    .from('exclusive_waitlist')
+    .select(
+      'id, user_id, email, status, drop_id, invited_at_ms, expires_at_ms, max_units, units_claimed, created_at_ms, updated_at_ms, payload'
+    )
+    .order('created_at_ms', { ascending: false });
+  assertSupabaseOk(res, 'LIST_WAITLIST');
+  return Array.isArray(res.data)
+    ? (res.data as Array<Record<string, unknown>>)
+        .map(mapWaitlistRow)
+        .filter((e): e is ServerWaitlistEntry => e !== null)
+    : [];
+}
+
+export async function upsertWaitlistEntryToSupabase(entry: ServerWaitlistEntry): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin
+    .from('exclusive_waitlist')
+    .upsert(mapWaitlistToRow(entry), { onConflict: 'id' });
+  assertSupabaseOk(res, 'UPSERT_WAITLIST_ENTRY');
+}
+
+export async function deleteWaitlistByUserIdFromSupabase(userId: string): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin
+    .from('exclusive_waitlist')
+    .delete()
+    .eq('user_id', userId)
+    .select('id');
+  assertSupabaseOk(res, 'DELETE_WAITLIST_ENTRY');
+  return Array.isArray(res.data) && res.data.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Targeted Shops & Store Settings
+// ---------------------------------------------------------------------------
+
+export async function loadShopsAndSettingsFromSupabase(): Promise<{
+  shops: ServerShopLocation[];
+  activeShopId: string;
+  deletedDefaultShopIds: string[];
+  deletedDefaultLookbookIds: string[];
+}> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return {
+      shops: [],
+      activeShopId: DEFAULT_BACKEND_SHOP_ID,
+      deletedDefaultShopIds: [],
+      deletedDefaultLookbookIds: [],
+    };
+  }
+
+  const [shopsRes, settingsRes] = await Promise.all([
+    admin.from('shop_locations').select('id, payload'),
+    admin
+      .from('store_settings')
+      .select('active_shop_id, deleted_default_shop_ids, deleted_default_lookbook_ids')
+      .eq('id', 'primary')
+      .maybeSingle(),
+  ]);
+  assertSupabaseOk(shopsRes, 'LOAD_SHOPS');
+  assertSupabaseOk(settingsRes, 'LOAD_STORE_SETTINGS');
 
   const shops: ServerShopLocation[] = Array.isArray(shopsRes.data)
     ? shopsRes.data
-        .map((row) => (row as { payload?: ServerShopLocation }).payload)
+        .map((r) => (r as { payload?: ServerShopLocation }).payload)
         .filter((s): s is ServerShopLocation => Boolean(s && typeof s === 'object'))
     : [];
 
   const settings = settingsRes.data as Record<string, unknown> | null;
-
   return {
-    orders,
-    productStock,
-    idempotencyRecords,
-    auditLogs,
-    teamAccess,
-    teamInvites,
-    waitlist,
-    lookbook,
     shops,
     activeShopId:
       settings && typeof settings.active_shop_id === 'string' && settings.active_shop_id.trim()
@@ -349,277 +1005,238 @@ export async function loadBackendStateFromSupabase(): Promise<Partial<BackendDat
   };
 }
 
-export async function syncRelationalTablesStrictlyToSupabase(
-  state: BackendDatabaseState
-): Promise<void> {
+export async function saveStoreSettingsToSupabase(settings: {
+  activeShopId: string;
+  deletedDefaultShopIds: string[];
+  deletedDefaultLookbookIds: string[];
+}): Promise<void> {
   const admin = getSupabaseAdminClient();
   if (!admin) return;
-
-  // 1. Store settings
-  assertSupabaseOk(
-    await admin.from('store_settings').upsert(
-      {
-        id: 'primary',
-        active_shop_id: state.activeShopId || DEFAULT_BACKEND_SHOP_ID,
-        deleted_default_shop_ids: state.deletedDefaultShopIds,
-        deleted_default_lookbook_ids: state.deletedDefaultLookbookIds,
-        updated_at_ms: Date.now(),
-      },
-      { onConflict: 'id' }
-    ),
-    'UPSERT_STORE_SETTINGS'
+  const res = await admin.from('store_settings').upsert(
+    {
+      id: 'primary',
+      active_shop_id: settings.activeShopId || DEFAULT_BACKEND_SHOP_ID,
+      deleted_default_shop_ids: settings.deletedDefaultShopIds,
+      deleted_default_lookbook_ids: settings.deletedDefaultLookbookIds,
+      updated_at_ms: Date.now(),
+    },
+    { onConflict: 'id' }
   );
-
-  // 2. Team members (upsert + prune deleted)
-  const memberRows = state.teamAccess.map((m) => ({
-    id: teamMemberRowId(m.email),
-    email: m.email.toLowerCase(),
-    name: m.name || m.email.split('@')[0] || 'Staff',
-    role: m.role,
-    status: m.status,
-    branch_id: m.branchId || state.activeShopId || DEFAULT_BACKEND_SHOP_ID,
-    branch_name: m.branchName || 'ADDIS BOLE',
-    added_by: 'server',
-    added_by_email: 'server',
-    created_at_ms: m.updatedAtMs ?? Date.now(),
-    updated_at_ms: m.updatedAtMs ?? Date.now(),
-  }));
-  if (memberRows.length > 0) {
-    assertSupabaseOk(
-      await admin.from('team_members').upsert(memberRows, { onConflict: 'id' }),
-      'UPSERT_TEAM_MEMBERS'
-    );
-  }
-  const activeEmails = new Set(memberRows.map((r) => r.email));
-  const existingTeamRes = await admin.from('team_members').select('id,email');
-  assertSupabaseOk(existingTeamRes, 'SELECT_TEAM_MEMBERS');
-  if (Array.isArray(existingTeamRes.data)) {
-    const staleIds = existingTeamRes.data
-      .filter((r) => typeof r.email === 'string' && !activeEmails.has(r.email.toLowerCase()))
-      .map((r) => r.id);
-    if (staleIds.length > 0) {
-      assertSupabaseOk(
-        await admin.from('team_members').delete().in('id', staleIds),
-        'DELETE_TEAM_MEMBERS'
-      );
-    }
-  }
-
-  // 3. Team invites
-  if (state.teamInvites.length > 0) {
-    const inviteRows = state.teamInvites.map((inv) => ({
-      id: inv.id,
-      token_hash: inv.tokenHash,
-      email: inv.email.toLowerCase(),
-      name: inv.name,
-      role: inv.role,
-      branch_id: inv.branchId || DEFAULT_BACKEND_SHOP_ID,
-      branch_name: inv.branchName || 'ADDIS STUDIO',
-      created_by_uid: inv.createdByUid,
-      created_by_email: inv.createdByEmail,
-      created_at_ms: inv.createdAtMs,
-      expires_at_ms: inv.expiresAtMs,
-      consumed_at_ms: inv.consumedAtMs ?? null,
-      consumed_by_uid: inv.consumedByUid ?? null,
-      revoked_at_ms: inv.revokedAtMs ?? null,
-      email_delivery_status: inv.emailDeliveryStatus,
-      email_delivery_note: inv.emailDeliveryNote ?? null,
-    }));
-    assertSupabaseOk(
-      await admin.from('team_invites').upsert(inviteRows, { onConflict: 'id' }),
-      'UPSERT_TEAM_INVITES'
-    );
-  }
-
-  // 4. Product stock
-  const stockRows = Object.values(state.productStock).map((entry) => ({
-    product_id: entry.productId,
-    stock: Math.max(0, Math.round(entry.stock)),
-    size_stock: entry.sizeStock ?? null,
-    updated_at_ms: entry.updatedAtMs ?? Date.now(),
-  }));
-  if (stockRows.length > 0) {
-    assertSupabaseOk(
-      await admin.from('product_stock').upsert(stockRows, { onConflict: 'product_id' }),
-      'UPSERT_PRODUCT_STOCK'
-    );
-  }
-
-  // 5. Orders (ALL orders, never sliced/capped at 500)
-  if (state.orders.length > 0) {
-    const orderRows = state.orders.map(mapOrderToRow);
-    assertSupabaseOk(
-      await admin.from('orders').upsert(orderRows, { onConflict: 'id' }),
-      'UPSERT_ORDERS'
-    );
-  }
-
-  // 6. Idempotency keys
-  if (state.idempotencyRecords.length > 0) {
-    const idempRows = state.idempotencyRecords.map((rec) => ({
-      key: rec.key,
-      route: rec.route,
-      order_id: rec.orderId,
-      buyer_uid: rec.buyerUid ?? '',
-      email: rec.email ?? '',
-      status: rec.status,
-      error_message: rec.errorMessage ?? null,
-      created_at_ms: rec.createdAtMs,
-      updated_at_ms: rec.updatedAtMs ?? rec.createdAtMs,
-    }));
-    assertSupabaseOk(
-      await admin.from('idempotency_keys').upsert(idempRows, { onConflict: 'key,route' }),
-      'UPSERT_IDEMPOTENCY'
-    );
-  }
-
-  // 7. Audit logs (latest 500 batch per flush; full archive persists in PostgreSQL)
-  if (state.auditLogs.length > 0) {
-    const auditRows = state.auditLogs.slice(0, 500).map(mapAuditToRow);
-    assertSupabaseOk(
-      await admin.from('audit_logs').upsert(auditRows, { onConflict: 'id' }),
-      'UPSERT_AUDIT_LOGS'
-    );
-  }
-
-  // 8. Exclusive waitlist (upsert + prune deleted)
-  const waitlistRows = state.waitlist.map((entry) => ({
-    id: entry.id,
-    user_id: entry.userId,
-    email: entry.email,
-    status: entry.status,
-    created_at_ms: entry.createdAtMs,
-    updated_at_ms: entry.updatedAtMs,
-    payload: entry,
-  }));
-  if (waitlistRows.length > 0) {
-    assertSupabaseOk(
-      await admin.from('exclusive_waitlist').upsert(waitlistRows, { onConflict: 'id' }),
-      'UPSERT_WAITLIST'
-    );
-  }
-  const activeWaitlistIds = new Set(waitlistRows.map((w) => w.id));
-  const existingWaitlistRes = await admin.from('exclusive_waitlist').select('id');
-  assertSupabaseOk(existingWaitlistRes, 'SELECT_WAITLIST');
-  if (Array.isArray(existingWaitlistRes.data)) {
-    const removedIds = existingWaitlistRes.data
-      .filter((r) => typeof r.id === 'string' && !activeWaitlistIds.has(r.id))
-      .map((r) => r.id);
-    if (removedIds.length > 0) {
-      assertSupabaseOk(
-        await admin.from('exclusive_waitlist').delete().in('id', removedIds),
-        'DELETE_WAITLIST'
-      );
-    }
-  }
-
-  // 9. Lookbook frames (upsert + prune deleted)
-  const lookbookRows = state.lookbook.map((frame) => ({
-    id: frame.id,
-    number: frame.number,
-    title: frame.title,
-    location: frame.location,
-    image: frame.image,
-    alt: frame.alt,
-    caption: frame.caption,
-    featured_product_ids: frame.featuredProductIds,
-    created_by: frame.createdBy,
-    created_at_ms: frame.createdAtMs,
-    updated_at_ms: frame.updatedAtMs,
-  }));
-  if (lookbookRows.length > 0) {
-    assertSupabaseOk(
-      await admin.from('lookbook_frames').upsert(lookbookRows, { onConflict: 'id' }),
-      'UPSERT_LOOKBOOK'
-    );
-  }
-  const activeLookbookIds = new Set(lookbookRows.map((l) => l.id));
-  const existingLookbookRes = await admin.from('lookbook_frames').select('id');
-  assertSupabaseOk(existingLookbookRes, 'SELECT_LOOKBOOK');
-  if (Array.isArray(existingLookbookRes.data)) {
-    const removedLookbookIds = existingLookbookRes.data
-      .filter((r) => typeof r.id === 'string' && !activeLookbookIds.has(r.id))
-      .map((r) => r.id);
-    if (removedLookbookIds.length > 0) {
-      assertSupabaseOk(
-        await admin.from('lookbook_frames').delete().in('id', removedLookbookIds),
-        'DELETE_LOOKBOOK'
-      );
-    }
-  }
-
-  // 10. Shop locations (upsert + prune deleted)
-  const shopRows = state.shops.map((shop) => ({
-    id: shop.id,
-    payload: shop,
-    updated_at_ms: shop.updatedAtMs ?? Date.now(),
-  }));
-  if (shopRows.length > 0) {
-    assertSupabaseOk(
-      await admin.from('shop_locations').upsert(shopRows, { onConflict: 'id' }),
-      'UPSERT_SHOPS'
-    );
-  }
-  const activeShopIds = new Set(shopRows.map((s) => s.id));
-  const existingShopRes = await admin.from('shop_locations').select('id');
-  assertSupabaseOk(existingShopRes, 'SELECT_SHOPS');
-  if (Array.isArray(existingShopRes.data)) {
-    const removedShopIds = existingShopRes.data
-      .filter((r) => typeof r.id === 'string' && !activeShopIds.has(r.id))
-      .map((r) => r.id);
-    if (removedShopIds.length > 0) {
-      assertSupabaseOk(
-        await admin.from('shop_locations').delete().in('id', removedShopIds),
-        'DELETE_SHOPS'
-      );
-    }
-  }
+  assertSupabaseOk(res, 'UPSERT_STORE_SETTINGS');
 }
 
-export async function persistStateToSupabaseStrict(
-  state: BackendDatabaseState
-): Promise<void> {
-  if (!isSupabaseBackendConfigured()) return;
-  const snapshot = structuredClone(state);
-  const run = persistQueue.then(() => syncRelationalTablesStrictlyToSupabase(snapshot));
-  // Keep queue healthy for subsequent writes even when this caller handles a rejected write.
-  persistQueue = run.catch(() => {});
-  await run;
-}
-
-export function queuePersistBackendStateToSupabase(state: BackendDatabaseState): void {
+export async function upsertShopLocationToSupabase(shop: ServerShopLocation): Promise<void> {
   const admin = getSupabaseAdminClient();
   if (!admin) return;
-  const snapshot = structuredClone(state);
-  persistQueue = persistQueue
-    .then(() => syncRelationalTablesStrictlyToSupabase(snapshot))
-    .catch((err) => {
-      console.error(
-        '[supabase] Strict relational persistence failed:',
-        err instanceof Error ? err.message : err
-      );
-    });
+  const res = await admin.from('shop_locations').upsert(
+    {
+      id: shop.id,
+      payload: shop,
+      updated_at_ms: shop.updatedAtMs ?? Date.now(),
+    },
+    { onConflict: 'id' }
+  );
+  assertSupabaseOk(res, 'UPSERT_SHOP_LOCATION');
 }
 
-export async function flushSupabasePersistenceQueue(): Promise<void> {
-  await persistQueue;
+export async function deleteShopLocationFromSupabase(id: string): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('shop_locations').delete().eq('id', id);
+  assertSupabaseOk(res, 'DELETE_SHOP_LOCATION');
 }
+
+// ---------------------------------------------------------------------------
+// Targeted Lookbook Frames
+// ---------------------------------------------------------------------------
+
+export async function listLookbookFromSupabase(): Promise<ServerLookbookFrame[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin
+    .from('lookbook_frames')
+    .select(
+      'id, number, title, location, image, alt, caption, featured_product_ids, created_by, created_at_ms, updated_at_ms'
+    )
+    .order('created_at_ms', { ascending: false });
+  assertSupabaseOk(res, 'LIST_LOOKBOOK');
+  return Array.isArray(res.data)
+    ? (res.data as Array<Record<string, unknown>>).map(mapLookbookRow)
+    : [];
+}
+
+export async function findLookbookFrameByIdFromSupabase(
+  id: string
+): Promise<ServerLookbookFrame | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin
+    .from('lookbook_frames')
+    .select(
+      'id, number, title, location, image, alt, caption, featured_product_ids, created_by, created_at_ms, updated_at_ms'
+    )
+    .eq('id', id)
+    .maybeSingle();
+  assertSupabaseOk(res, 'FIND_LOOKBOOK');
+  return res.data ? mapLookbookRow(res.data as Record<string, unknown>) : null;
+}
+
+export async function upsertLookbookFrameToSupabase(frame: ServerLookbookFrame): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const res = await admin.from('lookbook_frames').upsert(
+    {
+      id: frame.id,
+      number: frame.number,
+      title: frame.title,
+      location: frame.location,
+      image: frame.image,
+      alt: frame.alt,
+      caption: frame.caption,
+      featured_product_ids: frame.featuredProductIds,
+      created_by: frame.createdBy,
+      created_at_ms: frame.createdAtMs,
+      updated_at_ms: frame.updatedAtMs,
+    },
+    { onConflict: 'id' }
+  );
+  assertSupabaseOk(res, 'UPSERT_LOOKBOOK_FRAME');
+}
+
+export async function deleteLookbookFrameFromSupabase(id: string): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin.from('lookbook_frames').delete().eq('id', id).select('id');
+  assertSupabaseOk(res, 'DELETE_LOOKBOOK_FRAME');
+  return Array.isArray(res.data) && res.data.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Catalog (Clothes & Styled Fits) - Server-Managed Root Admin Writes
+// ---------------------------------------------------------------------------
+
+export async function listClothesFromSupabase(): Promise<Array<Record<string, unknown>>> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin.from('clothes').select('*').order('sku', { ascending: true });
+  assertSupabaseOk(res, 'LIST_CLOTHES');
+  return Array.isArray(res.data) ? (res.data as Array<Record<string, unknown>>) : [];
+}
+
+export async function findClothByIdFromSupabase(
+  id: string
+): Promise<Record<string, unknown> | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin.from('clothes').select('*').eq('id', id).maybeSingle();
+  assertSupabaseOk(res, 'FIND_CLOTH');
+  return res.data ? (res.data as Record<string, unknown>) : null;
+}
+
+export async function upsertClothToSupabase(
+  row: Record<string, unknown>,
+  isNew: boolean
+): Promise<Record<string, unknown>> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return row;
+
+  if (isNew) {
+    const res = await admin.from('clothes').insert(row).select('*').single();
+    assertSupabaseOk(res, 'INSERT_CLOTH');
+    return (res.data as Record<string, unknown>) ?? row;
+  }
+  const id = String(row.id);
+  const res = await admin.from('clothes').update(row).eq('id', id).select('*').single();
+  assertSupabaseOk(res, 'UPDATE_CLOTH');
+  return (res.data as Record<string, unknown>) ?? row;
+}
+
+export async function deleteClothFromSupabase(id: string): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin.from('clothes').delete().eq('id', id).select('id');
+  assertSupabaseOk(res, 'DELETE_CLOTH');
+  return Array.isArray(res.data) && res.data.length > 0;
+}
+
+export async function listStyledFitsFromSupabase(): Promise<Array<Record<string, unknown>>> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+
+  const res = await admin.from('styled_fits').select('*').order('code', { ascending: true });
+  assertSupabaseOk(res, 'LIST_STYLED_FITS');
+  return Array.isArray(res.data) ? (res.data as Array<Record<string, unknown>>) : [];
+}
+
+export async function findStyledFitByIdFromSupabase(
+  id: string
+): Promise<Record<string, unknown> | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+
+  const res = await admin.from('styled_fits').select('*').eq('id', id).maybeSingle();
+  assertSupabaseOk(res, 'FIND_STYLED_FIT');
+  return res.data ? (res.data as Record<string, unknown>) : null;
+}
+
+export async function upsertStyledFitToSupabase(
+  row: Record<string, unknown>,
+  isNew: boolean
+): Promise<Record<string, unknown>> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return row;
+
+  if (isNew) {
+    const res = await admin.from('styled_fits').insert(row).select('*').single();
+    assertSupabaseOk(res, 'INSERT_STYLED_FIT');
+    return (res.data as Record<string, unknown>) ?? row;
+  }
+  const id = String(row.id);
+  const res = await admin.from('styled_fits').update(row).eq('id', id).select('*').single();
+  assertSupabaseOk(res, 'UPDATE_STYLED_FIT');
+  return (res.data as Record<string, unknown>) ?? row;
+}
+
+export async function deleteStyledFitFromSupabase(id: string): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin.from('styled_fits').delete().eq('id', id).select('id');
+  assertSupabaseOk(res, 'DELETE_STYLED_FIT');
+  return Array.isArray(res.data) && res.data.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Atomic Order Commit & Cancel RPCs
+// ---------------------------------------------------------------------------
 
 export type AtomicOrderRpcOutcome =
   | { ok: true; orderId: string }
   | {
       ok: false;
-      code: 'INSUFFICIENT_STOCK' | 'DUPLICATE_ORDER_SUBMISSION' | 'TX_FAILED';
+      code:
+        | 'INSUFFICIENT_STOCK'
+        | 'DUPLICATE_ORDER_SUBMISSION'
+        | 'EXCLUSIVE_ACCESS_REQUIRED'
+        | 'EXCLUSIVE_INVITE_EXPIRED'
+        | 'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+        | 'TX_FAILED';
       productId?: string;
       available?: number;
       requested?: number;
       orderId?: string;
       error?: string;
+      maxUnits?: number;
+      unitsClaimed?: number;
+      requestedUnits?: number;
     };
 
 /**
- * Atomically reserves garment inventory and inserts the order + idempotency key + audit log
- * inside a single PostgreSQL ACID transaction (`reserve_stock_and_insert_order`).
+ * Atomically validates drop waitlist allocation, reserves garment inventory, and inserts
+ * the order + idempotency key + audit log inside a single PostgreSQL ACID transaction.
  */
 export async function commitOrderViaSupabaseRpc(params: {
   idempotencyKey: string;
@@ -629,6 +1246,7 @@ export async function commitOrderViaSupabaseRpc(params: {
   lines: StockReservationLine[];
   extraProducts?: ProductItem[];
   auditEntry?: ServerAuditEntry | null;
+  exclusiveClaim?: ExclusiveOrderClaim | null;
 }): Promise<AtomicOrderRpcOutcome> {
   const admin = getSupabaseAdminClient();
   if (!admin) {
@@ -669,6 +1287,7 @@ export async function commitOrderViaSupabaseRpc(params: {
     })),
     p_initial_stock: initialStock,
     p_audit: params.auditEntry ?? null,
+    p_exclusive_claim: params.exclusiveClaim ?? null,
   });
 
   if (error) {
@@ -693,6 +1312,23 @@ export async function commitOrderViaSupabaseRpc(params: {
           ok: false,
           code: 'DUPLICATE_ORDER_SUBMISSION',
           orderId: typeof result.orderId === 'string' ? result.orderId : undefined,
+        };
+      }
+      if (
+        code === 'EXCLUSIVE_ACCESS_REQUIRED' ||
+        code === 'EXCLUSIVE_INVITE_EXPIRED' ||
+        code === 'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+      ) {
+        return {
+          ok: false,
+          code,
+          ...(typeof result.maxUnits === 'number' ? { maxUnits: result.maxUnits } : {}),
+          ...(typeof result.unitsClaimed === 'number'
+            ? { unitsClaimed: result.unitsClaimed }
+            : {}),
+          ...(typeof result.requestedUnits === 'number'
+            ? { requestedUnits: result.requestedUnits }
+            : {}),
         };
       }
       return {

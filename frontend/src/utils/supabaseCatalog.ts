@@ -1,5 +1,13 @@
 import { supabase } from '../supabase';
 import {
+  createClothOnBackend,
+  createStyledFitOnBackend,
+  deleteClothOnBackend,
+  deleteStyledFitOnBackend,
+  updateClothOnBackend,
+  updateStyledFitOnBackend,
+} from './backendApi';
+import {
   parseRemoteClothDoc,
   type ClothDocumentUpdatePayload,
   type ClothDocumentWritePayload,
@@ -144,37 +152,32 @@ export function subscribeToRemoteClothes(
 }
 
 export async function createRemoteCloth(payload: ClothDocumentWritePayload): Promise<void> {
-  if (!supabase) {
-    throw new Error('Configure Supabase env vars to publish new garments.');
-  }
-  const { error } = await supabase.from('clothes').insert({
+  await createClothOnBackend({
     id: payload.id,
     sku: payload.sku,
     name: payload.name,
-    price_cents: parsePriceStringToCents(payload.price),
+    priceCents: parsePriceStringToCents(payload.price),
     specs: payload.specs,
     image: payload.image,
-    gallery_images: payload.galleryImages ?? [],
+    galleryImages: payload.galleryImages ?? [],
     alt: payload.alt,
     category: payload.category,
     sizes: payload.sizes,
     description: payload.description,
     fabric: payload.fabric,
     fit: payload.fit,
-    fit_profile: payload.fitProfile,
-    model_note: payload.modelNote,
-    craft_details: payload.craftDetails,
+    fitProfile: payload.fitProfile,
+    modelNote: payload.modelNote,
+    craftDetails: payload.craftDetails,
     colorway: payload.colorway,
     care: payload.care,
     silhouette: payload.silhouette,
     stock: payload.stock,
-    size_stock: payload.sizeStock ?? null,
-    is_exclusive: payload.isExclusive,
-    visual_tone: payload.visualTone,
+    sizeStock: payload.sizeStock ?? null,
+    isExclusive: payload.isExclusive,
+    visualTone: payload.visualTone,
     status: payload.status,
-    created_by: payload.createdBy,
   });
-  if (error) throw new Error(error.message);
 }
 
 export async function updateRemoteCloth(
@@ -182,50 +185,39 @@ export async function updateRemoteCloth(
   patch: ClothDocumentUpdatePayload,
   clearSizeStock = false
 ): Promise<void> {
-  if (!supabase) {
-    throw new Error('Configure Supabase env vars to update garments.');
-  }
-  const updatePayload: Record<string, unknown> = {
+  await updateClothOnBackend(clothId, {
     sku: patch.sku,
     name: patch.name,
-    price_cents: parsePriceStringToCents(patch.price),
+    priceCents: parsePriceStringToCents(patch.price),
     specs: patch.specs,
     image: patch.image,
-    gallery_images: patch.galleryImages ?? [],
+    galleryImages: patch.galleryImages ?? [],
     alt: patch.alt,
     category: patch.category,
     sizes: patch.sizes,
     description: patch.description,
     fabric: patch.fabric,
     fit: patch.fit,
-    fit_profile: patch.fitProfile,
-    model_note: patch.modelNote,
-    craft_details: patch.craftDetails,
+    fitProfile: patch.fitProfile,
+    modelNote: patch.modelNote,
+    craftDetails: patch.craftDetails,
     colorway: patch.colorway,
     care: patch.care,
     silhouette: patch.silhouette,
     stock: patch.stock,
-    is_exclusive: patch.isExclusive,
-    visual_tone: patch.visualTone,
+    ...(clearSizeStock
+      ? { clearSizeStock: true }
+      : patch.sizeStock !== undefined
+        ? { sizeStock: patch.sizeStock }
+        : {}),
+    isExclusive: patch.isExclusive,
+    visualTone: patch.visualTone,
     status: patch.status,
-    updated_at: new Date().toISOString(),
-  };
-  if (clearSizeStock) {
-    updatePayload.size_stock = null;
-  } else if (patch.sizeStock !== undefined) {
-    updatePayload.size_stock = patch.sizeStock;
-  }
-
-  const { error } = await supabase.from('clothes').update(updatePayload).eq('id', clothId);
-  if (error) throw new Error(error.message);
+  });
 }
 
 export async function deleteRemoteCloth(clothId: string): Promise<void> {
-  if (!supabase) {
-    throw new Error('Configure Supabase env vars to delete garments.');
-  }
-  const { error } = await supabase.from('clothes').delete().eq('id', clothId);
-  if (error) throw new Error(error.message);
+  await deleteClothOnBackend(clothId);
 }
 
 export async function fetchRemoteStyledFitsOnce(): Promise<RemoteFitPreset[]> {
@@ -292,23 +284,18 @@ export function subscribeToRemoteStyledFits(
 }
 
 export async function createRemoteStyledFit(payload: StyledFitWritePayload): Promise<void> {
-  if (!supabase) {
-    throw new Error('Configure Supabase env vars to save styled fits.');
-  }
-  const { error } = await supabase.from('styled_fits').insert({
+  await createStyledFitOnBackend({
     id: payload.id,
     code: payload.code,
     name: payload.name,
     subtitle: payload.subtitle,
     occasion: payload.occasion,
-    stylist_note: payload.stylistNote,
-    image: payload.image ?? null,
+    stylistNote: payload.stylistNote,
+    ...(payload.image ? { image: payload.image } : {}),
     slots: payload.slots,
-    recommended_sizes: payload.recommendedSizes,
+    recommendedSizes: payload.recommendedSizes,
     status: payload.status,
-    created_by: payload.createdBy,
   });
-  if (error) throw new Error(error.message);
 }
 
 export async function updateRemoteStyledFit(
@@ -316,31 +303,23 @@ export async function updateRemoteStyledFit(
   patch: StyledFitUpdatePayload,
   clearImage = false
 ): Promise<void> {
-  if (!supabase) {
-    throw new Error('Configure Supabase env vars to update styled fits.');
-  }
-  const { error } = await supabase
-    .from('styled_fits')
-    .update({
-      code: patch.code,
-      name: patch.name,
-      subtitle: patch.subtitle,
-      occasion: patch.occasion,
-      stylist_note: patch.stylistNote,
-      slots: patch.slots,
-      recommended_sizes: patch.recommendedSizes,
-      status: patch.status,
-      ...(clearImage ? { image: null } : patch.image !== undefined ? { image: patch.image } : {}),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', fitId);
-  if (error) throw new Error(error.message);
+  await updateStyledFitOnBackend(fitId, {
+    code: patch.code,
+    name: patch.name,
+    subtitle: patch.subtitle,
+    occasion: patch.occasion,
+    stylistNote: patch.stylistNote,
+    slots: patch.slots,
+    recommendedSizes: patch.recommendedSizes,
+    status: patch.status,
+    ...(clearImage
+      ? { clearImage: true }
+      : patch.image !== undefined
+        ? { image: patch.image }
+        : {}),
+  });
 }
 
 export async function deleteRemoteStyledFit(fitId: string): Promise<void> {
-  if (!supabase) {
-    throw new Error('Configure Supabase env vars to delete styled fits.');
-  }
-  const { error } = await supabase.from('styled_fits').delete().eq('id', fitId);
-  if (error) throw new Error(error.message);
+  await deleteStyledFitOnBackend(fitId);
 }

@@ -13,6 +13,7 @@ import {
   getEffectiveProductLikes,
   getEffectiveProductStock,
   getEffectiveSizeStockMap,
+  getExclusiveBagQuantity,
   type ProductStatsRecord,
 } from '../utils/adminOperations';
 import {
@@ -43,6 +44,8 @@ interface ExploreClothesModalProps {
   likedProductIds?: Set<string>;
   unsyncedLikedIds?: Set<string>;
   hasExclusiveAccess?: boolean;
+  remainingDropUnits?: number;
+  exclusiveProductIds?: Set<string>;
   onToggleLike?: (productId: string) => void;
   disableEscape?: boolean;
 }
@@ -57,6 +60,8 @@ function CatalogCard({
   sizeStockMap,
   bag,
   hasExclusiveAccess = true,
+  remainingDropUnits,
+  exclusiveProductIds,
   onToggleLike,
 }: {
   product: ProductItem;
@@ -68,6 +73,8 @@ function CatalogCard({
   sizeStockMap: Record<string, number> | null;
   bag: BagEntry[];
   hasExclusiveAccess?: boolean;
+  remainingDropUnits?: number;
+  exclusiveProductIds?: Set<string>;
   onToggleLike?: (productId: string) => void;
 }) {
   const [imageError, setImageError] = useState(false);
@@ -87,7 +94,18 @@ function CatalogCard({
     sizeStockMap ? selectedSize : undefined
   );
   const isSoldOut = activeStock <= 0;
-  const isExclusiveLocked = Boolean(product.isExclusive && !hasExclusiveAccess);
+  const isExclusiveUninvited = Boolean(product.isExclusive && !hasExclusiveAccess);
+  const exclusiveInBag = getExclusiveBagQuantity(
+    bag,
+    exclusiveProductIds ?? new Set([product.id])
+  );
+  const isDropLimitReached = Boolean(
+    product.isExclusive &&
+      hasExclusiveAccess &&
+      typeof remainingDropUnits === 'number' &&
+      (remainingDropUnits <= 0 || exclusiveInBag + 1 > remainingDropUnits)
+  );
+  const isExclusiveLocked = isExclusiveUninvited || isDropLimitReached;
   const isStockLimitReached = !isSoldOut && inBagQuantity >= activeStock;
 
   const handleAdd = () => {
@@ -260,9 +278,11 @@ function CatalogCard({
             onClick={handleAdd}
             className="bg-[#C1FF00] hover:bg-[#d2ff47] active:bg-[#b2eb00] disabled:bg-[#D8D7D2] disabled:text-[#101010]/50 text-[#101010] px-3 py-2 font-body text-[12px] leading-[1.2] tracking-[0.03em] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
           >
-            {isExclusiveLocked
-              ? 'TOP CUSTOMERS ONLY'
-              : isAllSoldOut
+            {isExclusiveUninvited
+              ? 'INVITED DROP ONLY'
+              : isDropLimitReached
+                ? 'DROP LIMIT REACHED'
+                : isAllSoldOut
                 ? 'SOLD OUT'
                 : isSoldOut
                   ? `${selectedSize} OUT`
@@ -292,6 +312,7 @@ export function ExploreClothesModal({
   likedProductIds,
   unsyncedLikedIds,
   hasExclusiveAccess = true,
+  remainingDropUnits,
   onToggleLike,
   disableEscape = false,
 }: ExploreClothesModalProps) {
@@ -327,6 +348,9 @@ export function ExploreClothesModal({
 
   if (!isOpen) return null;
 
+  const exclusiveProductIds = new Set(
+    products.filter((p) => p.isExclusive).map((p) => p.id)
+  );
   const filteredProducts = queryCatalogProducts(products, {
     category: activeCategory,
     query: searchQuery,
@@ -530,6 +554,8 @@ export function ExploreClothesModal({
                   sizeStockMap={getEffectiveSizeStockMap(product, statsMap)}
                   bag={bag}
                   hasExclusiveAccess={hasExclusiveAccess}
+                  remainingDropUnits={remainingDropUnits}
+                  exclusiveProductIds={exclusiveProductIds}
                   onToggleLike={onToggleLike}
                 />
               ))}

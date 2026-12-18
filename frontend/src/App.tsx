@@ -157,6 +157,7 @@ export default function App() {
     allClothes: sync.allClothes,
     statsMap: sync.statsMap,
     hasExclusiveAccess: sync.hasExclusiveAccess,
+    remainingDropUnits: sync.remainingDropUnits,
   });
 
   useProductRouting({
@@ -217,10 +218,6 @@ export default function App() {
 
   const handleCreateRemoteCloth = async (payload: ClothDocumentWritePayload) => {
     await createRemoteCloth(payload);
-    await updateBackendCatalogStock(payload.id, {
-      stock: payload.stock,
-      ...(payload.sizeStock ? { sizeStock: payload.sizeStock } : {}),
-    }).catch(() => undefined);
     await Promise.all([sync.refreshRemoteCatalog(), sync.refreshProductStats()]);
   };
 
@@ -230,14 +227,6 @@ export default function App() {
     clearSizeStock = false
   ) => {
     await updateRemoteCloth(clothId, payload, clearSizeStock);
-    if (clearSizeStock || payload.sizeStock !== undefined || payload.stock !== undefined) {
-      await updateBackendCatalogStock(clothId, {
-        ...(payload.stock !== undefined ? { stock: payload.stock } : {}),
-        ...(!clearSizeStock && payload.sizeStock
-          ? { sizeStock: payload.sizeStock }
-          : {}),
-      }).catch(() => undefined);
-    }
     await Promise.all([sync.refreshRemoteCatalog(), sync.refreshProductStats()]);
   };
 
@@ -410,7 +399,11 @@ export default function App() {
       order.orderNumber,
       'Cancelled & restocked by studio'
     );
-    await Promise.all([sync.refreshAdminOrders(), sync.refreshProductStats()]);
+    await Promise.all([
+      sync.refreshAdminOrders(),
+      sync.refreshProductStats(),
+      sync.refreshWaitlist(),
+    ]);
   };
 
   const handleCustomerCancelOrder = async (order: OrderRecordSummary) => {
@@ -427,6 +420,7 @@ export default function App() {
     }
     await Promise.all([
       sync.refreshProductStats(),
+      sync.refreshWaitlist(),
       ...(sync.isAdminManager ? [sync.refreshAdminOrders()] : []),
     ]);
   };
@@ -495,6 +489,7 @@ export default function App() {
       sync.setBackendMyOrders(mine);
     }
     void sync.refreshProductStats();
+    void sync.refreshWaitlist();
     if (sync.isAdminManager) {
       void sync.refreshAdminOrders();
     }
@@ -532,14 +527,20 @@ export default function App() {
 
   const handleUpdateWaitlistStatus = async (
     userId: string,
-    status: WaitlistStatus
+    status: WaitlistStatus,
+    options?: { dropId?: string; expiresInHours?: number; maxUnits?: number }
   ) => {
-    await updateWaitlistStatusOnBackend(userId, status);
+    await updateWaitlistStatusOnBackend(userId, status, options);
     await sync.refreshWaitlist();
   };
 
-  const handleInviteAllWaiting = async (): Promise<number> => {
-    const result = await inviteAllWaitingOnBackend();
+  const handleInviteAllWaiting = async (options?: {
+    dropId?: string;
+    expiresInHours?: number;
+    maxUnits?: number;
+    limit?: number;
+  }): Promise<number> => {
+    const result = await inviteAllWaitingOnBackend(options);
     await sync.refreshWaitlist();
     return result.invitedCount;
   };
@@ -657,7 +658,7 @@ export default function App() {
                         <div className="mt-3 pt-2.5 border-t border-[#101010]/10 flex items-center justify-between gap-2">
                           <span className="font-body text-[11px] tracking-[0.03em] text-[#101010]/65 tabular-nums">
                             {product.isExclusive && !sync.hasExclusiveAccess
-                              ? 'TOP CUSTOMERS ONLY · '
+                              ? 'INVITED DROP · '
                               : ''}
                             {stockCount <= 0
                               ? 'SOLD OUT'
@@ -717,6 +718,7 @@ export default function App() {
             statsMap={sync.statsMap}
             bag={bagManager.bag}
             hasExclusiveAccess={sync.hasExclusiveAccess}
+            remainingDropUnits={sync.remainingDropUnits}
           />
           <StorySection />
         </main>
@@ -756,6 +758,7 @@ export default function App() {
               likedProductIds={sync.likedProductIds}
               unsyncedLikedIds={sync.unsyncedLikedIds}
               hasExclusiveAccess={sync.hasExclusiveAccess}
+              remainingDropUnits={sync.remainingDropUnits}
               onToggleLike={handleToggleLike}
               disableEscape={
                 Boolean(selectedProduct) || isCartOpen || isTrackOrderOpen
@@ -873,6 +876,8 @@ export default function App() {
                 sync.statsMap
               )}
               hasExclusiveAccess={sync.hasExclusiveAccess}
+              remainingDropUnits={sync.remainingDropUnits}
+              waitlistEntry={sync.waitlistEntry}
               topCustomerEval={sync.topCustomerEval}
               onOpenAuth={() => {
                 setSelectedProduct(null);
@@ -894,6 +899,7 @@ export default function App() {
               authUser={sync.authUser}
               statsMap={sync.statsMap}
               hasExclusiveAccess={sync.hasExclusiveAccess}
+              remainingDropUnits={sync.remainingDropUnits}
               ordersCount={sync.mergedUserOrders.length}
               onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
               onOpenOrderHistory={() => handleOpenAuthModal('ORDERS')}

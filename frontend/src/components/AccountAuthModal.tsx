@@ -52,9 +52,12 @@ import {
   formatPaymentMethodLabel,
 } from '../utils/catalog';
 import {
+  CURRENT_EXCLUSIVE_DROP_ID,
   TOP_CUSTOMER_MIN_ORDERS,
   TOP_CUSTOMER_MIN_SPENT,
   TOP_CUSTOMER_MIN_UNITS,
+  getRemainingDropUnits,
+  hasActiveDropAllocation,
   type ExclusiveWaitlistEntry,
   type TopCustomerEvaluation,
 } from '../utils/exclusiveWaitlist';
@@ -707,7 +710,13 @@ export function AccountAuthModal({
                   />
                 </Suspense>
 
-                {topCustomerEval && (
+                {topCustomerEval && (() => {
+                  const hasActiveInvite = hasActiveDropAllocation(waitlistEntry);
+                  const remainingDropUnits = getRemainingDropUnits(waitlistEntry);
+                  const expiryText = waitlistEntry?.expiresAtMs
+                    ? new Date(waitlistEntry.expiresAtMs).toLocaleDateString()
+                    : null;
+                  return (
                   <div className="bg-[#E8E7E0] border border-[#101010]/20 p-4 flex flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-body text-[11px] tracking-[0.04em] text-[#101010]">
@@ -721,7 +730,7 @@ export function AccountAuthModal({
 
                       <span
                         className={`px-2 py-0.5 font-body text-[10px] tracking-[0.04em] ${
-                          waitlistEntry?.status === 'INVITED'
+                          hasActiveInvite
                             ? 'bg-[#C1FF00] text-[#101010] font-semibold'
                             : topCustomerEval.isEligible
                               ? 'bg-[#101010] text-[#C1FF00]'
@@ -729,11 +738,13 @@ export function AccountAuthModal({
                         }`}
                       >
                         {waitlistEntry
-                          ? waitlistEntry.status === 'INVITED'
-                            ? 'INVITED'
-                            : 'ON WAITLIST'
+                          ? hasActiveInvite
+                            ? `INVITED (${remainingDropUnits} LEFT)`
+                            : waitlistEntry.status === 'INVITED'
+                              ? 'INVITE EXPIRED / USED'
+                              : 'ON WAITLIST'
                           : topCustomerEval.isEligible
-                            ? 'VIP ELIGIBLE'
+                            ? 'WAITLIST ELIGIBLE'
                             : 'IN PROGRESS'}
                       </span>
                     </div>
@@ -744,7 +755,7 @@ export function AccountAuthModal({
 
                     {!topCustomerEval.isEligible ? (
                       <p className="font-body text-[11px] text-[#101010]/70">
-                        Unlock Exclusive Drops &amp; VIP Waitlist with{' '}
+                        Qualify for the VIP Waitlist &amp; Top-N Drop Invites with{' '}
                         {TOP_CUSTOMER_MIN_ORDERS}+ orders, $
                         {TOP_CUSTOMER_MIN_SPENT}+ spent, or{' '}
                         {TOP_CUSTOMER_MIN_UNITS}+ pieces purchased.
@@ -753,14 +764,25 @@ export function AccountAuthModal({
                       <p className="font-body text-[11px] text-[#101010]/75">
                         Registered for{' '}
                         <strong>{waitlistEntry.preferredCategory}</strong> drops
-                        · Size <strong>{waitlistEntry.preferredSize}</strong>.
+                        · Size <strong>{waitlistEntry.preferredSize}</strong>
+                        {!hasActiveInvite && waitlistEntry.status === 'WAITING'
+                          ? ' · Awaiting studio Top-N invite.'
+                          : '.'}
                       </p>
-                    ) : null}
+                    ) : (
+                      <p className="font-body text-[11px] text-[#101010]/75">
+                        Milestone reached — join the VIP Waitlist to be eligible for limited{' '}
+                        {CURRENT_EXCLUSIVE_DROP_ID} invites.
+                      </p>
+                    )}
 
-                    {waitlistEntry?.status === 'INVITED' && (
+                    {hasActiveInvite && waitlistEntry && (
                       <div className="bg-[#101010] text-[#F1F0EA] p-3 flex flex-col gap-2">
                         <p className="font-body text-[11px] font-semibold text-[#C1FF00]">
-                          PRIORITY VIP INVITE ACTIVE — You are invited to shop current exclusive releases.
+                          {waitlistEntry.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} INVITE ACTIVE —{' '}
+                          {remainingDropUnits}/{waitlistEntry.maxUnits ?? remainingDropUnits}{' '}
+                          exclusive piece{remainingDropUnits === 1 ? '' : 's'} remaining
+                          {expiryText ? ` until ${expiryText}` : ''}.
                         </p>
                         {onExploreClothes && (
                           <button
@@ -775,6 +797,13 @@ export function AccountAuthModal({
                           </button>
                         )}
                       </div>
+                    )}
+
+                    {!hasActiveInvite && waitlistEntry?.status === 'INVITED' && (
+                      <p className="font-body text-[11px] text-[#101010]/75 bg-white/70 border border-[#101010]/15 p-2.5">
+                        Your {waitlistEntry.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} allocation is expired or fully claimed (
+                        {waitlistEntry.unitsClaimed ?? 0}/{waitlistEntry.maxUnits ?? 0} claimed).
+                      </p>
                     )}
 
                     {onGoToWaitlist && (
@@ -794,7 +823,8 @@ export function AccountAuthModal({
                       </button>
                     )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {isAdmin && onOpenAdmin && (
                   <div className="bg-[#101010] text-[#F1F0EA] p-4 flex items-center justify-between gap-3">
@@ -810,7 +840,7 @@ export function AccountAuthModal({
                         {isRootAdmin && isAdminManager
                           ? 'Global root authority over shop locations, branch admins, catalog, revenue & all-branch dispatch.'
                           : isAdminManager
-                            ? 'Manage your branch team, orders, dispatch, catalog garments, pricing & VIP waitlist.'
+                            ? 'Manage your branch team, orders, courier dispatch & VIP waitlist.'
                             : 'Verify customer QR passes, manage branch active order handoffs & adjust SKU stock.'}
                       </p>
                     </div>

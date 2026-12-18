@@ -159,9 +159,15 @@ interface AdminClothModalProps {
   onRefreshLookbook?: () => Promise<void>;
   onUpdateWaitlistStatus: (
     userId: string,
-    status: WaitlistStatus
+    status: WaitlistStatus,
+    options?: { dropId?: string; expiresInHours?: number; maxUnits?: number }
   ) => Promise<void>;
-  onInviteAllWaiting: () => Promise<number>;
+  onInviteAllWaiting: (options?: {
+    dropId?: string;
+    expiresInHours?: number;
+    maxUnits?: number;
+    limit?: number;
+  }) => Promise<number>;
   onLookupOrderByCode?: (code: string) => Promise<OrderRecordSummary | null>;
   shops?: ShopLocation[];
   activeShop?: ShopLocation;
@@ -1000,14 +1006,17 @@ export function AdminClothModal({
     }
   };
 
-  const handleToggleWaitlistStatus = async (entry: ExclusiveWaitlistEntry) => {
+  const handleToggleWaitlistStatus = async (
+    entry: ExclusiveWaitlistEntry,
+    options?: { dropId?: string; expiresInHours?: number; maxUnits?: number }
+  ) => {
     const nextStatus: WaitlistStatus =
       entry.status === 'INVITED' ? 'WAITING' : 'INVITED';
     setUpdatingWaitlistUid(entry.userId);
     setWaitlistError(null);
     setWaitlistNotice(null);
     try {
-      await onUpdateWaitlistStatus(entry.userId, nextStatus);
+      await onUpdateWaitlistStatus(entry.userId, nextStatus, options);
       setWaitlistNotice(
         `${entry.customerName.toUpperCase()} marked ${nextStatus}.`
       );
@@ -1020,13 +1029,18 @@ export function AdminClothModal({
     }
   };
 
-  const handleInviteAllWaiting = async () => {
+  const handleInviteAllWaiting = async (options?: {
+    dropId?: string;
+    expiresInHours?: number;
+    maxUnits?: number;
+    limit?: number;
+  }) => {
     if (invitingAllWaitlist) return;
     setInvitingAllWaitlist(true);
     setWaitlistError(null);
     setWaitlistNotice(null);
     try {
-      const invitedCount = await onInviteAllWaiting();
+      const invitedCount = await onInviteAllWaiting(options);
       setWaitlistNotice(
         invitedCount > 0
           ? `NOTIFIED ${invitedCount} TOP CUSTOMER${invitedCount === 1 ? '' : 'S'} ON THE EXCLUSIVE WAITLIST.`

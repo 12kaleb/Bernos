@@ -76,7 +76,16 @@ export interface BackendAuditEntry {
     | 'STOCK_UPDATED'
     | 'ORDERS_CSV_EXPORTED'
     | 'ACCOUNT_DELETED'
-    | 'PAYMENT_RECONCILIATION_RAN';
+    | 'RECONCILIATION_RUN'
+    | 'PAYMENT_RECONCILIATION_RAN'
+    | 'WAITLIST_JOINED'
+    | 'WAITLIST_LEFT'
+    | 'WAITLIST_STATUS_UPDATED'
+    | 'WAITLIST_INVITE_ALL'
+    | 'CLOTH_SAVED'
+    | 'CLOTH_DELETED'
+    | 'STYLED_FIT_SAVED'
+    | 'STYLED_FIT_DELETED';
   actorUid: string;
   actorLabel: string;
   targetId: string;
@@ -967,7 +976,12 @@ export async function fetchAdminWaitlistFromBackend(): Promise<
 
 export async function updateWaitlistStatusOnBackend(
   userId: string,
-  status: WaitlistStatus
+  status: WaitlistStatus,
+  options?: {
+    dropId?: string;
+    expiresInHours?: number;
+    maxUnits?: number;
+  }
 ): Promise<ExclusiveWaitlistEntry> {
   const headers = await getBearerHeaders(true, undefined, true);
   const res = await fetchWithTimeout(
@@ -975,14 +989,19 @@ export async function updateWaitlistStatusOnBackend(
     {
       method: 'PATCH',
       headers,
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...(options ?? {}) }),
     }
   );
   const data = await parseJsonOrThrow<{ entry: ExclusiveWaitlistEntry }>(res);
   return data.entry;
 }
 
-export async function inviteAllWaitingOnBackend(): Promise<{
+export async function inviteAllWaitingOnBackend(options?: {
+  dropId?: string;
+  expiresInHours?: number;
+  maxUnits?: number;
+  limit?: number;
+}): Promise<{
   invitedCount: number;
   entries: ExclusiveWaitlistEntry[];
 }> {
@@ -990,9 +1009,94 @@ export async function inviteAllWaitingOnBackend(): Promise<{
   const res = await fetchWithTimeout('/api/admin/waitlist/invite-all', {
     method: 'POST',
     headers,
+    body: JSON.stringify(options ?? {}),
   });
   return parseJsonOrThrow<{
     invitedCount: number;
     entries: ExclusiveWaitlistEntry[];
   }>(res);
+}
+
+export async function createClothOnBackend(
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/clothes', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonOrThrow<{ item: Record<string, unknown> }>(res);
+  return data.item;
+}
+
+export async function updateClothOnBackend(
+  clothId: string,
+  patch: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/clothes/${encodeURIComponent(clothId)}`,
+    {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(patch),
+    }
+  );
+  const data = await parseJsonOrThrow<{ item: Record<string, unknown> }>(res);
+  return data.item;
+}
+
+export async function deleteClothOnBackend(clothId: string): Promise<void> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/clothes/${encodeURIComponent(clothId)}`,
+    {
+      method: 'DELETE',
+      headers,
+    }
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+export async function createStyledFitOnBackend(
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/styled-fits', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonOrThrow<{ item: Record<string, unknown> }>(res);
+  return data.item;
+}
+
+export async function updateStyledFitOnBackend(
+  fitId: string,
+  patch: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/styled-fits/${encodeURIComponent(fitId)}`,
+    {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(patch),
+    }
+  );
+  const data = await parseJsonOrThrow<{ item: Record<string, unknown> }>(res);
+  return data.item;
+}
+
+export async function deleteStyledFitOnBackend(fitId: string): Promise<void> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/styled-fits/${encodeURIComponent(fitId)}`,
+    {
+      method: 'DELETE',
+      headers,
+    }
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
 }

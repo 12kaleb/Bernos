@@ -1,7 +1,12 @@
 import type { Request } from 'express';
 import { getServerEnv } from '../config/env.ts';
 import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
-import { fetchExtraPublishedClothesFromSupabase } from './supabaseStore.ts';
+import { loadBackendState } from '../store.ts';
+import { isSupabaseBackendConfigured } from './supabase.ts';
+import {
+  fetchExtraPublishedClothesFromSupabase,
+  parseClothRowToProductItem,
+} from './supabaseStore.ts';
 
 const EXTRA_CATALOG_CACHE_TTL_MS = 60_000;
 const extraCatalogCache = new Map<
@@ -30,6 +35,14 @@ export function isValidSafeUrlOrAsset(value: string): boolean {
     return value.length <= 500;
   }
   return false;
+}
+
+export function isValidSafeCatalogImageUrl(value: string): boolean {
+  if (value.length < 5 || value.length > 500_000) return false;
+  if (value.startsWith('data:')) {
+    return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value);
+  }
+  return isValidSafeUrlOrAsset(value);
 }
 
 export function resolvePublicOrigin(req: Request): string {
@@ -67,6 +80,18 @@ export async function resolveExtraCatalogProducts(
     if (unknownIds.size >= 20) break;
   }
   if (unknownIds.size === 0) return [];
+
+  if (!isSupabaseBackendConfigured()) {
+    const local = loadBackendState().localClothes ?? [];
+    const out: ProductItem[] = [];
+    for (const row of local) {
+      if (typeof row.id === 'string' && unknownIds.has(row.id)) {
+        const parsed = parseClothRowToProductItem(row);
+        if (parsed) out.push(parsed);
+      }
+    }
+    return out;
+  }
 
   const now = Date.now();
   const extra: ProductItem[] = [];

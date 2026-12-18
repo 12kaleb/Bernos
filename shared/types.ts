@@ -40,6 +40,12 @@ export interface OrderLineItem {
   lineTotal: number;
 }
 
+export interface ExclusiveOrderClaim {
+  userId: string;
+  dropId: string;
+  units: number;
+}
+
 export interface SharedOrderRecord {
   id: string;
   orderNumber: string;
@@ -87,6 +93,7 @@ export interface SharedOrderRecord {
   handoffSettledAtMs?: number;
   handoffSettledBy?: string;
   deliveryCoordinates?: CoordinatesPoint;
+  exclusiveClaim?: ExclusiveOrderClaim;
   isGuestOrder: boolean;
   idempotencyKey?: string;
 }

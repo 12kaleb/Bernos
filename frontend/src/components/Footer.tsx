@@ -8,9 +8,12 @@ import {
   isVerifiedAuthUser,
 } from '../utils/authVerification';
 import {
+  CURRENT_EXCLUSIVE_DROP_ID,
   TOP_CUSTOMER_MIN_ORDERS,
   TOP_CUSTOMER_MIN_SPENT,
   TOP_CUSTOMER_MIN_UNITS,
+  getRemainingDropUnits,
+  hasActiveDropAllocation,
   type ExclusiveWaitlistEntry,
   type TopCustomerEvaluation,
   type WaitlistPreferredCategory,
@@ -230,7 +233,7 @@ export function Footer({
               </div>
 
               <p className="font-body text-[11.5px] leading-[1.45] text-[#F1F0EA]/75">
-                Reach any one milestone above to unlock exclusive clothing drops and waitlist priority.
+                Reach any one milestone above to qualify for the Top-N VIP Waitlist and receive time-limited exclusive drop invites.
               </p>
 
               <button
@@ -241,19 +244,30 @@ export function Footer({
                 SHOP COLLECTION TO QUALIFY
               </button>
             </div>
-          ) : waitlistEntry && !isEditing ? (
+          ) : waitlistEntry && !isEditing ? (() => {
+            const hasActiveInvite = hasActiveDropAllocation(waitlistEntry);
+            const remainingDropUnits = getRemainingDropUnits(waitlistEntry);
+            const expiryText = waitlistEntry.expiresAtMs
+              ? new Date(waitlistEntry.expiresAtMs).toLocaleDateString()
+              : null;
+            return (
             <div className="mt-2 bg-[#101010] text-[#F1F0EA] p-4 flex flex-col gap-3 max-w-md border border-[#101010]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 bg-[#C1FF00] text-[#101010] px-2 py-0.5 font-body text-[10px] font-semibold tracking-[0.04em]">
                   <Crown className="w-3 h-3" aria-hidden="true" />
                   <span>
-                    {waitlistEntry.status === 'INVITED'
+                    {hasActiveInvite
                       ? 'INVITED FOR EXCLUSIVE DROP'
-                      : 'VIP WAITLIST CONFIRMED'}
+                      : waitlistEntry.status === 'INVITED'
+                        ? 'INVITE EXPIRED OR CLAIMED'
+                        : 'VIP WAITLIST CONFIRMED'}
                   </span>
                 </span>
                 <span className="font-body text-[10px] tracking-[0.03em] text-[#C1FF00]">
-                  {waitlistEntry.status}
+                  {waitlistEntry.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} ·{' '}
+                  {hasActiveInvite
+                    ? `${remainingDropUnits}/${waitlistEntry.maxUnits ?? remainingDropUnits} LEFT`
+                    : waitlistEntry.status}
                 </span>
               </div>
 
@@ -268,10 +282,13 @@ export function Footer({
                 </strong>
               </p>
 
-              {waitlistEntry.status === 'INVITED' && (
+              {hasActiveInvite ? (
                 <div className="bg-[#C1FF00] text-[#101010] p-2.5 flex flex-col gap-2">
                   <p className="font-body text-[11px] font-semibold leading-[1.4]">
-                    PRIORITY ACCESS UNLOCKED — You have been invited to shop exclusive drops first.
+                    {waitlistEntry.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} INVITE ACTIVE —{' '}
+                    {remainingDropUnits} of {waitlistEntry.maxUnits ?? remainingDropUnits}{' '}
+                    exclusive piece{remainingDropUnits === 1 ? '' : 's'} remaining
+                    {expiryText ? ` until ${expiryText}` : ''}.
                   </p>
                   <button
                     type="button"
@@ -281,7 +298,12 @@ export function Footer({
                     EXPLORE EXCLUSIVE DROPS
                   </button>
                 </div>
-              )}
+              ) : waitlistEntry.status === 'INVITED' ? (
+                <p className="font-body text-[11px] leading-[1.4] text-[#F1F0EA]/75 bg-white/10 p-2.5">
+                  Your {waitlistEntry.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} allocation window has expired or reached its{' '}
+                  {waitlistEntry.maxUnits ?? 0}-piece limit. Watch for the next studio drop invitation.
+                </p>
+              ) : null}
 
               <p className="font-body text-[11px] text-[#F1F0EA]/70 tabular-nums">
                 {topCustomerEval.summaryLine}
@@ -314,7 +336,8 @@ export function Footer({
                 </button>
               </div>
             </div>
-          ) : (
+            );
+          })() : (
             <form
               onSubmit={handleSubmit}
               noValidate

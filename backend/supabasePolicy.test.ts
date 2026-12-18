@@ -36,19 +36,30 @@ function signEs256Jwt(
 
 describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () => {
   const schemaText = readRepoFile('supabase/schema.sql');
-  const migrationText = readRepoFile('supabase/migrations/202612170001_hardened_storefront_schema.sql');
+  const migration0001 = readRepoFile('supabase/migrations/202612170001_hardened_storefront_schema.sql');
+  const migration0002 = readRepoFile('supabase/migrations/202612170002_api_catalog_drop_allocation_staff_reviews.sql');
+  const combinedMigrations = `${migration0001}\n${migration0002}`;
+  const migrationText = schemaText;
   const pgTapText = readRepoFile('supabase/tests/rls_security.test.sql');
+  const ciText = readRepoFile('.github/workflows/ci.yml');
+  const configTomlText = readRepoFile('supabase/config.toml');
   const specText = readRepoFile('backend/security_spec.md');
   const authText = readRepoFile('backend/middleware/auth.ts');
 
-  it('keeps supabase/schema.sql in sync with the versioned hardened migration', () => {
-    const normalizeSqlBody = (sql: string) =>
-      sql
-        .replace(/^--[^\n]*$/gm, '')
-        .replace(/\n{2,}/g, '\n')
-        .trim();
-    assert.equal(normalizeSqlBody(schemaText), normalizeSqlBody(migrationText));
-    assert.match(migrationText, /drop table if exists public\.app_state cascade;/i);
+  it('keeps supabase/schema.sql aligned with versioned migrations 0001 + 0002 and configures CI pgTAP without skipping', () => {
+    assert.match(migration0001, /drop table if exists public\.app_state cascade;/i);
+    assert.match(migration0002, /add column if not exists is_staff boolean not null default false;/i);
+    assert.match(migration0002, /add column if not exists drop_id text not null default 'DROP-002'/i);
+    assert.match(schemaText, /is_staff boolean not null default false/i);
+    assert.match(schemaText, /p_exclusive_claim jsonb default null/i);
+    assert.match(schemaText, /drop policy if exists "clothes_admin_insert" on public\.clothes;/i);
+    assert.match(schemaText, /drop policy if exists "styled_fits_admin_insert" on public\.styled_fits;/i);
+    assert.match(configTomlText, /jwt_expiry\s*=\s*300/);
+    assert.match(configTomlText, /enable_confirmations\s*=\s*true/);
+    assert.match(ciText, /uses:\s*supabase\/setup-cli@v1/i);
+    assert.match(ciText, /supabase\s+db\s+reset/i);
+    assert.match(ciText, /supabase\s+test\s+db/i);
+    assert.equal(/command\s+-v\s+supabase/i.test(ciText), false, 'CI must never conditionally skip pgTAP');
   });
 
   it('enables Row-Level Security on all normalized storefront and operational tables with idempotent drop policy if exists', () => {
@@ -130,6 +141,8 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
 
   it('locks operational tables, protects product_stats revenue/sales behind admin RLS, exposes public likes view, and removes duplicated stock columns (#8)', () => {
     for (const lockedTable of [
+      'clothes',
+      'styled_fits',
       'team_members',
       'team_invites',
       'orders',
@@ -141,14 +154,25 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
       'store_settings',
     ]) {
       assert.equal(
-        new RegExp(`on\\s+public\\.${lockedTable}[\\s\\S]{0,120}for\\s+(insert|update|delete)`, 'i').test(
-          migrationText
+        new RegExp(`create\\s+policy[\\s\\S]{0,120}on\\s+public\\.${lockedTable}[\\s\\S]{0,120}for\\s+(insert|update|delete)`, 'i').test(
+          schemaText
         ),
         false,
         `Client write policy unexpectedly present on public.${lockedTable}`
       );
+      assert.equal(
+        new RegExp(`create\\s+policy[\\s\\S]{0,120}on\\s+public\\.${lockedTable}[\\s\\S]{0,120}for\\s+(insert|update|delete)`, 'i').test(
+          migration0002
+        ),
+        false,
+        `Migration 0002 unexpectedly defines client write policy on public.${lockedTable}`
+      );
     }
 
+    assert.match(
+      combinedMigrations,
+      /create\s+policy\s+"clothes_public_read_published"[\s\S]*on\s+public\.clothes[\s\S]*is_bernos_root_admin\(\)/i
+    );
     assert.match(
       migrationText,
       /create\s+policy\s+"product_stats_admin_read"[\s\S]*on\s+public\.product_stats[\s\S]*for\s+select\s+using\s*\(public\.is_bernos_admin\(\)\)/i
@@ -165,8 +189,10 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
     );
   });
 
-  it('enforces server-side review author/immutable columns (#7), catalog constraints + price_cents (#9), indexes (#11), and pgTAP coverage (#10)', () => {
+  it('enforces server-side review author/is_staff/immutable columns, catalog constraints + price_cents, indexes, and pgTAP coverage', () => {
     assert.match(migrationText, /create\s+trigger\s+trg_product_reviews_integrity/i);
+    assert.match(migrationText, /new\.is_staff\s*:=\s*v_is_staff/i);
+    assert.match(migrationText, /new\.is_staff\s*:=\s*old\.is_staff/i);
     assert.match(migrationText, /price_cents\s+integer\s+not\s+null\s+check/i);
     assert.match(migrationText, /jsonb_array_length\(gallery_images\)\s*<=\s*3/i);
     assert.match(migrationText, /jsonb_array_length\(craft_details\)\s*<=\s*6/i);
@@ -176,12 +202,15 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
       'idx_product_reviews_product_id',
       'idx_product_likes_product_id',
       'idx_saved_fits_owner_id',
+      'idx_exclusive_waitlist_drop_status',
     ]) {
-      assert.match(migrationText, new RegExp(`create\\s+index\\s+if\\s+not\\s+exists\\s+${indexName}`, 'i'));
+      assert.match(combinedMigrations, new RegExp(`create\\s+index\\s+if\\s+not\\s+exists\\s+${indexName}`, 'i'));
     }
 
-    assert.match(pgTapText, /select\s+plan\(16\)/i);
+    assert.match(pgTapText, /select\s+plan\(26\)/i);
     assert.match(pgTapText, /reserve_stock_and_insert_order/i);
+    assert.match(pgTapText, /EXCLUSIVE_ALLOCATION_EXHAUSTED/i);
+    assert.match(pgTapText, /restore_stock_and_cancel_order/i);
   });
 
   it('produces safe alphanumeric member keys via emailToMemberKey', () => {

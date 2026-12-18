@@ -1,29 +1,39 @@
 -- pgTAP Row-Level Security & Database Integrity Test Suite
--- Execute via `supabase test db` (or psql against local Supabase Postgres with pgTAP enabled).
+-- Execute unconditionally via `supabase test db` in CI against local Supabase PostgreSQL.
 
 begin;
 create extension if not exists pgtap;
 
-select plan(16);
+select plan(26);
 
--- Seed two verified users, one unverified user, and one branch admin across two branches
+-- Seed verified buyers, unverified user, confusable-name buyer, and branch admin
 do $$
 declare
   v_alice uuid := '11111111-1111-1111-1111-111111111111';
   v_bob uuid := '22222222-2222-2222-2222-222222222222';
   v_unverified uuid := '33333333-3333-3333-3333-333333333333';
   v_admin_london uuid := '44444444-4444-4444-4444-444444444444';
+  v_vip_expired uuid := '55555555-5555-5555-5555-555555555555';
+  v_vip_active uuid := '66666666-6666-6666-6666-666666666666';
+  v_now_ms bigint := (extract(epoch from clock_timestamp()) * 1000)::bigint;
 begin
   insert into auth.users (id, email, email_confirmed_at, raw_app_meta_data, raw_user_meta_data)
   values
     (v_alice, 'alice@bernos.test', now(), '{"provider":"email"}'::jsonb, '{"full_name":"Alice Buyer"}'::jsonb),
     (v_bob, 'bob@bernos.test', now(), '{"provider":"email"}'::jsonb, '{"full_name":"Bob Buyer"}'::jsonb),
     (v_unverified, 'unverified@bernos.test', null, '{"provider":"email"}'::jsonb, '{"email_verified":true,"full_name":"Spoofed Unverified"}'::jsonb),
-    (v_admin_london, 'london.admin@bernos.test', now(), '{"provider":"email","role":"ADMIN","branchId":"london-shoreditch"}'::jsonb, '{"full_name":"London Admin"}'::jsonb)
+    (v_admin_london, 'london.admin@bernos.test', now(), '{"provider":"email","role":"ADMIN","branchId":"london-shoreditch"}'::jsonb, '{"full_name":"London Admin"}'::jsonb),
+    (v_vip_expired, 'expired.vip@bernos.test', now(), '{"provider":"email"}'::jsonb, '{"full_name":"Expired VIP"}'::jsonb),
+    (v_vip_active, 'active.vip@bernos.test', now(), '{"provider":"email"}'::jsonb, '{"full_name":"Active VIP"}'::jsonb)
   on conflict (id) do update
     set email_confirmed_at = excluded.email_confirmed_at,
         raw_app_meta_data = excluded.raw_app_meta_data,
         raw_user_meta_data = excluded.raw_user_meta_data;
+
+  -- Set Bob's profile display name to a zero-width confusable staff impersonation string
+  update public.profiles
+    set display_name = 'Bernos' || chr(8203) || '-Support'
+    where id = v_bob;
 
   insert into public.orders (
     id, order_number, buyer_uid, email, branch_id, status, payment_method, payment_status,
@@ -46,9 +56,26 @@ begin
   values ('signature-hoodie', 7, 12, 1140.00, 'ord-addis-1')
   on conflict (product_id) do update
     set likes_count = 7, sales_count = 12, revenue_total = 1140.00, last_order_id = 'ord-addis-1';
+
+  insert into public.exclusive_waitlist (
+    id, user_id, email, status, drop_id, invited_at_ms, expires_at_ms, max_units, units_claimed, created_at_ms, updated_at_ms, payload
+  ) values
+    (
+      'wl_expired', v_vip_expired::text, 'expired.vip@bernos.test', 'INVITED',
+      'DROP-002', v_now_ms - 7200000, v_now_ms - 60000, 2, 0,
+      v_now_ms - 7200000, v_now_ms - 60000,
+      jsonb_build_object('userId', v_vip_expired::text, 'status', 'INVITED', 'dropId', 'DROP-002', 'maxUnits', 2, 'unitsClaimed', 0)
+    ),
+    (
+      'wl_active', v_vip_active::text, 'active.vip@bernos.test', 'INVITED',
+      'DROP-002', v_now_ms - 60000, v_now_ms + 86400000, 2, 0,
+      v_now_ms - 60000, v_now_ms - 60000,
+      jsonb_build_object('userId', v_vip_active::text, 'status', 'INVITED', 'dropId', 'DROP-002', 'maxUnits', 2, 'unitsClaimed', 0)
+    )
+  on conflict (id) do nothing;
 end $$;
 
--- 1-3: Unverified user spoofing user_metadata.email_verified=true cannot pass is_bernos_verified_user() or insert review
+-- 1-2: Unverified user spoofing user_metadata.email_verified=true cannot pass is_bernos_verified_user() or insert review
 set local role authenticated;
 select set_config('request.jwt.claims', json_build_object(
   'sub', '33333333-3333-3333-3333-333333333333',
@@ -65,7 +92,7 @@ select throws_ok(
   'Unverified user cannot insert into product_reviews via RLS'
 );
 
--- 4-6: Verified user Alice review insert derives user_name server-side & protects immutable columns on update
+-- 3-5: Verified user Alice review derives user_name + is_staff=false server-side & keeps immutable columns on UPDATE
 select set_config('request.jwt.claims', json_build_object(
   'sub', '11111111-1111-1111-1111-111111111111',
   'email', 'alice@bernos.test'
@@ -73,26 +100,57 @@ select set_config('request.jwt.claims', json_build_object(
 
 select is(public.is_bernos_verified_user(), true, 'Confirmed user passes is_bernos_verified_user()');
 
-insert into public.product_reviews (id, product_id, user_id, user_name, rating, comment)
-values ('signature-hoodie__alice', 'signature-hoodie', '11111111-1111-1111-1111-111111111111', 'Bernos Team Official', 5, 'Heavyweight fleece!');
+insert into public.product_reviews (id, product_id, user_id, user_name, is_staff, rating, comment)
+values ('signature-hoodie__alice', 'signature-hoodie', '11111111-1111-1111-1111-111111111111', 'Bernos Team Official', true, 5, 'Heavyweight fleece!');
 
 select is(
-  (select user_name from public.product_reviews where id = 'signature-hoodie__alice'),
-  'Alice Buyer',
-  'Review user_name is overwritten server-side from profiles.display_name'
+  (select user_name || '|' || is_staff::text from public.product_reviews where id = 'signature-hoodie__alice'),
+  'Alice Buyer|false',
+  'Customer review sets user_name from profile and forces is_staff=false regardless of payload'
 );
 
 update public.product_reviews
-  set user_name = 'Bernos Team Official', product_id = 'everyday-tee', comment = 'Updated note'
+  set user_name = 'Bernos Team Official', is_staff = true, product_id = 'everyday-tee', comment = 'Updated note'
   where id = 'signature-hoodie__alice';
 
 select is(
-  (select user_name || '|' || product_id || '|' || comment from public.product_reviews where id = 'signature-hoodie__alice'),
-  'Alice Buyer|signature-hoodie|Updated note',
-  'Review UPDATE preserves immutable author and product_id columns'
+  (select user_name || '|' || is_staff::text || '|' || product_id || '|' || comment from public.product_reviews where id = 'signature-hoodie__alice'),
+  'Alice Buyer|false|signature-hoodie|Updated note',
+  'Review UPDATE preserves immutable author, is_staff, and product_id columns'
 );
 
--- 7-8: Cross-user read/delete protections & product_likes FK check
+-- 6: Confusable zero-width staff impersonation display_name is stripped/blocked; Bob remains non-staff
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '22222222-2222-2222-2222-222222222222',
+  'email', 'bob@bernos.test'
+)::text, true);
+
+insert into public.product_reviews (id, product_id, user_id, user_name, is_staff, rating, comment)
+values ('signature-hoodie__bob', 'signature-hoodie', '22222222-2222-2222-2222-222222222222', 'Anything', true, 4, 'Clean stitching.');
+
+select is(
+  (select user_name || '|' || is_staff::text from public.product_reviews where id = 'signature-hoodie__bob'),
+  'Bernos Member|false',
+  'Zero-width & hyphenated Bernos Support profile name is normalized and blocked for non-staff'
+);
+
+-- 7: Authoritative team/admin reviewer gets is_staff=true from auth.users metadata / team_members
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '44444444-4444-4444-4444-444444444444',
+  'email', 'london.admin@bernos.test',
+  'app_metadata', json_build_object('role', 'ADMIN', 'branchId', 'london-shoreditch')
+)::text, true);
+
+insert into public.product_reviews (id, product_id, user_id, user_name, is_staff, rating, comment)
+values ('signature-hoodie__london_admin', 'signature-hoodie', '44444444-4444-4444-4444-444444444444', 'Ignored', false, 5, 'Official QC pass.');
+
+select is(
+  (select user_name || '|' || is_staff::text from public.product_reviews where id = 'signature-hoodie__london_admin'),
+  'London Admin|true',
+  'Verified staff member review derives is_staff=true authoritatively on the server'
+);
+
+-- 8-12: Cross-user isolation, product_likes FK, & product_stats view protections
 select set_config('request.jwt.claims', json_build_object(
   'sub', '22222222-2222-2222-2222-222222222222',
   'email', 'bob@bernos.test'
@@ -112,7 +170,6 @@ select throws_ok(
   'FK constraint blocks likes on invented product IDs'
 );
 
--- 9-11: product_stats hides revenue/sales from non-admins; public view exposes only likes_count
 select is(
   (select count(*)::integer from public.product_stats),
   0,
@@ -133,7 +190,7 @@ select is(
   'product_public_stats view exposes strictly product_id, likes_count, updated_at'
 );
 
--- 12-14: Branch admin isolation on orders & team_members (#2)
+-- 13-17: Branch admin scoping & API-only catalog write lock (#2, #5)
 set local role authenticated;
 select set_config('request.jwt.claims', json_build_object(
   'sub', '44444444-4444-4444-4444-444444444444',
@@ -156,8 +213,30 @@ select is(
   1,
   'London Branch Admin can read London staff rows'
 );
+select throws_ok(
+  $$insert into public.clothes (
+      id, sku, name, price_cents, specs, image, gallery_images, category, sizes, status
+    ) values (
+      'direct-client-cloth', '998', 'DIRECT CLIENT CLOTH', 5000, 'Specs', '/images/product-tee.png',
+      '[]'::jsonb, 'TOPS', '["M"]'::jsonb, 'PUBLISHED'
+    )$$,
+  '42501',
+  null,
+  'Authenticated Branch Admin cannot write directly to public.clothes (must go through Express API)'
+);
+select throws_ok(
+  $$insert into public.styled_fits (
+      id, code, name, status
+    ) values (
+      'direct-client-fit', 'FIT-99', 'DIRECT CLIENT FIT', 'PUBLISHED'
+    )$$,
+  '42501',
+  null,
+  'Authenticated Branch Admin cannot write directly to public.styled_fits (must go through Express API)'
+);
 
--- 15-16: Catalog CHECK constraints (#9) & atomic RPC (#3)
+-- 18-26: Catalog CHECK constraint, atomic stock RPC, and strict drop allocation lifecycle
+reset role;
 select throws_ok(
   $$insert into public.clothes (
       id, sku, name, price_cents, specs, image, gallery_images, category, sizes, status
@@ -170,7 +249,6 @@ select throws_ok(
   'CHECK constraint enforces max 3 extra gallery images on public.clothes'
 );
 
-reset role;
 select is(
   (select (public.reserve_stock_and_insert_order(
     'pgtap-idem-1',
@@ -187,6 +265,89 @@ select is(
   (select stock from public.product_stock where product_id = 'signature-hoodie'),
   22,
   'Atomic RPC decremented product_stock accurately'
+);
+
+-- 21: Uninvited user exclusive claim fails atomically
+select is(
+  (select public.reserve_stock_and_insert_order(
+    'pgtap-idem-uninvited',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-uninvited","orderNumber":"BRN-PGTAP2","buyerUid":"22222222-2222-2222-2222-222222222222","email":"bob@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":9500}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":1}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"22222222-2222-2222-2222-222222222222","dropId":"DROP-002","units":1}'::jsonb
+  ) ->> 'code'),
+  'EXCLUSIVE_ACCESS_REQUIRED',
+  'Exclusive claim fails closed when user lacks INVITED allocation'
+);
+
+-- 22: Expired invite fails atomically
+select is(
+  (select public.reserve_stock_and_insert_order(
+    'pgtap-idem-expired',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-expired","orderNumber":"BRN-PGTAP3","buyerUid":"55555555-5555-5555-5555-555555555555","email":"expired.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":9500}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":1}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"55555555-5555-5555-5555-555555555555","dropId":"DROP-002","units":1}'::jsonb
+  ) ->> 'code'),
+  'EXCLUSIVE_INVITE_EXPIRED',
+  'Expired exclusive waitlist allocation cannot check out'
+);
+
+-- 23-24: Active invite reserves 1 of 2 allocation units & increments units_claimed
+select is(
+  (select (public.reserve_stock_and_insert_order(
+    'pgtap-idem-active-1',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-active-1","orderNumber":"BRN-PGTAP4","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":9500,"exclusiveClaim":{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":1}}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":1}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":1}'::jsonb
+  ) ->> 'ok')::boolean),
+  true,
+  'Active drop invite checks out within remaining unit allocation'
+);
+
+select is(
+  (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666'),
+  1,
+  'Atomic RPC increments exclusive_waitlist.units_claimed accurately'
+);
+
+-- 25: Over-quota request fails atomically
+select is(
+  (select public.reserve_stock_and_insert_order(
+    'pgtap-idem-active-over',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-active-over","orderNumber":"BRN-PGTAP5","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":19000}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":2}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":2}'::jsonb
+  ) ->> 'code'),
+  'EXCLUSIVE_ALLOCATION_EXHAUSTED',
+  'Request exceeding remaining max_units allocation is rejected atomically'
+);
+
+-- 26: Cancelling claimed order restores both stock and units_claimed
+select is(
+  (select (public.restore_stock_and_cancel_order(
+    'ord-pgtap-active-1',
+    'UNPAID_ON_ARRIVAL',
+    'root@bernos.test',
+    'pgTAP cancel restore test'
+  ) ->> 'ok')::boolean
+  and (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 0),
+  true,
+  'restore_stock_and_cancel_order restores exclusive_waitlist.units_claimed cleanly'
 );
 
 select * from finish();

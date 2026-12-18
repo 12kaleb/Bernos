@@ -1,12 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
 import { getConfiguredRootAdminEmail } from '../config/env.ts';
-import { getCallerBranchId, resolveBranchInfo } from '../services/shops.ts';
+import { findTeamMemberByEmailRepo, resolveBranchInfoRepo } from '../services/repo.ts';
+import { getCallerBranchId } from '../services/shops.ts';
 import {
   verifySupabaseAccessTokenLocal,
   verifySupabaseAccessTokenStrict,
   type DecodedAuthClaims,
 } from '../services/supabase.ts';
-import { loadBackendState } from '../store.ts';
 
 export interface VerifiedCaller {
   uid: string;
@@ -35,10 +35,10 @@ export function resolveRootAdminEmailForRequest(overrideEmail?: string | null): 
   return getConfiguredRootAdminEmail();
 }
 
-export function buildVerifiedCaller(
+export async function buildVerifiedCaller(
   decoded: DecodedAuthClaims,
   rootAdminEmailOverride?: string | null
-): VerifiedCaller {
+): Promise<VerifiedCaller> {
   const email =
     typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : '';
   const emailVerified = decoded.email_verified === true;
@@ -60,10 +60,8 @@ export function buildVerifiedCaller(
   const isRootAdmin =
     emailVerified && (hasRootCustomClaim || (Boolean(configuredRoot) && email === configuredRoot));
 
-  const state = loadBackendState();
-  const rosterMatch = emailVerified
-    ? state.teamAccess.find((member) => member.email.toLowerCase() === email)
-    : undefined;
+  const rosterMatch =
+    emailVerified && email ? await findTeamMemberByEmailRepo(email) : null;
   const isActiveRosterMember = rosterMatch?.status === 'ACTIVE';
   const isExplicitlyPausedInRoster = rosterMatch?.status === 'PAUSED';
 
@@ -81,11 +79,11 @@ export function buildVerifiedCaller(
     branchId = 'ALL';
     branchName = 'ALL BRANCHES';
   } else if (isActiveRosterMember && rosterMatch) {
-    const resolvedBranch = resolveBranchInfo(state, rosterMatch.branchId);
+    const resolvedBranch = await resolveBranchInfoRepo(rosterMatch.branchId);
     branchId = resolvedBranch.branchId;
     branchName = (rosterMatch.branchName || resolvedBranch.branchName).toUpperCase();
   } else if (hasClaimTeam && decoded.branchId) {
-    const resolvedBranch = resolveBranchInfo(state, decoded.branchId);
+    const resolvedBranch = await resolveBranchInfoRepo(decoded.branchId);
     branchId = resolvedBranch.branchId;
     branchName = (decoded.branchName || resolvedBranch.branchName).toUpperCase();
   }
@@ -154,16 +152,28 @@ export function createAuthMiddleware(options?: {
     return resolved.kind === 'VALID' ? resolved.decoded : null;
   }
 
+  async function safeBuildCaller(decoded: DecodedAuthClaims): Promise<VerifiedCaller | null> {
+    try {
+      return await buildVerifiedCaller(decoded, options?.rootAdminEmail);
+    } catch (err) {
+      console.error(
+        '[auth] Failed to resolve team roster / branch state:',
+        err instanceof Error ? err.message : err
+      );
+      throw err;
+    }
+  }
+
   async function resolveCallerFromHeader(req: Request): Promise<VerifiedCaller | null> {
     const resolved = await resolveAuthHeaderResult(req, verifyLocalFn);
     if (resolved.kind !== 'VALID') return null;
-    return buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
+    return safeBuildCaller(resolved.decoded);
   }
 
   async function resolveStrictCallerFromHeader(req: Request): Promise<VerifiedCaller | null> {
     const decoded = await resolveDecodedTokenFromHeader(req);
     if (!decoded) return null;
-    return buildVerifiedCaller(decoded, options?.rootAdminEmail);
+    return safeBuildCaller(decoded);
   }
 
   // Standard storefront optional auth verifies JWTs locally via JWKS (no Auth RTT bottleneck).
@@ -180,11 +190,16 @@ export function createAuthMiddleware(options?: {
       });
       return;
     }
-    req.caller =
-      resolved.kind === 'VALID'
-        ? buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail)
-        : null;
-    next();
+    try {
+      req.caller =
+        resolved.kind === 'VALID' ? await safeBuildCaller(resolved.decoded) : null;
+      next();
+    } catch {
+      res.status(503).json({
+        code: 'AUTH_ROSTER_UNAVAILABLE',
+        error: 'Authentication directory temporarily unavailable. Retry in a moment.',
+      });
+    }
   };
 
   // Standard verified shopper route uses fast local JWKS check.
@@ -204,8 +219,17 @@ export function createAuthMiddleware(options?: {
       });
       return;
     }
-    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
-    if (!caller.isVerified) {
+    let caller: VerifiedCaller | null;
+    try {
+      caller = await safeBuildCaller(resolved.decoded);
+    } catch {
+      res.status(503).json({
+        code: 'AUTH_ROSTER_UNAVAILABLE',
+        error: 'Authentication directory temporarily unavailable. Retry in a moment.',
+      });
+      return;
+    }
+    if (!caller || !caller.isVerified) {
       res.status(403).json({
         error: 'Account verification pending. Verify your email address or phone OTP first.',
       });
@@ -232,8 +256,17 @@ export function createAuthMiddleware(options?: {
       });
       return;
     }
-    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
-    if (!caller.isVerified) {
+    let caller: VerifiedCaller | null;
+    try {
+      caller = await safeBuildCaller(resolved.decoded);
+    } catch {
+      res.status(503).json({
+        code: 'AUTH_ROSTER_UNAVAILABLE',
+        error: 'Authentication directory temporarily unavailable. Retry in a moment.',
+      });
+      return;
+    }
+    if (!caller || !caller.isVerified) {
       res.status(403).json({
         error: 'Account verification pending. Verify your email address or phone OTP first.',
       });
@@ -257,8 +290,17 @@ export function createAuthMiddleware(options?: {
       });
       return;
     }
-    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
-    if (!caller.isTeamAuthorized) {
+    let caller: VerifiedCaller | null;
+    try {
+      caller = await safeBuildCaller(resolved.decoded);
+    } catch {
+      res.status(503).json({
+        code: 'AUTH_ROSTER_UNAVAILABLE',
+        error: 'Team roster verification temporarily unavailable.',
+      });
+      return;
+    }
+    if (!caller || !caller.isTeamAuthorized) {
       res.status(403).json({ error: 'Authorized Bernos studio team access required.' });
       return;
     }
@@ -279,8 +321,17 @@ export function createAuthMiddleware(options?: {
       });
       return;
     }
-    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
-    if (!caller.isAdminManager) {
+    let caller: VerifiedCaller | null;
+    try {
+      caller = await safeBuildCaller(resolved.decoded);
+    } catch {
+      res.status(503).json({
+        code: 'AUTH_ROSTER_UNAVAILABLE',
+        error: 'Team roster verification temporarily unavailable.',
+      });
+      return;
+    }
+    if (!caller || !caller.isAdminManager) {
       res.status(403).json({
         error: 'Root Admin or Branch Admin role required for this action.',
       });
@@ -303,8 +354,17 @@ export function createAuthMiddleware(options?: {
       });
       return;
     }
-    const caller = buildVerifiedCaller(resolved.decoded, options?.rootAdminEmail);
-    if (!caller.isRootAdmin) {
+    let caller: VerifiedCaller | null;
+    try {
+      caller = await safeBuildCaller(resolved.decoded);
+    } catch {
+      res.status(503).json({
+        code: 'AUTH_ROSTER_UNAVAILABLE',
+        error: 'Team roster verification temporarily unavailable.',
+      });
+      return;
+    }
+    if (!caller || !caller.isRootAdmin) {
       res.status(403).json({
         error:
           'Primary Root Admin is above all branches and exclusively controls global shop locations and branch admin assignments.',

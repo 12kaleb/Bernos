@@ -11,6 +11,7 @@ import {
   createRateLimiters,
 } from './middleware/security.ts';
 import { createAccountRouter } from './routes/account.ts';
+import { createCatalogRouter } from './routes/catalog.ts';
 import { createHealthRouter } from './routes/health.ts';
 import { createLookbookRouter } from './routes/lookbook.ts';
 import { createOrdersRouter } from './routes/orders.ts';
@@ -24,7 +25,6 @@ import {
   initBackendSentry,
   setupBackendSentryExpressErrorHandler,
 } from './services/sentry.ts';
-import { hydrateBackendStateFromSupabase } from './store.ts';
 
 export interface BackendAppOptions {
   verifyToken?: TokenVerifierFn;
@@ -58,6 +58,13 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
 
   // 8 MB upload parser lives exclusively on uploads router; mount before global 100 KB parser
   app.use('/api', createUploadsRouter(auth.requireAdminAuth));
+
+  // Root-Admin-only catalog routes accept up to 2 MB so inline image data URLs (<= 500 KB) succeed
+  app.use(
+    '/api',
+    express.json({ limit: '2mb' }),
+    createCatalogRouter(auth.requireRootAdminAuth)
+  );
 
   // Braintree webhook uses urlencoded form body; mount payments before global JSON parser
   app.use(
@@ -125,7 +132,6 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
 export async function startServer(): Promise<void> {
   const env = getServerEnv();
   initBackendSentry();
-  await hydrateBackendStateFromSupabase();
   const app = createBernosBackendApp();
   const isProduction = env.NODE_ENV === 'production';
   const port = isProduction ? env.PORT : 3000;

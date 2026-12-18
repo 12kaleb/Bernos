@@ -45,6 +45,7 @@ interface FitBuilderSectionProps {
   statsMap?: Record<string, ProductStatsRecord>;
   bag?: BagEntry[];
   hasExclusiveAccess?: boolean;
+  remainingDropUnits?: number;
 }
 
 export function FitBuilderSection({
@@ -59,6 +60,7 @@ export function FitBuilderSection({
   statsMap = {},
   bag = [],
   hasExclusiveAccess = true,
+  remainingDropUnits,
 }: FitBuilderSectionProps) {
   const [isSizeGuideOpen, setIsSizeGuideOpen] = useState(false);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -105,8 +107,11 @@ export function FitBuilderSection({
     products,
     bag,
     statsMap,
-    hasExclusiveAccess
+    hasExclusiveAccess,
+    remainingDropUnits
   );
+  const isDropAllocationCapped =
+    bundleStock.exclusiveLockedNames.length > 0 && hasExclusiveAccess;
   const modelProfile = FIT_MODEL_PROFILES[gender];
 
   const handleApplyPreset = (preset: FitPreset) => {
@@ -281,7 +286,9 @@ export function FitBuilderSection({
             <div>
               <p className="font-body text-[11px] tracking-[0.04em] text-[#C1FF00]">
                 {bundleStock.exclusiveLockedNames.length > 0
-                  ? `TOP CUSTOMERS ONLY: ${bundleStock.exclusiveLockedNames.join(', ')}`
+                  ? isDropAllocationCapped
+                    ? `DROP ALLOCATION LIMIT REACHED: ${bundleStock.exclusiveLockedNames.join(', ')}`
+                    : `INVITED TOP CUSTOMERS ONLY: ${bundleStock.exclusiveLockedNames.join(', ')}`
                   : bundleStock.soldOutNames.length > 0
                     ? `SOLD OUT: ${bundleStock.soldOutNames.join(', ')}`
                     : bundleStock.limitReachedNames.length > 0
@@ -355,7 +362,9 @@ export function FitBuilderSection({
               >
                 <span>
                   {bundleStock.exclusiveLockedNames.length > 0
-                    ? 'TOP CUSTOMERS ONLY'
+                    ? isDropAllocationCapped
+                      ? 'DROP LIMIT REACHED'
+                      : 'INVITED DROP ONLY'
                     : bundleStock.soldOutNames.length > 0
                       ? 'CONTAINS SOLD OUT PIECE'
                       : bundleStock.limitReachedNames.length > 0

@@ -9,11 +9,6 @@ import type {
   ProductStockEntry,
   SharedOrderRecord,
 } from '../shared/types.ts';
-import {
-  loadBackendStateFromSupabase,
-  persistStateToSupabaseStrict,
-  queuePersistBackendStateToSupabase,
-} from './services/supabaseStore.ts';
 
 export type ServerOrderStatus = OrderStatus;
 export type ServerOrderLineItem = OrderLineItem;
@@ -66,7 +61,11 @@ export type ServerAuditAction =
   | 'WAITLIST_JOINED'
   | 'WAITLIST_LEFT'
   | 'WAITLIST_STATUS_UPDATED'
-  | 'WAITLIST_INVITE_ALL';
+  | 'WAITLIST_INVITE_ALL'
+  | 'CLOTH_SAVED'
+  | 'CLOTH_DELETED'
+  | 'STYLED_FIT_SAVED'
+  | 'STYLED_FIT_DELETED';
 
 export interface ServerAuditEntry {
   id: string;
@@ -156,6 +155,11 @@ export interface ServerWaitlistEntry {
   totalUnitsBought: number;
   proofOrderIds: string[];
   status: 'WAITING' | 'INVITED';
+  dropId?: string;
+  invitedAtMs?: number;
+  expiresAtMs?: number;
+  maxUnits?: number;
+  unitsClaimed?: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -173,6 +177,8 @@ export interface BackendDatabaseState {
   productStock: Record<string, ProductStockEntry>;
   idempotencyRecords: IdempotencyRecord[];
   waitlist: ServerWaitlistEntry[];
+  localClothes?: Array<Record<string, unknown>>;
+  localStyledFits?: Array<Record<string, unknown>>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -321,6 +327,8 @@ function normalizeLoadedState(parsed: Partial<BackendDatabaseState>): BackendDat
       ? parsed.idempotencyRecords
       : [],
     waitlist: Array.isArray(parsed.waitlist) ? parsed.waitlist : [],
+    ...(Array.isArray(parsed.localClothes) ? { localClothes: parsed.localClothes } : {}),
+    ...(Array.isArray(parsed.localStyledFits) ? { localStyledFits: parsed.localStyledFits } : {}),
   };
 }
 
@@ -353,27 +361,12 @@ function writeLocalStateFile(state: BackendDatabaseState): void {
   fs.renameSync(tempPath, DB_FILE);
 }
 
-export async function hydrateBackendStateFromSupabase(): Promise<void> {
-  const remote = await loadBackendStateFromSupabase();
-  if (!remote) return;
-  const normalized = normalizeLoadedState(remote);
-  writeLocalStateFile(normalized);
-}
-
 export function saveBackendStateLocally(state: BackendDatabaseState): void {
   writeLocalStateFile(state);
 }
 
 export function saveBackendState(state: BackendDatabaseState): void {
   writeLocalStateFile(state);
-  queuePersistBackendStateToSupabase(state);
-}
-
-export async function saveBackendStateStrictly(
-  state: BackendDatabaseState
-): Promise<void> {
-  writeLocalStateFile(state);
-  await persistStateToSupabaseStrict(state);
 }
 
 export function resetBackendStateCacheForTests(): void {

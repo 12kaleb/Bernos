@@ -1,22 +1,30 @@
 import { Router } from 'express';
-import { DEFAULT_SHOP_LOCATIONS, removeShopFromState } from '../../shared/shops.ts';
+import { DEFAULT_SHOP_LOCATIONS } from '../../shared/shops.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { getResolvedShopsState } from '../services/shops.ts';
-import { sanitizeShortText } from '../services/utils.ts';
 import {
-  appendAuditLog,
-  loadBackendState,
-  saveBackendStateStrictly,
-  type ServerShopLandmark,
-  type ServerShopLocation,
-} from '../store.ts';
+  appendAuditRepo,
+  getResolvedShopsStateRepo,
+  removeShopRepo,
+  restoreDefaultShopsRepo,
+  setActiveShopRepo,
+  upsertShopRepo,
+} from '../services/repo.ts';
+import { sanitizeShortText } from '../services/utils.ts';
+import type { ServerShopLandmark, ServerShopLocation } from '../store.ts';
 
-export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>['requireRootAdminAuth']) {
+export function createShopsRouter(
+  requireRootAdminAuth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>['requireRootAdminAuth']
+) {
   const router = Router();
 
-  router.get('/shops', (_req, res) => {
-    const state = loadBackendState();
-    res.json(getResolvedShopsState(state));
+  router.get('/shops', async (_req, res) => {
+    const resolved = await getResolvedShopsStateRepo();
+    res.json({
+      shops: resolved.shops,
+      activeShopId: resolved.activeShopId,
+      activeShop: resolved.activeShop,
+      deletedDefaultIds: resolved.deletedDefaultIds,
+    });
   });
 
   router.put('/shops/active', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
@@ -27,16 +35,15 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       return;
     }
 
-    const state = loadBackendState();
-    const resolved = getResolvedShopsState(state);
-    const matched = resolved.shops.find((s) => s.id === requestedShopId);
+    const resolvedBefore = await getResolvedShopsStateRepo();
+    const matched = resolvedBefore.shops.find((s) => s.id === requestedShopId);
     if (!matched) {
       res.status(404).json({ error: 'Selected shop location does not exist.' });
       return;
     }
 
-    state.activeShopId = matched.id;
-    appendAuditLog(state, {
+    await setActiveShopRepo(matched.id);
+    await appendAuditRepo({
       action: 'SHOP_LOCATION_SELECTED',
       actorUid: caller.uid,
       actorLabel: caller.email || caller.uid,
@@ -44,9 +51,14 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       branchId: matched.id,
       summary: `Active shop switched to ${matched.name} (${matched.city}, ${matched.country})`,
     });
-    await saveBackendStateStrictly(state);
 
-    res.json(getResolvedShopsState(state));
+    const resolved = await getResolvedShopsStateRepo();
+    res.json({
+      shops: resolved.shops,
+      activeShopId: resolved.activeShopId,
+      activeShop: resolved.activeShop,
+      deletedDefaultIds: resolved.deletedDefaultIds,
+    });
   });
 
   router.post('/shops', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
@@ -129,8 +141,8 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       })
       .filter((item): item is ServerShopLandmark => item !== null);
 
-    const state = loadBackendState();
-    const existingIdx = state.shops.findIndex((s) => s.id === id);
+    const resolvedBefore = await getResolvedShopsStateRepo();
+    const existingCustom = resolvedBefore.customShops.find((s) => s.id === id);
     const isBuiltIn = DEFAULT_SHOP_LOCATIONS.some((b) => b.id === id);
     const now = Date.now();
 
@@ -149,57 +161,49 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       },
       landmarks,
       isCustom: !isBuiltIn,
-      createdAtMs: existingIdx >= 0 ? state.shops[existingIdx]?.createdAtMs : now,
+      createdAtMs: existingCustom?.createdAtMs ?? now,
       updatedAtMs: now,
     };
 
-    if (existingIdx >= 0) {
-      state.shops[existingIdx] = savedShop;
-    } else {
-      state.shops.push(savedShop);
-    }
-    state.deletedDefaultShopIds = state.deletedDefaultShopIds.filter(
-      (deletedId) => deletedId !== savedShop.id
-    );
-
-    if (body.setActive === true) {
-      state.activeShopId = savedShop.id;
-    }
-
-    appendAuditLog(state, {
+    await upsertShopRepo(savedShop, body.setActive === true);
+    await appendAuditRepo({
       action: 'SHOP_LOCATION_SAVED',
       actorUid: caller.uid,
       actorLabel: caller.email || caller.uid,
       targetId: savedShop.id,
       summary: `${savedShop.name} (${savedShop.city}, ${savedShop.country})${body.setActive ? ' saved & activated' : ' saved'}`,
     });
-    await saveBackendStateStrictly(state);
 
-    res.status(existingIdx >= 0 ? 200 : 201).json({
+    const resolved = await getResolvedShopsStateRepo();
+    res.status(existingCustom ? 200 : 201).json({
       shop: savedShop,
-      ...getResolvedShopsState(state),
+      shops: resolved.shops,
+      activeShopId: resolved.activeShopId,
+      activeShop: resolved.activeShop,
+      deletedDefaultIds: resolved.deletedDefaultIds,
     });
   });
 
   router.post('/shops/restore', requireRootAdminAuth, async (req: AuthenticatedRequest, res) => {
-    const state = loadBackendState();
-    const restoredCount = state.deletedDefaultShopIds.length;
-    state.deletedDefaultShopIds = [];
+    const restoredCount = await restoreDefaultShopsRepo();
     if (restoredCount > 0) {
-      appendAuditLog(state, {
+      await appendAuditRepo({
         action: 'SHOP_LOCATION_RESTORED',
         actorUid: req.caller!.uid,
         actorLabel: req.caller!.email || req.caller!.uid,
         targetId: 'default-shops',
         summary: `Restored ${restoredCount} preset studio location${restoredCount === 1 ? '' : 's'}`,
       });
-      await saveBackendStateStrictly(state);
     }
 
+    const resolved = await getResolvedShopsStateRepo();
     res.json({
       ok: true,
       restoredCount,
-      ...getResolvedShopsState(state),
+      shops: resolved.shops,
+      activeShopId: resolved.activeShopId,
+      activeShop: resolved.activeShop,
+      deletedDefaultIds: resolved.deletedDefaultIds,
     });
   });
 
@@ -210,14 +214,7 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       return;
     }
 
-    const state = loadBackendState();
-    const outcome = removeShopFromState({
-      customShops: state.shops,
-      deletedDefaultIds: state.deletedDefaultShopIds,
-      activeShopId: state.activeShopId,
-      shopIdToRemove: id,
-    });
-
+    const outcome = await removeShopRepo(id);
     if (outcome.ok === false) {
       if (outcome.code === 'CANNOT_REMOVE_LAST_SHOP') {
         res.status(400).json({
@@ -229,22 +226,21 @@ export function createShopsRouter(requireRootAdminAuth: ReturnType<typeof import
       return;
     }
 
-    state.shops = outcome.customShops as ServerShopLocation[];
-    state.deletedDefaultShopIds = outcome.deletedDefaultIds;
-    state.activeShopId = outcome.activeShopId;
-
-    appendAuditLog(state, {
+    await appendAuditRepo({
       action: 'SHOP_LOCATION_DELETED',
       actorUid: req.caller!.uid,
       actorLabel: req.caller!.email || req.caller!.uid,
       targetId: id,
       summary: `Removed shop location ${outcome.removedShop.name} (${outcome.removedShop.city})`,
     });
-    await saveBackendStateStrictly(state);
 
+    const resolved = await getResolvedShopsStateRepo();
     res.json({
       ok: true,
-      ...getResolvedShopsState(state),
+      shops: resolved.shops,
+      activeShopId: resolved.activeShopId,
+      activeShop: resolved.activeShop,
+      deletedDefaultIds: resolved.deletedDefaultIds,
     });
   });
 

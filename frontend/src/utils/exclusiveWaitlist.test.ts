@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import type { OrderRecordSummary } from './adminOperations';
 import {
   buildTopCustomerLeaderboard,
+  CURRENT_EXCLUSIVE_DROP_ID,
   evaluateTopCustomerEligibility,
+  getRemainingDropUnits,
+  hasActiveDropAllocation,
   parseCustomerStatsDoc,
   parseExclusiveWaitlistDoc,
   TOP_CUSTOMER_MIN_ORDERS,
@@ -173,4 +176,48 @@ test('buildTopCustomerLeaderboard aggregates only completed+paid customer spend 
   assert.equal(rows[1]?.buyerUid, 'u2');
   assert.equal(rows[1]?.isEligible, false);
   assert.equal(rows[1]?.onWaitlist, false);
+});
+
+test('getRemainingDropUnits and hasActiveDropAllocation enforce drop scope, expiry, and remaining units', () => {
+  const now = 1_700_000_000_000;
+  const futureIso = new Date(now + 60 * 60 * 1000).toISOString();
+  const pastIso = new Date(now - 60 * 60 * 1000).toISOString();
+
+  const activeEntry = parseExclusiveWaitlistDoc('u1', {
+    user_id: 'u1',
+    customer_name: 'Maya Lin',
+    email: 'maya@example.com',
+    status: 'INVITED',
+    drop_id: CURRENT_EXCLUSIVE_DROP_ID,
+    expires_at: futureIso,
+    max_units: 2,
+    units_claimed: 1,
+  });
+  assert.ok(activeEntry);
+  assert.equal(getRemainingDropUnits(activeEntry, now), 1);
+  assert.equal(hasActiveDropAllocation(activeEntry, now), true);
+
+  assert.equal(
+    hasActiveDropAllocation({ ...activeEntry, status: 'WAITING' }, now),
+    false
+  );
+  assert.equal(
+    hasActiveDropAllocation({ ...activeEntry, dropId: 'DROP-001' }, now),
+    false
+  );
+  assert.equal(
+    hasActiveDropAllocation(
+      { ...activeEntry, expiresAtMs: Date.parse(pastIso) },
+      now
+    ),
+    false
+  );
+  assert.equal(
+    getRemainingDropUnits({ ...activeEntry, unitsClaimed: 2 }, now),
+    0
+  );
+  assert.equal(
+    hasActiveDropAllocation({ ...activeEntry, unitsClaimed: 2 }, now),
+    false
+  );
 });

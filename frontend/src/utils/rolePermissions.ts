@@ -63,8 +63,6 @@ const ROOT_ADMIN_TABS: StudioWorkspaceTab[] = [
 ];
 
 const BRANCH_ADMIN_TABS: StudioWorkspaceTab[] = [
-  'CATALOG',
-  'STYLED_FITS',
   'DISPATCH',
   'RECORDS',
   'WAITLIST',
@@ -143,9 +141,9 @@ export function getStudioRoleCapabilities(
       workspaceTitle: 'BRANCH ADMIN STUDIO',
       navButtonLabel: 'BRANCH ADMIN',
       headerBadgeLabel: `BRANCH ADMIN · ${branchLabel}`,
-      roleSummaryText: `Branch Admin (${branchLabel}): manages ${branchLabel} team staff, branch orders & courier dispatch, catalog, styled fits, and waitlist. Global Shop Locations, Editorial Lookbook CMS, and Branch Admin assignments remain exclusive to the Root Admin.`,
-      canManageCatalog: true,
-      canManageStyledFits: true,
+      roleSummaryText: `Branch Admin (${branchLabel}): manages ${branchLabel} team staff, branch orders & courier dispatch, inventory counts, and VIP waitlist. Global Catalog, Styled Fits, Shop Locations, Editorial Lookbook CMS, and Branch Admin assignments remain exclusive to the Root Admin.`,
+      canManageCatalog: false,
+      canManageStyledFits: false,
       canManageLookbook: false,
       canManageShops: false,
       canManageBranchAdmins: false,
@@ -163,7 +161,7 @@ export function getStudioRoleCapabilities(
       canAdjustInventoryStock: true,
       canSettleCourierDispatch: true,
       allowedTabs: [...BRANCH_ADMIN_TABS],
-      defaultTab: 'CATALOG',
+      defaultTab: 'DISPATCH',
     };
   }
 

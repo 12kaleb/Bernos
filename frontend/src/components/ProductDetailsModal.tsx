@@ -24,6 +24,7 @@ import {
   getBagQuantityForProduct,
   getEffectiveProductStock,
   getEffectiveSizeStockMap,
+  getExclusiveBagQuantity,
   type OrderRecordSummary,
   type ProductStatsRecord,
 } from '../utils/adminOperations';
@@ -44,9 +45,11 @@ import {
   isVerifiedAuthUser,
 } from '../utils/authVerification';
 import {
+  CURRENT_EXCLUSIVE_DROP_ID,
   TOP_CUSTOMER_MIN_ORDERS,
   TOP_CUSTOMER_MIN_SPENT,
   TOP_CUSTOMER_MIN_UNITS,
+  type ExclusiveWaitlistEntry,
   type TopCustomerEvaluation,
 } from '../utils/exclusiveWaitlist';
 import {
@@ -84,6 +87,8 @@ interface ProductDetailsModalProps {
   stockCount?: number;
   statsMap?: Record<string, ProductStatsRecord>;
   hasExclusiveAccess?: boolean;
+  remainingDropUnits?: number;
+  waitlistEntry?: ExclusiveWaitlistEntry | null;
   topCustomerEval?: TopCustomerEvaluation;
   onOpenAuth?: () => void;
   onToggleLike?: (productId: string) => void;
@@ -108,6 +113,8 @@ export function ProductDetailsModal({
   stockCount,
   statsMap = {},
   hasExclusiveAccess = true,
+  remainingDropUnits,
+  waitlistEntry = null,
   topCustomerEval,
   onOpenAuth,
   onToggleLike,
@@ -213,7 +220,18 @@ export function ProductDetailsModal({
   );
   const remainingStock = Math.max(0, effectiveStock - inBagQuantity);
   const isSoldOut = effectiveStock <= 0;
-  const isExclusiveLocked = Boolean(product.isExclusive && !hasExclusiveAccess);
+  const exclusiveProductIds = new Set(
+    products.filter((p) => p.isExclusive).map((p) => p.id)
+  );
+  const exclusiveInBag = getExclusiveBagQuantity(bag, exclusiveProductIds);
+  const isExclusiveUninvited = Boolean(product.isExclusive && !hasExclusiveAccess);
+  const isDropLimitReached = Boolean(
+    product.isExclusive &&
+      hasExclusiveAccess &&
+      typeof remainingDropUnits === 'number' &&
+      (remainingDropUnits <= 0 || exclusiveInBag + 1 > remainingDropUnits)
+  );
+  const isExclusiveLocked = isExclusiveUninvited || isDropLimitReached;
   const isStockLimitReached = !isSoldOut && remainingStock <= 0;
 
   const reviewSummary = summarizeProductReviews(reviews);
@@ -652,16 +670,28 @@ export function ProductDetailsModal({
                 <div className="bg-[#101010] text-[#F1F0EA] p-4 flex flex-col gap-2 border border-[#101010]">
                   <div className="flex items-center gap-1.5 text-[#C1FF00] font-body text-[11px] font-semibold tracking-[0.04em]">
                     <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>TOP CUSTOMERS ONLY</span>
+                    <span>
+                      {isDropLimitReached
+                        ? `${waitlistEntry?.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} ALLOCATION LIMIT REACHED`
+                        : 'INVITED DROP ACCESS ONLY'}
+                    </span>
                   </div>
                   <p className="font-body text-[12px] leading-[1.45] text-[#F1F0EA]/80">
-                    This exclusive production piece unlocks once you reach{' '}
-                    {TOP_CUSTOMER_MIN_ORDERS}+ orders, ${TOP_CUSTOMER_MIN_SPENT}
-                    + spent, or {TOP_CUSTOMER_MIN_UNITS}+ pieces purchased.
+                    {isDropLimitReached
+                      ? `Your active ${waitlistEntry?.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} invitation allows ${remainingDropUnits ?? 0} remaining piece${remainingDropUnits === 1 ? '' : 's'} (${exclusiveInBag} currently in your bag).`
+                      : `Reaching ${TOP_CUSTOMER_MIN_ORDERS}+ orders, $${TOP_CUSTOMER_MIN_SPENT}+ spent, or ${TOP_CUSTOMER_MIN_UNITS}+ pieces purchased qualifies you to join the VIP waitlist. Exclusive checkout unlocks once invited for a limited drop window.`}
                   </p>
-                  {isVerifiedMember && topCustomerEval ? (
+                  {isDropLimitReached ? null : isVerifiedMember && waitlistEntry ? (
                     <p className="font-body text-[11px] text-[#C1FF00] tabular-nums">
-                      YOUR PROGRESS: {topCustomerEval.summaryLine}
+                      {waitlistEntry.status === 'INVITED'
+                        ? `INVITE ${waitlistEntry.dropId ?? CURRENT_EXCLUSIVE_DROP_ID} EXPIRED OR CLAIMED (${waitlistEntry.unitsClaimed ?? 0}/${waitlistEntry.maxUnits ?? 0} USED)`
+                        : 'ON WAITLIST QUEUE · AWAITING TOP-N DROP INVITE'}
+                    </p>
+                  ) : isVerifiedMember && topCustomerEval ? (
+                    <p className="font-body text-[11px] text-[#C1FF00] tabular-nums">
+                      {topCustomerEval.isEligible
+                        ? `MILESTONE MET (${topCustomerEval.summaryLine}) — JOIN WAITLIST BELOW`
+                        : `YOUR PROGRESS: ${topCustomerEval.summaryLine}`}
                     </p>
                   ) : (
                     onOpenAuth && (
@@ -684,17 +714,19 @@ export function ProductDetailsModal({
                 onClick={handleAdd}
                 className="w-full bg-[#C1FF00] hover:bg-[#d2ff47] active:bg-[#b2eb00] disabled:bg-[#D8D7D2] disabled:text-[#101010]/50 text-[#101010] py-4 px-6 font-body text-[14px] leading-[1.2] tracking-[0.03em] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#101010]"
               >
-                {isExclusiveLocked
-                  ? 'TOP CUSTOMERS ONLY'
-                  : isSoldOut
-                    ? sizeStockMap
-                      ? `SIZE ${activeSize} OUT OF STOCK`
-                      : 'CURRENTLY OUT OF STOCK'
-                    : isStockLimitReached
-                      ? `MAX AVAILABLE IN BAG (${effectiveStock})`
-                      : justAdded
-                        ? `ADDED SIZE ${activeSize} TO BAG`
-                        : `ADD TO BAG — ${formatUsdPriceString(product.price)}`}
+                {isExclusiveUninvited
+                  ? 'INVITED DROP ONLY'
+                  : isDropLimitReached
+                    ? 'DROP LIMIT REACHED'
+                    : isSoldOut
+                      ? sizeStockMap
+                        ? `SIZE ${activeSize} OUT OF STOCK`
+                        : 'CURRENTLY OUT OF STOCK'
+                      : isStockLimitReached
+                        ? `MAX AVAILABLE IN BAG (${effectiveStock})`
+                        : justAdded
+                          ? `ADDED SIZE ${activeSize} TO BAG`
+                          : `ADD TO BAG — ${formatUsdPriceString(product.price)}`}
               </button>
 
               <dl className="border-t border-[#101010]/15 pt-5 grid grid-cols-1 gap-3 text-[13px] leading-[1.4]">
@@ -1015,10 +1047,15 @@ export function ProductDetailsModal({
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
                               <span className="font-body text-[13px] font-bold tracking-[0.02em] text-[#101010] truncate">
                                 {item.userName.toUpperCase()}
                               </span>
+                              {item.isStaff === true && (
+                                <span className="bg-[#C1FF00] text-[#101010] border border-[#101010] px-1.5 py-0.5 font-body text-[10px] font-semibold tracking-[0.03em]">
+                                  BERNOS STAFF
+                                </span>
+                              )}
                               {isOwn && (
                                 <span className="bg-[#101010] text-[#C1FF00] px-1.5 py-0.5 font-body text-[10px] tracking-[0.03em]">
                                   YOUR REVIEW

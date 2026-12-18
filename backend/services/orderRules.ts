@@ -16,16 +16,15 @@ import {
 } from '../payments.ts';
 import type { VerifiedCaller } from '../middleware/auth.ts';
 import {
-  appendAuditLog,
   DEFAULT_BACKEND_SHOP_ID,
-  saveBackendStateLocally,
-  saveBackendStateStrictly,
-  type BackendDatabaseState,
   type ServerOrderRecord,
 } from '../store.ts';
-import { restoreStockForLines } from './stock.ts';
-import { isSupabaseBackendConfigured } from './supabase.ts';
-import { cancelOrderViaSupabaseRpc } from './supabaseStore.ts';
+import {
+  appendAuditRepo,
+  cancelAtomicOrderRepo,
+  findOrderByIdOrNumberRepo,
+  updateIdempotencyStatusByOrderIdRepo,
+} from './repo.ts';
 
 export const MAX_COURIER_DELIVERY_RADIUS_KM = 40;
 
@@ -503,18 +502,16 @@ export type CancelAndRefundResult =
     };
 
 export async function cancelAndRefundOrder(params: {
-  state: BackendDatabaseState;
   orderIdOrNumber: string;
+  targetOrder?: ServerOrderRecord;
   actorUid: string;
   actorLabel: string;
   reason: string;
   auditPrefix?: string;
 }): Promise<CancelAndRefundResult> {
-  const { state, orderIdOrNumber, actorUid, actorLabel, reason, auditPrefix } = params;
-  const idx = state.orders.findIndex(
-    (item) => item.id === orderIdOrNumber || item.orderNumber === orderIdOrNumber
-  );
-  if (idx < 0) {
+  const { orderIdOrNumber, actorUid, actorLabel, reason, auditPrefix } = params;
+  const target = params.targetOrder ?? (await findOrderByIdOrNumberRepo(orderIdOrNumber));
+  if (!target) {
     return {
       ok: false,
       status: 404,
@@ -523,7 +520,6 @@ export async function cancelAndRefundOrder(params: {
     };
   }
 
-  const target = state.orders[idx]!;
   if (target.status === 'CANCELLED') {
     return {
       ok: true,
@@ -575,7 +571,7 @@ export async function cancelAndRefundOrder(params: {
       refundReferenceId = refundOutcome.refundId;
       refundedAtMs = Date.now();
       refundSummary = ` · ${refundOutcome.action} Braintree tx (${refundOutcome.refundId})`;
-      appendAuditLog(state, {
+      await appendAuditRepo({
         action:
           refundOutcome.action === 'VOIDED'
             ? 'BRAINTREE_TRANSACTION_VOIDED'
@@ -604,50 +600,39 @@ export async function cancelAndRefundOrder(params: {
     summary: `${auditPrefix ? `${auditPrefix} ` : ''}${target.orderNumber} cancelled (${reason}); ${target.items.reduce((s, i) => s + i.quantity, 0)} unit(s) restored to stock${refundSummary}`,
   };
 
-  if (isSupabaseBackendConfigured()) {
-    try {
-      const rpcRes = await cancelOrderViaSupabaseRpc({
-        orderIdOrNumber: target.id,
-        nextPaymentStatus,
-        cancelledBy: actorLabel,
-        cancelReason: reason,
-        refundReferenceId,
-        refundedAtMs,
-        nowMs: now,
-        auditEntry: {
-          id: `aud_${now}_${crypto.randomBytes(4).toString('hex')}`,
-          createdAtMs: now,
-          ...auditEntry,
-        },
-      });
-      if (!rpcRes.ok) {
-        return {
-          ok: false,
-          status: 404,
-          code: 'ORDER_NOT_FOUND',
-          error: 'Order record not found on server.',
-        };
-      }
-    } catch {
-      return {
-        ok: false,
-        status: 503,
-        code: 'DATABASE_TX_UNAVAILABLE',
-        error: 'Database cancellation transaction failed. Please retry shortly.',
-      };
-    }
+  let rpcRes;
+  try {
+    rpcRes = await cancelAtomicOrderRepo({
+      orderIdOrNumber: target.id,
+      nextPaymentStatus,
+      cancelledBy: actorLabel,
+      cancelReason: reason,
+      refundReferenceId,
+      refundedAtMs,
+      nowMs: now,
+      auditEntry,
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      code: 'DATABASE_TX_UNAVAILABLE',
+      error: 'Database cancellation transaction failed. Please retry shortly.',
+    };
   }
 
-  const restoredUnits = restoreStockForLines(
-    state,
-    target.items.map((item) => ({
-      productId: item.productId,
-      size: item.size,
-      quantity: item.quantity,
-    }))
-  );
+  if (!rpcRes.ok) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'ORDER_NOT_FOUND',
+      error: 'Order record not found on server.',
+    };
+  }
 
-  const updated: ServerOrderRecord = {
+  await updateIdempotencyStatusByOrderIdRepo(target.id, 'FAILED', now).catch(() => {});
+
+  const updated: ServerOrderRecord = rpcRes.order ?? {
     ...target,
     status: 'CANCELLED',
     paymentStatus: nextPaymentStatus,
@@ -658,29 +643,14 @@ export async function cancelAndRefundOrder(params: {
     cancelledBy: actorLabel,
     cancelReason: reason,
   };
-  state.orders[idx] = updated;
-
-  for (const idRec of state.idempotencyRecords) {
-    if (
-      idRec.orderId === updated.id &&
-      (idRec.status === 'IN_PROGRESS' || idRec.status === 'PENDING_GATEWAY')
-    ) {
-      idRec.status = 'FAILED';
-      idRec.updatedAtMs = now;
-    }
-  }
-
-  appendAuditLog(state, auditEntry);
-  if (isSupabaseBackendConfigured()) {
-    saveBackendStateLocally(state);
-  } else {
-    await saveBackendStateStrictly(state);
-  }
 
   return {
     ok: true,
     order: updated,
-    restoredUnits,
-    alreadyCancelled: false,
+    restoredUnits:
+      typeof rpcRes.restoredUnits === 'number'
+        ? rpcRes.restoredUnits
+        : target.items.reduce((s, i) => s + i.quantity, 0),
+    alreadyCancelled: Boolean(rpcRes.alreadyCancelled),
   };
 }

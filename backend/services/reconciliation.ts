@@ -3,14 +3,14 @@ import {
   findBraintreeTransactionByOrderNumber,
   getBraintreeGateway,
 } from '../payments.ts';
-import { restoreStockForLines } from './stock.ts';
+import type { ServerOrderRecord } from '../store.ts';
 import {
-  appendAuditLog,
-  loadBackendState,
-  saveBackendStateStrictly,
-  type BackendDatabaseState,
-  type ServerOrderRecord,
-} from '../store.ts';
+  appendAuditRepo,
+  cancelAtomicOrderRepo,
+  listOrdersRepo,
+  updateIdempotencyStatusByOrderIdRepo,
+  upsertOrderRepo,
+} from './repo.ts';
 
 export const UNPAID_ORDER_EXPIRY_MS = 45 * 60 * 1000;
 
@@ -26,56 +26,29 @@ export interface ReconciliationSummary {
   }>;
 }
 
-function markIdempotencyStatusForOrder(
-  state: BackendDatabaseState,
-  orderId: string,
-  status: 'COMPLETED' | 'FAILED',
-  nowMs: number
-): void {
-  for (const idRec of state.idempotencyRecords) {
-    if (idRec.orderId === orderId) {
-      idRec.status = status;
-      idRec.updatedAtMs = nowMs;
-    }
-  }
-}
-
-function cancelAndRestockPendingOrder(
-  state: BackendDatabaseState,
+async function cancelAndRestockPendingOrder(
   order: ServerOrderRecord,
   reason: string,
   nowMs: number
-): void {
-  if (order.status !== 'CANCELLED') {
-    restoreStockForLines(
-      state,
-      order.items.map((item) => ({
-        productId: item.productId,
-        size: item.size,
-        quantity: item.quantity,
-      }))
-    );
-  }
-  order.status = 'CANCELLED';
-  order.paymentStatus = 'CANCELLED';
-  order.cancelledAtMs = nowMs;
-  order.cancelledBy = 'system-reconciler';
-  order.cancelReason = reason;
-  order.updatedAtMs = nowMs;
-  markIdempotencyStatusForOrder(state, order.id, 'FAILED', nowMs);
+): Promise<void> {
+  await cancelAtomicOrderRepo({
+    orderIdOrNumber: order.id,
+    nextPaymentStatus: 'CANCELLED',
+    cancelledBy: 'system-reconciler',
+    cancelReason: reason,
+    nowMs,
+  });
+  await updateIdempotencyStatusByOrderIdRepo(order.id, 'FAILED', nowMs);
 }
 
 export async function runPaymentReconciliation(
   actorUid = 'system-reconciler',
   nowMs = Date.now()
 ): Promise<ReconciliationSummary> {
-  const state = loadBackendState();
-  const pendingOrders = state.orders.filter(
-    (order) =>
-      order.status !== 'CANCELLED' &&
-      (order.paymentStatus === 'PENDING_BRAINTREE' ||
-        order.paymentStatus === 'PENDING_PAYMENT')
-  );
+  const pendingOrders = await listOrdersRepo({
+    excludeCancelled: true,
+    paymentStatuses: ['PENDING_BRAINTREE', 'PENDING_PAYMENT'],
+  });
 
   let reconciledPaidCount = 0;
   let flaggedDiscrepancyCount = 0;
@@ -89,6 +62,7 @@ export async function runPaymentReconciliation(
 
     if (order.paymentMethod === 'PAYPAL_BRAINTREE') {
       let resolvedState: 'PAID' | 'CANCELLED' | 'PENDING' = 'PENDING';
+      let foundTxId = order.braintreeTransactionId;
 
       if (btGateway) {
         try {
@@ -97,8 +71,8 @@ export async function runPaymentReconciliation(
             : await findBraintreeTransactionByOrderNumber(btGateway, order.orderNumber);
 
           if (tx) {
-            if (!order.braintreeTransactionId && tx.id) {
-              order.braintreeTransactionId = tx.id;
+            if (!foundTxId && tx.id) {
+              foundTxId = tx.id;
             }
             resolvedState = classifyBraintreeTransactionStatus(tx.status);
           }
@@ -112,10 +86,15 @@ export async function runPaymentReconciliation(
       }
 
       if (resolvedState === 'PAID') {
-        order.paymentStatus = 'PAID';
-        order.paidAtMs = order.paidAtMs ?? nowMs;
-        order.updatedAtMs = nowMs;
-        markIdempotencyStatusForOrder(state, order.id, 'COMPLETED', nowMs);
+        const updatedOrder: ServerOrderRecord = {
+          ...order,
+          ...(foundTxId ? { braintreeTransactionId: foundTxId } : {}),
+          paymentStatus: 'PAID',
+          paidAtMs: order.paidAtMs ?? nowMs,
+          updatedAtMs: nowMs,
+        };
+        await upsertOrderRepo(updatedOrder);
+        await updateIdempotencyStatusByOrderIdRepo(order.id, 'COMPLETED', nowMs);
         reconciledPaidCount += 1;
         details.push({
           orderNumber: order.orderNumber,
@@ -123,9 +102,8 @@ export async function runPaymentReconciliation(
           outcome: 'MARKED_PAID',
         });
       } else if (resolvedState === 'CANCELLED') {
-        cancelAndRestockPendingOrder(
-          state,
-          order,
+        await cancelAndRestockPendingOrder(
+          foundTxId ? { ...order, braintreeTransactionId: foundTxId } : order,
           'Braintree transaction declined or voided',
           nowMs
         );
@@ -136,8 +114,7 @@ export async function runPaymentReconciliation(
           outcome: 'MARKED_CANCELLED',
         });
       } else if (isExpired) {
-        cancelAndRestockPendingOrder(
-          state,
+        await cancelAndRestockPendingOrder(
           order,
           'Unpaid Braintree checkout expired after 45 minutes',
           nowMs
@@ -159,10 +136,8 @@ export async function runPaymentReconciliation(
       continue;
     }
 
-    // Fallback for any other PENDING_PAYMENT online order
     if (isExpired) {
-      cancelAndRestockPendingOrder(
-        state,
+      await cancelAndRestockPendingOrder(
         order,
         'Unpaid checkout expired after 45 minutes',
         nowMs
@@ -178,14 +153,13 @@ export async function runPaymentReconciliation(
   }
 
   if (reconciledPaidCount > 0 || flaggedDiscrepancyCount > 0 || expiredCancelledCount > 0) {
-    appendAuditLog(state, {
+    await appendAuditRepo({
       action: 'RECONCILIATION_RUN',
       actorUid,
       actorLabel: actorUid,
       targetId: 'reconciliation',
       summary: `Reconciled ${reconciledPaidCount} settled order(s), cancelled & restocked ${flaggedDiscrepancyCount} declined/expired order(s)`,
     });
-    await saveBackendStateStrictly(state);
   }
 
   return {

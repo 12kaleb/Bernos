@@ -506,6 +506,7 @@ export interface UseCheckoutParams {
   authUser: BernosAuthUser | null;
   statsMap: Record<string, ProductStatsRecord>;
   hasExclusiveAccess: boolean;
+  remainingDropUnits?: number;
   onOpenAuth?: () => void;
   onOrderRecorded?: (
     order: BackendOrderRecord
@@ -525,6 +526,7 @@ export function useCheckout({
   authUser,
   statsMap,
   hasExclusiveAccess,
+  remainingDropUnits,
   onOpenAuth,
   onOrderRecorded,
   onRemoveItem,
@@ -560,7 +562,8 @@ export function useCheckout({
     bag,
     products,
     statsMap,
-    hasExclusiveAccess
+    hasExclusiveAccess,
+    remainingDropUnits
   );
   const isVerifiedMember = isVerifiedAuthUser(authUser);
 
@@ -913,7 +916,8 @@ export function useCheckout({
         bag,
         products,
         statsMap,
-        hasExclusiveAccess
+        hasExclusiveAccess,
+        remainingDropUnits
       );
       if (!latestStockCheck.isValid) {
         dispatch({
@@ -1103,6 +1107,7 @@ export function useCheckout({
       products,
       statsMap,
       hasExclusiveAccess,
+      remainingDropUnits,
       activeShop,
       totals.deliveryDistanceKm,
       detailedItems,

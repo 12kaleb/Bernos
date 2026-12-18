@@ -53,6 +53,8 @@ import {
 } from '../utils/backendApi';
 import {
   evaluateTopCustomerEligibility,
+  getRemainingDropUnits,
+  hasActiveDropAllocation,
   type CustomerStatsRecord,
   type ExclusiveWaitlistEntry,
 } from '../utils/exclusiveWaitlist';
@@ -341,7 +343,14 @@ export function useStorefrontSync() {
       ),
     [mergedUserOrders, customerStats]
   );
-  const hasExclusiveAccess = topCustomerEval.isEligible || isTeamAuthorized;
+  const remainingDropUnits = useMemo(
+    () => getRemainingDropUnits(waitlistEntry),
+    [waitlistEntry]
+  );
+  const hasExclusiveAccess = useMemo(
+    () => hasActiveDropAllocation(waitlistEntry),
+    [waitlistEntry]
+  );
   const exclusiveClothesCount = useMemo(
     () => allClothes.filter((item) => item.isExclusive).length,
     [allClothes]
@@ -867,6 +876,7 @@ export function useStorefrontSync() {
     mergedUserOrders,
     topCustomerEval,
     hasExclusiveAccess,
+    remainingDropUnits,
     exclusiveClothesCount,
     waitlistEntry,
     waitlistEntries,

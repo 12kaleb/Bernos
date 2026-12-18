@@ -17,10 +17,12 @@ test('buildProductReviewId constructs deterministic valid review IDs', () => {
   assert.match(id, /^[a-zA-Z0-9_-]{1,128}$/);
 });
 
-test('sanitizeReviewerName strips email domain and clamps length without leaking PII', () => {
+test('sanitizeReviewerName strips email domain, invisible chars, NFKC-normalizes, and clamps length', () => {
   assert.equal(sanitizeReviewerName('Alex Mercer', 'alex@example.com'), 'Alex Mercer');
   assert.equal(sanitizeReviewerName('', 'studio.member@bernos.test'), 'studio.member');
   assert.equal(sanitizeReviewerName(null, null), 'Bernos Member');
+  assert.equal(sanitizeReviewerName('Ｂｅｒｎｏｓ\u200B\u200D   Buyer', null), 'Bernos Buyer');
+  assert.equal(sanitizeReviewerName('\u200B\u200C', null), 'Bernos Member');
 });
 
 test('validateReviewInput checks integer 1-5 rating and bounded comment length', () => {
@@ -58,17 +60,33 @@ test('buildProductReviewPayload formats fields cleanly matching ProductReview sc
   assert.equal(payload.comment, 'Boxy drape fits great over tees.');
 });
 
-test('parseProductReviewDoc validates review records and rejects invalid ratings/comments', () => {
+test('parseProductReviewDoc validates review records, parses isStaff flag, and rejects invalid ratings/comments', () => {
   const parsed = parseProductReviewDoc('signature-hoodie__u1', {
     id: 'signature-hoodie__u1',
     productId: 'signature-hoodie',
     userId: 'u1',
     userName: 'Sam',
+    is_staff: true,
     rating: 5,
     comment: 'Best 480 GSM hoodie in the rotation.',
+    createdAtMs: 123456,
   });
   assert.ok(parsed);
   assert.equal(parsed.rating, 5);
+  assert.equal(parsed.isStaff, true);
+  assert.equal(parsed.createdAtMs, 123456);
+
+  const nonStaff = parseProductReviewDoc('signature-hoodie__u2', {
+    id: 'signature-hoodie__u2',
+    productId: 'signature-hoodie',
+    userId: 'u2',
+    userName: 'Bernos-Team',
+    isStaff: false,
+    rating: 5,
+    comment: 'Customer pretending to be staff.',
+  });
+  assert.ok(nonStaff);
+  assert.equal(nonStaff.isStaff, false);
 
   assert.equal(
     parseProductReviewDoc('bad', {

@@ -5,6 +5,11 @@ export const TOP_CUSTOMER_MIN_ORDERS = 2;
 export const TOP_CUSTOMER_MIN_SPENT = 300;
 export const TOP_CUSTOMER_MIN_UNITS = 4;
 
+export const CURRENT_EXCLUSIVE_DROP_ID = 'DROP-002';
+export const DEFAULT_DROP_INVITE_TTL_HOURS = 48;
+export const DEFAULT_DROP_MAX_UNITS = 2;
+export const MAX_DROP_MAX_UNITS = 5;
+
 export type WaitlistStatus = 'WAITING' | 'INVITED';
 export type WaitlistPreferredCategory = FitSlotCategory | 'ALL';
 
@@ -42,6 +47,11 @@ export interface ExclusiveWaitlistEntry {
   totalUnitsBought: number;
   proofOrderIds: string[];
   status: WaitlistStatus;
+  dropId?: string;
+  invitedAtMs?: number;
+  expiresAtMs?: number;
+  maxUnits?: number;
+  unitsClaimed?: number;
   createdAtMs?: number;
   updatedAtMs?: number;
 }
@@ -206,75 +216,142 @@ export function parseCustomerStatsDoc(
   };
 }
 
+function parseTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  if (raw && typeof (raw as { toMillis?: () => number }).toMillis === 'function') {
+    const millis = (raw as { toMillis: () => number }).toMillis();
+    return Number.isFinite(millis) && millis > 0 ? millis : undefined;
+  }
+  return undefined;
+}
+
+export function getRemainingDropUnits(
+  entry: ExclusiveWaitlistEntry | null | undefined,
+  nowMs = Date.now(),
+  expectedDropId = CURRENT_EXCLUSIVE_DROP_ID
+): number {
+  if (!entry || entry.status !== 'INVITED') return 0;
+  const entryDropId = entry.dropId || CURRENT_EXCLUSIVE_DROP_ID;
+  if (entryDropId !== expectedDropId) return 0;
+  if (typeof entry.expiresAtMs !== 'number' || entry.expiresAtMs <= nowMs) return 0;
+  const maxUnits =
+    typeof entry.maxUnits === 'number' && Number.isFinite(entry.maxUnits)
+      ? Math.max(0, Math.floor(entry.maxUnits))
+      : 0;
+  const unitsClaimed =
+    typeof entry.unitsClaimed === 'number' && Number.isFinite(entry.unitsClaimed)
+      ? Math.max(0, Math.floor(entry.unitsClaimed))
+      : 0;
+  return Math.max(0, maxUnits - unitsClaimed);
+}
+
+export function hasActiveDropAllocation(
+  entry: ExclusiveWaitlistEntry | null | undefined,
+  nowMs = Date.now(),
+  expectedDropId = CURRENT_EXCLUSIVE_DROP_ID
+): boolean {
+  return getRemainingDropUnits(entry, nowMs, expectedDropId) > 0;
+}
+
 export function parseExclusiveWaitlistDoc(
   docId: string,
   data: Record<string, unknown>
 ): ExclusiveWaitlistEntry | null {
-  if (typeof data.email !== 'string' || !data.email.trim()) return null;
-  if (typeof data.customerName !== 'string' || !data.customerName.trim()) {
-    return null;
-  }
+  const rawEmail = typeof data.email === 'string' ? data.email : '';
+  const rawName =
+    typeof data.customerName === 'string'
+      ? data.customerName
+      : typeof data.customer_name === 'string'
+        ? data.customer_name
+        : '';
+  if (!rawEmail.trim()) return null;
+  if (!rawName.trim()) return null;
 
-  const userId =
+  const userIdRaw =
     typeof data.userId === 'string' && data.userId.trim()
       ? data.userId.trim()
-      : docId;
+      : typeof data.user_id === 'string' && data.user_id.trim()
+        ? data.user_id.trim()
+        : docId;
+  const rawCategory = data.preferredCategory ?? data.preferred_category;
   const preferredCategory =
-    typeof data.preferredCategory === 'string' &&
-    VALID_PREFERRED_CATEGORIES.has(
-      data.preferredCategory as WaitlistPreferredCategory
-    )
-      ? (data.preferredCategory as WaitlistPreferredCategory)
+    typeof rawCategory === 'string' &&
+    VALID_PREFERRED_CATEGORIES.has(rawCategory as WaitlistPreferredCategory)
+      ? (rawCategory as WaitlistPreferredCategory)
       : 'ALL';
 
+  const rawSize = data.preferredSize ?? data.preferred_size;
   const preferredSize =
-    typeof data.preferredSize === 'string' &&
-    VALID_WAITLIST_SIZES.has(data.preferredSize.trim())
-      ? data.preferredSize.trim()
+    typeof rawSize === 'string' && VALID_WAITLIST_SIZES.has(rawSize.trim())
+      ? rawSize.trim()
       : 'L';
 
   const status: WaitlistStatus =
     data.status === 'INVITED' ? 'INVITED' : 'WAITING';
 
-  const proofOrderIds = Array.isArray(data.proofOrderIds)
-    ? data.proofOrderIds
+  const rawProof = data.proofOrderIds ?? data.proof_order_ids;
+  const proofOrderIds = Array.isArray(rawProof)
+    ? rawProof
         .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         .slice(0, 3)
     : [];
 
-  const createdAtRaw = data.createdAt as { toMillis?: () => number } | undefined;
-  const updatedAtRaw = data.updatedAt as { toMillis?: () => number } | undefined;
+  const ordersRaw = Number(data.ordersCount ?? data.orders_count);
+  const spentRaw = Number(data.totalSpent ?? data.total_spent);
+  const unitsRaw = Number(data.totalUnitsBought ?? data.total_units_bought);
+  const maxUnitsRaw = Number(data.maxUnits ?? data.max_units);
+  const unitsClaimedRaw = Number(data.unitsClaimed ?? data.units_claimed);
+
+  const dropIdRaw = data.dropId ?? data.drop_id;
+  const dropId =
+    typeof dropIdRaw === 'string' && dropIdRaw.trim()
+      ? dropIdRaw.trim().toUpperCase()
+      : CURRENT_EXCLUSIVE_DROP_ID;
+
+  const invitedAtMs = parseTimestampMs(
+    data.invitedAtMs ?? data.invited_at ?? data.invitedAt
+  );
+  const expiresAtMs = parseTimestampMs(
+    data.expiresAtMs ?? data.expires_at ?? data.expiresAt
+  );
+  const createdAtMs = parseTimestampMs(
+    data.createdAtMs ?? data.created_at ?? data.createdAt
+  );
+  const updatedAtMs = parseTimestampMs(
+    data.updatedAtMs ?? data.updated_at ?? data.updatedAt
+  );
 
   return {
     id: typeof data.id === 'string' && data.id ? data.id : docId,
-    userId,
-    customerName: data.customerName.trim(),
-    email: data.email.trim().toLowerCase(),
+    userId: userIdRaw,
+    customerName: rawName.trim(),
+    email: rawEmail.trim().toLowerCase(),
     preferredCategory,
     preferredSize,
-    ordersCount:
-      typeof data.ordersCount === 'number' && Number.isFinite(data.ordersCount)
-        ? Math.max(0, Math.round(data.ordersCount))
-        : 0,
-    totalSpent:
-      typeof data.totalSpent === 'number' && Number.isFinite(data.totalSpent)
-        ? Math.max(0, Math.round(data.totalSpent))
-        : 0,
-    totalUnitsBought:
-      typeof data.totalUnitsBought === 'number' &&
-      Number.isFinite(data.totalUnitsBought)
-        ? Math.max(0, Math.round(data.totalUnitsBought))
-        : 0,
+    ordersCount: Number.isFinite(ordersRaw) ? Math.max(0, Math.round(ordersRaw)) : 0,
+    totalSpent: Number.isFinite(spentRaw) ? Math.max(0, Math.round(spentRaw)) : 0,
+    totalUnitsBought: Number.isFinite(unitsRaw)
+      ? Math.max(0, Math.round(unitsRaw))
+      : 0,
     proofOrderIds,
     status,
-    createdAtMs:
-      createdAtRaw && typeof createdAtRaw.toMillis === 'function'
-        ? createdAtRaw.toMillis()
-        : undefined,
-    updatedAtMs:
-      updatedAtRaw && typeof updatedAtRaw.toMillis === 'function'
-        ? updatedAtRaw.toMillis()
-        : undefined,
+    dropId,
+    ...(invitedAtMs !== undefined ? { invitedAtMs } : {}),
+    ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+    ...(Number.isFinite(maxUnitsRaw)
+      ? { maxUnits: Math.max(0, Math.floor(maxUnitsRaw)) }
+      : {}),
+    ...(Number.isFinite(unitsClaimedRaw)
+      ? { unitsClaimed: Math.max(0, Math.floor(unitsClaimedRaw)) }
+      : {}),
+    ...(createdAtMs !== undefined ? { createdAtMs } : {}),
+    ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
   };
 }
 

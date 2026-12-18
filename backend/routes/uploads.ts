@@ -1,11 +1,9 @@
 import express, { Router } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import { appendAuditRepo } from '../services/repo.ts';
 import { sanitizeShortText } from '../services/utils.ts';
 import {
-  appendAuditLog,
-  loadBackendState,
   resolveSafeUploadPath,
-  saveBackendState,
   saveUploadedImageFromDataUrl,
 } from '../store.ts';
 
@@ -19,7 +17,7 @@ export function createUploadsRouter(
     '/uploads',
     express.json({ limit: '8mb' }),
     requireAdminAuth,
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
       if (!dataUrl) {
         res.status(400).json({ error: 'Image dataUrl payload is required.' });
@@ -27,15 +25,13 @@ export function createUploadsRouter(
       }
       try {
         const uploaded = saveUploadedImageFromDataUrl(dataUrl);
-        const state = loadBackendState();
-        appendAuditLog(state, {
+        await appendAuditRepo({
           action: 'MEDIA_UPLOADED',
           actorUid: req.caller?.uid ?? 'admin',
           actorLabel: req.caller?.email || req.caller?.uid || 'admin',
           targetId: uploaded.filename,
           summary: `Uploaded ${uploaded.filename} (${Math.round(uploaded.bytes / 1024)} KB)`,
         });
-        saveBackendState(state);
         res.status(201).json(uploaded);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'UPLOAD_FAILED';

@@ -1,27 +1,50 @@
 import { Router } from 'express';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { computeCallerTopCustomerMetrics } from '../services/exclusive.ts';
-import { sanitizeShortText } from '../services/utils.ts';
 import {
-  appendAuditLog,
-  loadBackendState,
-  saveBackendStateStrictly,
-  type ServerWaitlistEntry,
-} from '../store.ts';
+  computeCallerTopCustomerMetrics,
+  CURRENT_EXCLUSIVE_DROP_ID,
+  DEFAULT_DROP_INVITE_TTL_HOURS,
+  DEFAULT_DROP_MAX_UNITS,
+  MAX_DROP_MAX_UNITS,
+} from '../services/exclusive.ts';
+import {
+  appendAuditRepo,
+  deleteWaitlistByUserIdRepo,
+  findWaitlistByUserIdRepo,
+  listOrdersRepo,
+  listWaitlistRepo,
+  upsertWaitlistEntryRepo,
+} from '../services/repo.ts';
+import { sanitizeShortText } from '../services/utils.ts';
+import type { ServerWaitlistEntry } from '../store.ts';
 
 const VALID_PREFERRED_CATEGORIES = new Set(['ALL', 'OUTERWEAR', 'TOPS', 'BOTTOMS']);
 const VALID_WAITLIST_SIZES = new Set(['S', 'M', 'L', 'XL', '28', '30', '32', '34']);
+
+function clampInviteTtlHours(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_DROP_INVITE_TTL_HOURS;
+  return Math.max(1, Math.min(720, Math.round(n)));
+}
+
+function clampInviteMaxUnits(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_DROP_MAX_UNITS;
+  return Math.max(1, Math.min(MAX_DROP_MAX_UNITS, Math.round(n)));
+}
 
 export function createWaitlistRouter(
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>
 ) {
   const router = Router();
 
-  router.get('/waitlist/me', auth.requireStrictVerifiedAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/waitlist/me', auth.requireStrictVerifiedAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
-    const metrics = computeCallerTopCustomerMetrics(state.orders, caller.uid);
-    const entry = state.waitlist.find((item) => item.userId === caller.uid) ?? null;
+    const [orders, entry] = await Promise.all([
+      listOrdersRepo({ buyerUid: caller.uid }),
+      findWaitlistByUserIdRepo(caller.uid),
+    ]);
+    const metrics = computeCallerTopCustomerMetrics(orders, caller.uid);
 
     res.json({
       eligibility: {
@@ -40,8 +63,11 @@ export function createWaitlistRouter(
     auth.requireStrictVerifiedAuth,
     async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
-      const state = loadBackendState();
-      const metrics = computeCallerTopCustomerMetrics(state.orders, caller.uid);
+      const [orders, existing] = await Promise.all([
+        listOrdersRepo({ buyerUid: caller.uid }),
+        findWaitlistByUserIdRepo(caller.uid),
+      ]);
+      const metrics = computeCallerTopCustomerMetrics(orders, caller.uid);
 
       if (!metrics.isEligible) {
         res.status(403).json({
@@ -68,8 +94,7 @@ export function createWaitlistRouter(
       ).toLowerCase();
 
       const now = Date.now();
-      const existingIdx = state.waitlist.findIndex((item) => item.userId === caller.uid);
-      const existing = existingIdx >= 0 ? state.waitlist[existingIdx]! : undefined;
+      const keepInvited = existing?.status === 'INVITED';
 
       const entry: ServerWaitlistEntry = {
         id: caller.uid,
@@ -82,27 +107,26 @@ export function createWaitlistRouter(
         totalSpent: metrics.totalSpent,
         totalUnitsBought: metrics.totalUnitsBought,
         proofOrderIds: metrics.proofOrderIds,
-        status: existing?.status === 'INVITED' ? 'INVITED' : 'WAITING',
+        status: keepInvited ? 'INVITED' : 'WAITING',
+        dropId: existing?.dropId ?? CURRENT_EXCLUSIVE_DROP_ID,
+        ...(keepInvited && existing?.invitedAtMs ? { invitedAtMs: existing.invitedAtMs } : {}),
+        ...(keepInvited && existing?.expiresAtMs ? { expiresAtMs: existing.expiresAtMs } : {}),
+        maxUnits: keepInvited ? (existing?.maxUnits ?? DEFAULT_DROP_MAX_UNITS) : 0,
+        unitsClaimed: existing?.unitsClaimed ?? 0,
         createdAtMs: existing?.createdAtMs ?? now,
         updatedAtMs: now,
       };
 
-      if (existingIdx >= 0) {
-        state.waitlist[existingIdx] = entry;
-      } else {
-        state.waitlist.unshift(entry);
-      }
-
-      appendAuditLog(state, {
+      await upsertWaitlistEntryRepo(entry);
+      await appendAuditRepo({
         action: 'WAITLIST_JOINED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.phoneNumber || caller.uid,
         targetId: caller.uid,
-        summary: `Joined Drop 002 waitlist (${entry.preferredCategory} · size ${entry.preferredSize})`,
+        summary: `Joined ${entry.dropId || CURRENT_EXCLUSIVE_DROP_ID} waitlist (${entry.preferredCategory} · size ${entry.preferredSize})`,
       });
-      await saveBackendStateStrictly(state);
 
-      res.status(existingIdx >= 0 ? 200 : 201).json({ entry });
+      res.status(existing ? 200 : 201).json({ entry });
     }
   );
 
@@ -111,26 +135,23 @@ export function createWaitlistRouter(
     auth.requireStrictVerifiedAuth,
     async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
-      const state = loadBackendState();
-      const prevLen = state.waitlist.length;
-      state.waitlist = state.waitlist.filter((item) => item.userId !== caller.uid);
-      if (state.waitlist.length !== prevLen) {
-        appendAuditLog(state, {
+      const removed = await deleteWaitlistByUserIdRepo(caller.uid);
+      if (removed) {
+        await appendAuditRepo({
           action: 'WAITLIST_LEFT',
           actorUid: caller.uid,
           actorLabel: caller.email || caller.phoneNumber || caller.uid,
           targetId: caller.uid,
-          summary: 'Removed Drop 002 waitlist request',
+          summary: `Removed ${CURRENT_EXCLUSIVE_DROP_ID} waitlist request`,
         });
-        await saveBackendStateStrictly(state);
       }
       res.json({ ok: true });
     }
   );
 
-  router.get('/admin/waitlist', auth.requireAdminAuth, (_req: AuthenticatedRequest, res) => {
-    const state = loadBackendState();
-    res.json({ entries: state.waitlist });
+  router.get('/admin/waitlist', auth.requireAdminAuth, async (_req: AuthenticatedRequest, res) => {
+    const entries = await listWaitlistRepo();
+    res.json({ entries });
   });
 
   router.patch(
@@ -149,28 +170,54 @@ export function createWaitlistRouter(
         res.status(400).json({ error: 'Invalid waitlist userId or status.' });
         return;
       }
-      const state = loadBackendState();
-      const idx = state.waitlist.findIndex(
-        (item) => item.userId === userId || item.id === userId
-      );
-      if (idx < 0) {
+
+      const existing = await findWaitlistByUserIdRepo(userId);
+      if (!existing) {
         res.status(404).json({ error: 'Waitlist entry not found.' });
         return;
       }
-      const updated: ServerWaitlistEntry = {
-        ...state.waitlist[idx]!,
-        status: nextStatus,
-        updatedAtMs: Date.now(),
-      };
-      state.waitlist[idx] = updated;
-      appendAuditLog(state, {
+
+      const now = Date.now();
+      const dropId =
+        sanitizeShortText(req.body?.dropId, 32).toUpperCase() ||
+        existing.dropId ||
+        CURRENT_EXCLUSIVE_DROP_ID;
+
+      let updated: ServerWaitlistEntry;
+      if (nextStatus === 'INVITED') {
+        const ttlHours = clampInviteTtlHours(req.body?.expiresInHours);
+        const maxUnits = clampInviteMaxUnits(req.body?.maxUnits);
+        updated = {
+          ...existing,
+          status: 'INVITED',
+          dropId,
+          invitedAtMs: existing.invitedAtMs ?? now,
+          expiresAtMs: now + ttlHours * 60 * 60 * 1000,
+          maxUnits,
+          unitsClaimed: existing.unitsClaimed ?? 0,
+          updatedAtMs: now,
+        };
+      } else {
+        updated = {
+          ...existing,
+          status: 'WAITING',
+          dropId,
+          maxUnits: 0,
+          unitsClaimed: existing.unitsClaimed ?? 0,
+          updatedAtMs: now,
+        };
+        delete updated.invitedAtMs;
+        delete updated.expiresAtMs;
+      }
+
+      await upsertWaitlistEntryRepo(updated);
+      await appendAuditRepo({
         action: 'WAITLIST_STATUS_UPDATED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
         targetId: updated.userId,
-        summary: `Set ${updated.customerName} waitlist status to ${nextStatus}`,
+        summary: `Set ${updated.customerName} waitlist status to ${nextStatus} (${dropId}${nextStatus === 'INVITED' ? `, ${updated.maxUnits} unit cap` : ''})`,
       });
-      await saveBackendStateStrictly(state);
       res.json({ entry: updated });
     }
   );
@@ -180,29 +227,58 @@ export function createWaitlistRouter(
     auth.requireAdminAuth,
     async (req: AuthenticatedRequest, res) => {
       const caller = req.caller!;
-      const state = loadBackendState();
+      const entries = await listWaitlistRepo();
       const now = Date.now();
-      let invitedCount = 0;
-      state.waitlist = state.waitlist.map((entry) => {
-        if (entry.status !== 'WAITING') return entry;
-        invitedCount += 1;
-        return {
-          ...entry,
+      const dropId =
+        sanitizeShortText(req.body?.dropId, 32).toUpperCase() || CURRENT_EXCLUSIVE_DROP_ID;
+      const ttlHours = clampInviteTtlHours(req.body?.expiresInHours);
+      const maxUnits = clampInviteMaxUnits(req.body?.maxUnits);
+      const rawLimit = Number(req.body?.limit);
+      const limit =
+        Number.isFinite(rawLimit) && rawLimit > 0
+          ? Math.min(500, Math.round(rawLimit))
+          : entries.length;
+
+      // Sort WAITING queue by lifetime spend desc, orders desc, then earliest join asc so Top-N is deterministic
+      const waitingSorted = entries
+        .filter((e) => e.status === 'WAITING')
+        .sort((a, b) => {
+          if (b.totalSpent !== a.totalSpent) return b.totalSpent - a.totalSpent;
+          if (b.ordersCount !== a.ordersCount) return b.ordersCount - a.ordersCount;
+          return a.createdAtMs - b.createdAtMs;
+        })
+        .slice(0, limit);
+
+      const expiresAtMs = now + ttlHours * 60 * 60 * 1000;
+      const updatedMap = new Map<string, ServerWaitlistEntry>();
+      for (const candidate of waitingSorted) {
+        const nextEntry: ServerWaitlistEntry = {
+          ...candidate,
           status: 'INVITED',
+          dropId,
+          invitedAtMs: candidate.invitedAtMs ?? now,
+          expiresAtMs,
+          maxUnits,
+          unitsClaimed: candidate.unitsClaimed ?? 0,
           updatedAtMs: now,
         };
-      });
+        await upsertWaitlistEntryRepo(nextEntry);
+        updatedMap.set(nextEntry.userId, nextEntry);
+      }
+
+      const invitedCount = updatedMap.size;
       if (invitedCount > 0) {
-        appendAuditLog(state, {
+        await appendAuditRepo({
           action: 'WAITLIST_INVITE_ALL',
           actorUid: caller.uid,
           actorLabel: caller.email || caller.uid,
           targetId: 'waitlist',
-          summary: `Invited ${invitedCount} waiting Top Customer(s) to Drop 002`,
+          summary: `Invited ${invitedCount} Top Customer(s) to ${dropId} (${maxUnits} unit cap, ${ttlHours}h window)`,
         });
-        await saveBackendStateStrictly(state);
       }
-      res.json({ invitedCount, entries: state.waitlist });
+
+      const merged = entries.map((e) => updatedMap.get(e.userId) ?? e);
+      res.json({ invitedCount, entries: merged });
     }
   );
 

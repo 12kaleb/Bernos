@@ -27,6 +27,7 @@ export interface CartDrawerProps {
   authUser?: BernosAuthUser | null;
   statsMap?: Record<string, ProductStatsRecord>;
   hasExclusiveAccess?: boolean;
+  remainingDropUnits?: number;
   ordersCount?: number;
   onOpenAuth?: () => void;
   onOpenOrderHistory?: () => void;
@@ -57,6 +58,7 @@ export function CartDrawer({
   authUser = null,
   statsMap = {},
   hasExclusiveAccess = true,
+  remainingDropUnits,
   ordersCount = 0,
   onOpenAuth,
   onOpenOrderHistory,
@@ -79,6 +81,7 @@ export function CartDrawer({
     authUser,
     statsMap,
     hasExclusiveAccess,
+    remainingDropUnits,
     onOpenAuth,
     onOrderRecorded,
     onRemoveItem,
@@ -199,6 +202,7 @@ export function CartDrawer({
                 totals={checkout.totals}
                 statsMap={statsMap}
                 hasExclusiveAccess={hasExclusiveAccess}
+                remainingDropUnits={remainingDropUnits}
                 isVerifiedMember={checkout.isVerifiedMember}
                 ordersCount={ordersCount}
                 fulfillmentType={checkout.fulfillmentType}

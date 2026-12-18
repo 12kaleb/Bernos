@@ -22,34 +22,46 @@ import {
 } from '../services/orderRules.ts';
 import { runPaymentReconciliation } from '../services/reconciliation.ts';
 import {
-  getCallerBranchId,
-  orderBelongsToBranch,
-  resolveBranchInfo,
-  sanitizeBranchId,
-} from '../services/shops.ts';
-import {
-  getAllProductStockSnapshot,
-  reserveAndDecrementStock,
-  updateProductStockLevel,
-} from '../services/stock.ts';
-import { isSupabaseBackendConfigured } from '../services/supabase.ts';
-import { commitOrderViaSupabaseRpc } from '../services/supabaseStore.ts';
+  appendAuditRepo,
+  commitAtomicOrderRepo,
+  deleteInProgressIdempotencyRepo,
+  findIdempotencyRepo,
+  findOrderByIdempotencyKeyRepo,
+  findOrderByIdOrNumberRepo,
+  findOrderByNumberCaseInsensitiveRepo,
+  findOrderByVerificationOrNumberRepo,
+  findWaitlistByUserIdRepo,
+  getAllProductStockSnapshotRepo,
+  listAuditLogsRepo,
+  listOpenCodOrdersRepo,
+  listOrdersRepo,
+  resolveBranchInfoRepo,
+  updateProductStockLevelRepo,
+  upsertIdempotencyRepo,
+  upsertOrderRepo,
+} from '../services/repo.ts';
+import { getCallerBranchId, orderBelongsToBranch, sanitizeBranchId } from '../services/shops.ts';
 import {
   resolveExtraCatalogProducts,
   resolvePublicOrigin,
   sanitizeShortText,
 } from '../services/utils.ts';
 import {
-  appendAuditLog,
   DEFAULT_BACKEND_SHOP_ID,
   formatOrdersToCsv,
   isValidOrderStatusValue,
-  loadBackendState,
-  saveBackendStateLocally,
-  saveBackendStateStrictly,
   type ServerOrderRecord,
   type ServerOrderStatus,
 } from '../store.ts';
+
+async function generateUniqueOrderNumber(): Promise<string> {
+  for (let i = 0; i < 4; i++) {
+    const candidate = generateServerOrderNumber(new Set());
+    const collision = await findOrderByNumberCaseInsensitiveRepo(candidate);
+    if (!collision) return candidate;
+  }
+  return generateServerOrderNumber(new Set());
+}
 
 export function createOrdersRouter(params: {
   auth: ReturnType<typeof import('../middleware/auth.ts').createAuthMiddleware>;
@@ -60,10 +72,9 @@ export function createOrdersRouter(params: {
   const { auth, orderTrackLimiter, guestOrderLimiter, disableEmailSend } = params;
   const router = Router();
 
-  // Authoritative Server Inventory Read / Adjustment
-  router.get('/catalog/stock', (_req, res) => {
-    const state = loadBackendState();
-    res.json({ stock: getAllProductStockSnapshot(state) });
+  router.get('/catalog/stock', async (_req, res) => {
+    const stock = await getAllProductStockSnapshotRepo();
+    res.json({ stock });
   });
 
   router.patch(
@@ -79,8 +90,7 @@ export function createOrdersRouter(params: {
 
       const rawStock = req.body?.stock;
       const rawSizeStock = req.body?.sizeStock;
-      const state = loadBackendState();
-      const updated = updateProductStockLevel(state, productId, {
+      const updated = await updateProductStockLevelRepo(productId, {
         stock: typeof rawStock === 'number' ? rawStock : undefined,
         sizeStock:
           rawSizeStock && typeof rawSizeStock === 'object' && !Array.isArray(rawSizeStock)
@@ -88,7 +98,7 @@ export function createOrdersRouter(params: {
             : undefined,
       });
 
-      appendAuditLog(state, {
+      await appendAuditRepo({
         action: 'STOCK_UPDATED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
@@ -96,16 +106,11 @@ export function createOrdersRouter(params: {
         branchId: caller.isRootAdmin ? undefined : getCallerBranchId(caller),
         summary: `Updated inventory stock for ${productId} -> ${updated.stock} unit(s)`,
       });
-      await saveBackendStateStrictly(state);
 
       res.json({ productId, entry: updated });
     }
   );
 
-  // Authoritative Cash-on-Delivery Order Creation:
-  // - Requires Idempotency-Key and reserves lock synchronously before any await
-  // - Never trusts client prices, totals, lineTotal, paymentStatus, IDs, or codes
-  // - Never leaks verificationCode or PII on 409 idempotent duplicate responses
   router.post(
     '/orders',
     guestOrderLimiter,
@@ -159,8 +164,7 @@ export function createOrdersRouter(params: {
         return;
       }
 
-      const state = loadBackendState();
-      const branchInfo = resolveBranchInfo(state, body.branchId, true);
+      const branchInfo = await resolveBranchInfoRepo(body.branchId, true);
       const quote = resolveServerDeliveryQuote({
         fulfillmentType,
         shopCoordinates: branchInfo.coordinates,
@@ -175,9 +179,7 @@ export function createOrdersRouter(params: {
         return;
       }
 
-      const existingIdemp = state.idempotencyRecords.find(
-        (rec) => rec.key === rawIdempotencyKey && rec.route === 'cod'
-      );
+      const existingIdemp = await findIdempotencyRepo(rawIdempotencyKey, 'cod');
       if (existingIdemp?.status === 'IN_PROGRESS') {
         res.status(409).json({
           code: 'CHECKOUT_IN_PROGRESS',
@@ -186,11 +188,9 @@ export function createOrdersRouter(params: {
         return;
       }
 
-      const dupOrder =
-        (existingIdemp
-          ? state.orders.find((o) => o.id === existingIdemp.orderId)
-          : undefined) ??
-        state.orders.find((o) => o.idempotencyKey === rawIdempotencyKey);
+      const dupOrder = existingIdemp
+        ? await findOrderByIdOrNumberRepo(existingIdemp.orderId)
+        : await findOrderByIdempotencyKeyRepo(rawIdempotencyKey);
       if (dupOrder) {
         const canView = canCallerViewIdempotentOrder(dupOrder, req.caller, email);
         res.status(409).json({
@@ -202,7 +202,7 @@ export function createOrdersRouter(params: {
       }
 
       if (typeof body.id === 'string' && body.id.trim()) {
-        const collision = state.orders.some((o) => o.id === body.id.trim());
+        const collision = await findOrderByIdOrNumberRepo(body.id.trim());
         if (collision) {
           res.status(409).json({ error: 'Order ID already exists.' });
           return;
@@ -213,10 +213,10 @@ export function createOrdersRouter(params: {
       const isVerifiedCaller = Boolean(caller?.isVerified);
       const buyerUid = isVerifiedCaller && caller ? caller.uid : 'guest-web';
 
-      // Guest COD abuse protections: valid phone required + open COD caps per phone & address
       if (!isVerifiedCaller) {
+        const openCodOrders = await listOpenCodOrdersRepo();
         const abuseCheck = checkGuestCodAbuseLimits(
-          state.orders,
+          openCodOrders,
           customerPhone,
           shippingAddress
         );
@@ -226,10 +226,9 @@ export function createOrdersRouter(params: {
         }
       }
 
-      // Reserve idempotency lock synchronously BEFORE any await
       const lockCreatedAt = Date.now();
       const orderId = generateServerOrderId();
-      state.idempotencyRecords.unshift({
+      await upsertIdempotencyRepo({
         key: rawIdempotencyKey,
         route: 'cod',
         orderId,
@@ -239,10 +238,6 @@ export function createOrdersRouter(params: {
         updatedAtMs: lockCreatedAt,
         status: 'IN_PROGRESS',
       });
-      if (state.idempotencyRecords.length > 500) {
-        state.idempotencyRecords.length = 500;
-      }
-      saveBackendStateLocally(state);
 
       let orderCommitted = false;
       try {
@@ -277,7 +272,6 @@ export function createOrdersRouter(params: {
           return;
         }
 
-        const freshState = loadBackendState();
         const exclusiveProducts = findExclusiveProductsInOrder(rawItems, extraProducts);
         let callerForExclusive = caller;
         if (exclusiveProducts.length > 0 && req.headers.authorization) {
@@ -291,8 +285,13 @@ export function createOrdersRouter(params: {
           }
           callerForExclusive = strictCaller;
         }
+
+        const waitlistEntry =
+          callerForExclusive?.isVerified
+            ? await findWaitlistByUserIdRepo(callerForExclusive.uid)
+            : null;
         const exclusiveCheck = checkExclusiveOrderAccess({
-          state: freshState,
+          waitlistEntry,
           caller: callerForExclusive,
           rawItems,
           extraProducts,
@@ -312,10 +311,8 @@ export function createOrdersRouter(params: {
           quantity: item.quantity,
         }));
 
-        const existingNumbers = new Set(freshState.orders.map((o) => o.orderNumber));
-        const existingCodes = new Set(freshState.orders.map((o) => o.verificationCode));
-        const orderNumber = generateServerOrderNumber(existingNumbers);
-        const verificationCode = generateServerVerificationCode(existingCodes);
+        const orderNumber = await generateUniqueOrderNumber();
+        const verificationCode = generateServerVerificationCode(new Set());
 
         const now = Date.now();
         const initialStatus: ServerOrderStatus = isVerifiedCaller
@@ -354,6 +351,9 @@ export function createOrdersRouter(params: {
           total: pricing.total,
           currency: 'USD',
           ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
+          ...(exclusiveCheck.exclusiveClaim
+            ? { exclusiveClaim: exclusiveCheck.exclusiveClaim }
+            : {}),
           items: pricing.items,
           status: initialStatus,
           createdAtMs: now,
@@ -362,81 +362,74 @@ export function createOrdersRouter(params: {
           idempotencyKey: rawIdempotencyKey,
         };
 
-        const auditEntry = appendAuditLog(freshState, {
-          action: 'ORDER_CREATED',
-          actorUid: record.buyerUid,
-          actorLabel: isVerifiedCaller
-            ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
-            : `Guest (${customerName})`,
-          targetId: record.orderNumber,
-          branchId: branchInfo.branchId,
-          summary: `${record.orderNumber} · [${branchInfo.branchName}] · ${record.fulfillmentType} · ${record.status} · Goods $${record.total.toFixed(2)}${record.driverDeliveryFee > 0 ? ` + Driver $${record.driverDeliveryFee.toFixed(2)}` : ''}`,
-        });
-
-        if (isSupabaseBackendConfigured()) {
-          let rpcOutcome;
-          try {
-            rpcOutcome = await commitOrderViaSupabaseRpc({
-              idempotencyKey: rawIdempotencyKey,
-              route: 'cod',
-              idempotencyStatus: 'COMPLETED',
-              order: record,
-              lines: reservationLines,
-              extraProducts,
-              auditEntry,
-            });
-          } catch {
-            // Undo uncommitted audit log from memory before exiting with 503
-            freshState.auditLogs = freshState.auditLogs.filter((a) => a.id !== auditEntry.id);
-            res.status(503).json({
-              code: 'DATABASE_TX_UNAVAILABLE',
-              error: 'Order database transaction unavailable. Please retry in a moment.',
-            });
-            return;
-          }
-          if (rpcOutcome.ok === false) {
-            freshState.auditLogs = freshState.auditLogs.filter((a) => a.id !== auditEntry.id);
-            if (rpcOutcome.code === 'INSUFFICIENT_STOCK') {
-              res.status(409).json({
-                error: `Insufficient stock for ${rpcOutcome.productId}: requested ${rpcOutcome.requested}, ${rpcOutcome.available} remaining.`,
-              });
-              return;
-            }
-            if (rpcOutcome.code === 'DUPLICATE_ORDER_SUBMISSION') {
-              res.status(409).json({
-                code: 'DUPLICATE_ORDER_SUBMISSION',
-                error: 'Duplicate order submission detected for this Idempotency-Key.',
-              });
-              return;
-            }
-            res.status(500).json({
-              code: 'ORDER_PERSISTENCE_FAILED',
-              error: 'Could not commit order to PostgreSQL.',
-            });
-            return;
-          }
-        }
-
-        const stockCheck = reserveAndDecrementStock(freshState, reservationLines, extraProducts);
-        if (stockCheck.ok === false) {
-          freshState.auditLogs = freshState.auditLogs.filter((a) => a.id !== auditEntry.id);
-          res.status(409).json({
-            error: `Insufficient stock for ${stockCheck.productId}: requested ${stockCheck.requested}, ${stockCheck.available} remaining.`,
+        let rpcOutcome;
+        try {
+          rpcOutcome = await commitAtomicOrderRepo({
+            idempotencyKey: rawIdempotencyKey,
+            route: 'cod',
+            idempotencyStatus: 'COMPLETED',
+            order: record,
+            lines: reservationLines,
+            extraProducts,
+            exclusiveClaim: exclusiveCheck.exclusiveClaim ?? null,
+            auditEntry: {
+              action: 'ORDER_CREATED',
+              actorUid: record.buyerUid,
+              actorLabel: isVerifiedCaller
+                ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
+                : `Guest (${customerName})`,
+              targetId: record.orderNumber,
+              branchId: branchInfo.branchId,
+              summary: `${record.orderNumber} · [${branchInfo.branchName}] · ${record.fulfillmentType} · ${record.status} · Goods $${record.total.toFixed(2)}${record.driverDeliveryFee > 0 ? ` + Driver $${record.driverDeliveryFee.toFixed(2)}` : ''}`,
+            },
+          });
+        } catch {
+          res.status(503).json({
+            code: 'DATABASE_TX_UNAVAILABLE',
+            error: 'Order database transaction unavailable. Please retry in a moment.',
           });
           return;
         }
 
-        freshState.orders.unshift(record);
-        const idRec = freshState.idempotencyRecords.find(
-          (rec) => rec.key === rawIdempotencyKey && rec.route === 'cod' && rec.orderId === orderId
-        );
-        if (idRec) {
-          idRec.status = 'COMPLETED';
-          idRec.updatedAtMs = now;
+        if (rpcOutcome.ok === false) {
+          if (rpcOutcome.code === 'INSUFFICIENT_STOCK') {
+            res.status(409).json({
+              error: `Insufficient stock for ${rpcOutcome.productId}: requested ${rpcOutcome.requested}, ${rpcOutcome.available} remaining.`,
+            });
+            return;
+          }
+          if (rpcOutcome.code === 'DUPLICATE_ORDER_SUBMISSION') {
+            res.status(409).json({
+              code: 'DUPLICATE_ORDER_SUBMISSION',
+              error: 'Duplicate order submission detected for this Idempotency-Key.',
+            });
+            return;
+          }
+          if (
+            rpcOutcome.code === 'EXCLUSIVE_ACCESS_REQUIRED' ||
+            rpcOutcome.code === 'EXCLUSIVE_INVITE_EXPIRED' ||
+            rpcOutcome.code === 'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+          ) {
+            res.status(403).json({
+              code: rpcOutcome.code,
+              productIds: exclusiveProducts.map((p) => p.id),
+              error:
+                rpcOutcome.code === 'EXCLUSIVE_INVITE_EXPIRED'
+                  ? 'Your exclusive drop invitation has expired.'
+                  : rpcOutcome.code === 'EXCLUSIVE_ALLOCATION_EXHAUSTED'
+                    ? 'Your Drop 002 allocation quota has been reached.'
+                    : 'An active Drop 002 waitlist invitation is required for exclusive items.',
+            });
+            return;
+          }
+          res.status(500).json({
+            code: 'ORDER_PERSISTENCE_FAILED',
+            error: 'Could not commit order to PostgreSQL.',
+          });
+          return;
         }
-        orderCommitted = true;
 
-        saveBackendStateLocally(freshState);
+        orderCommitted = true;
 
         void sendOrderConfirmationEmail({
           order: record,
@@ -447,25 +440,13 @@ export function createOrdersRouter(params: {
         res.status(201).json({ order: record });
       } finally {
         if (!orderCommitted) {
-          const rollbackState = loadBackendState();
-          const idx = rollbackState.idempotencyRecords.findIndex(
-            (rec) =>
-              rec.key === rawIdempotencyKey &&
-              rec.route === 'cod' &&
-              rec.orderId === orderId &&
-              rec.status === 'IN_PROGRESS'
-          );
-          if (idx >= 0) {
-            rollbackState.idempotencyRecords.splice(idx, 1);
-            saveBackendStateLocally(rollbackState);
-          }
+          await deleteInProgressIdempotencyRepo(rawIdempotencyKey, 'cod', orderId).catch(() => {});
         }
       }
     }
   );
 
-  // Rate-limited public tracker requiring BOTH Order # and Verification Code
-  router.get('/orders/track', orderTrackLimiter, (req, res) => {
+  router.get('/orders/track', orderTrackLimiter, async (req, res) => {
     const orderNumber = sanitizeShortText(req.query.orderNumber, 32).toUpperCase();
     const code = sanitizeShortText(req.query.code, 24)
       .toUpperCase()
@@ -478,13 +459,8 @@ export function createOrdersRouter(params: {
       return;
     }
 
-    const state = loadBackendState();
-    const matched = state.orders.find(
-      (item) =>
-        item.orderNumber.toUpperCase() === orderNumber &&
-        item.verificationCode.toUpperCase() === code
-    );
-    if (!matched) {
+    const matched = await findOrderByNumberCaseInsensitiveRepo(orderNumber);
+    if (!matched || matched.verificationCode.toUpperCase() !== code) {
       res.status(404).json({
         error: 'No order matched that Order # and Verification Code combination.',
       });
@@ -494,14 +470,12 @@ export function createOrdersRouter(params: {
     res.json({ order: buildPublicOrderView(matched) });
   });
 
-  router.get('/orders/mine', auth.requireVerifiedAuth, (req: AuthenticatedRequest, res) => {
-    const state = loadBackendState();
+  router.get('/orders/mine', auth.requireVerifiedAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.caller?.uid;
-    const owned = state.orders.filter((item) => item.buyerUid === uid);
+    const owned = uid ? await listOrdersRepo({ buyerUid: uid }) : [];
     res.json({ orders: owned });
   });
 
-  // Cancel & Refund/Void + Real Inventory Restock
   router.post(
     '/orders/:id/cancel',
     auth.requireVerifiedAuth,
@@ -509,10 +483,7 @@ export function createOrdersRouter(params: {
       const orderId = sanitizeShortText(req.params.id, 100);
       const reason = sanitizeShortText(req.body?.reason, 200) || 'Cancelled by request';
       const caller = req.caller!;
-      const state = loadBackendState();
-      const target = state.orders.find(
-        (item) => item.id === orderId || item.orderNumber === orderId
-      );
+      const target = await findOrderByIdOrNumberRepo(orderId);
       if (!target) {
         res.status(404).json({ error: 'Order record not found on server.' });
         return;
@@ -553,8 +524,8 @@ export function createOrdersRouter(params: {
       }
 
       const outcome = await cancelAndRefundOrder({
-        state,
-        orderIdOrNumber: orderId,
+        orderIdOrNumber: target.id,
+        targetOrder: target,
         actorUid: caller.uid,
         actorLabel: caller.email || caller.phoneNumber || caller.uid,
         reason,
@@ -572,7 +543,7 @@ export function createOrdersRouter(params: {
     }
   );
 
-  router.get('/team/orders/lookup', auth.requireTeamAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/team/orders/lookup', auth.requireTeamAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
     const rawCode = sanitizeShortText(req.query.code, 32)
       .toUpperCase()
@@ -586,18 +557,7 @@ export function createOrdersRouter(params: {
     const bare = rawCode.replace(/^BRN-/, '');
     const prefixed = rawCode.startsWith('BRN-') ? rawCode : `BRN-${bare}`;
 
-    const state = loadBackendState();
-    const matched = state.orders.find((item) => {
-      const itemCode = item.verificationCode.toUpperCase();
-      const itemOrderNo = item.orderNumber.toUpperCase();
-      return (
-        itemCode === rawCode ||
-        itemCode === prefixed ||
-        itemOrderNo === rawCode ||
-        itemOrderNo === prefixed
-      );
-    });
-
+    const matched = await findOrderByVerificationOrNumberRepo(rawCode, prefixed);
     if (!matched) {
       res.status(404).json({ error: 'No order matched that verification code.' });
       return;
@@ -613,9 +573,8 @@ export function createOrdersRouter(params: {
     res.json({ order: matched });
   });
 
-  router.get('/admin/orders', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/admin/orders', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
     const requestedBranch = sanitizeBranchId(req.query.branchId);
     const targetBranch = caller.isRootAdmin
       ? requestedBranch && requestedBranch !== 'all'
@@ -623,9 +582,7 @@ export function createOrdersRouter(params: {
         : ''
       : getCallerBranchId(caller);
 
-    const orders = targetBranch
-      ? state.orders.filter((order) => orderBelongsToBranch(order, targetBranch))
-      : state.orders;
+    const orders = await listOrdersRepo(targetBranch ? { branchId: targetBranch } : undefined);
     res.json({ orders });
   });
 
@@ -641,13 +598,11 @@ export function createOrdersRouter(params: {
         return;
       }
 
-      const state = loadBackendState();
-      const idx = state.orders.findIndex((item) => item.id === id || item.orderNumber === id);
-      if (idx < 0) {
+      const prev = await findOrderByIdOrNumberRepo(id);
+      if (!prev) {
         res.status(404).json({ error: 'Order not found on custom backend.' });
         return;
       }
-      const prev = state.orders[idx]!;
       if (!caller.isRootAdmin && !orderBelongsToBranch(prev, getCallerBranchId(caller))) {
         res.status(403).json({
           error: 'Cannot update orders belonging to another branch studio.',
@@ -682,8 +637,8 @@ export function createOrdersRouter(params: {
         const reason =
           sanitizeShortText(req.body?.reason, 200) || `Cancelled from ${prev.status} by Admin`;
         const outcome = await cancelAndRefundOrder({
-          state,
           orderIdOrNumber: prev.id,
+          targetOrder: prev,
           actorUid: caller.uid,
           actorLabel: caller.email || caller.uid,
           reason,
@@ -702,8 +657,8 @@ export function createOrdersRouter(params: {
         status: nextStatus,
         updatedAtMs: Date.now(),
       };
-      state.orders[idx] = updated;
-      appendAuditLog(state, {
+      await upsertOrderRepo(updated);
+      await appendAuditRepo({
         action: 'ORDER_STATUS_UPDATED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
@@ -711,14 +666,12 @@ export function createOrdersRouter(params: {
         branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
         summary: `${updated.orderNumber} moved ${prev.status} -> ${nextStatus}`,
       });
-      await saveBackendStateStrictly(state);
       res.json({ order: updated });
     }
   );
 
-  router.get('/admin/driver-dispatch', auth.requireTeamAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/admin/driver-dispatch', auth.requireTeamAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
     const requestedBranch = sanitizeBranchId(req.query.branchId);
     const targetBranch = caller.isRootAdmin
       ? requestedBranch && requestedBranch !== 'all'
@@ -726,12 +679,11 @@ export function createOrdersRouter(params: {
         : ''
       : getCallerBranchId(caller);
 
-    const deliveries = state.orders.filter(
-      (order) =>
-        order.fulfillmentType === 'DELIVERY' &&
-        order.status !== 'CANCELLED' &&
-        (!targetBranch || orderBelongsToBranch(order, targetBranch))
-    );
+    const deliveries = await listOrdersRepo({
+      fulfillmentType: 'DELIVERY',
+      excludeCancelled: true,
+      ...(targetBranch ? { branchId: targetBranch } : {}),
+    });
     const activeQueue = deliveries.filter((order) => order.status !== 'COMPLETED');
     const completedDeliveries = deliveries.filter((order) => order.status === 'COMPLETED');
     const totalDriverFeesActive = activeQueue.reduce(
@@ -761,15 +713,11 @@ export function createOrdersRouter(params: {
         .toUpperCase()
         .replace(/[^A-Z0-9-]/g, '');
 
-      const state = loadBackendState();
-      const idx = state.orders.findIndex(
-        (item) => item.id === orderId || item.orderNumber === orderId
-      );
-      if (idx < 0) {
+      const order = await findOrderByIdOrNumberRepo(orderId);
+      if (!order) {
         res.status(404).json({ error: 'Delivery order not found.' });
         return;
       }
-      const order = state.orders[idx]!;
       if (!caller.isRootAdmin && !orderBelongsToBranch(order, getCallerBranchId(caller))) {
         res.status(403).json({
           error: 'Cannot settle dispatch handoffs belonging to another branch studio.',
@@ -853,8 +801,8 @@ export function createOrdersRouter(params: {
         handoffSettledAtMs: now,
         handoffSettledBy: caller.email || caller.uid || 'team',
       };
-      state.orders[idx] = settled;
-      appendAuditLog(state, {
+      await upsertOrderRepo(settled);
+      await appendAuditRepo({
         action: 'DRIVER_HANDOFF_SETTLED',
         actorUid: caller.uid,
         actorLabel: caller.email || caller.uid,
@@ -862,14 +810,12 @@ export function createOrdersRouter(params: {
         branchId: settled.branchId || DEFAULT_BACKEND_SHOP_ID,
         summary: `Courier handoff settled ${settled.orderNumber} (${settled.paymentMethod === 'PAYPAL_BRAINTREE' ? 'Goods pre-paid' : `Goods $${settled.total.toFixed(2)}`} + Driver $${settled.driverDeliveryFee.toFixed(2)})`,
       });
-      await saveBackendStateStrictly(state);
       res.json({ order: settled });
     }
   );
 
-  router.get('/admin/audit-logs', auth.requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  router.get('/admin/audit-logs', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
     const requestedBranch = sanitizeBranchId(req.query.branchId);
     const targetBranch = caller.isRootAdmin
       ? requestedBranch && requestedBranch !== 'all'
@@ -877,19 +823,12 @@ export function createOrdersRouter(params: {
         : ''
       : getCallerBranchId(caller);
 
-    const logs = targetBranch
-      ? state.auditLogs.filter(
-          (entry) =>
-            (sanitizeBranchId(entry.branchId) || DEFAULT_BACKEND_SHOP_ID) === targetBranch
-        )
-      : state.auditLogs;
-    res.json({ logs: logs.slice(0, 150) });
+    const logs = await listAuditLogsRepo(targetBranch || undefined, 150);
+    res.json({ logs });
   });
 
-  // Audited CSV Export (records ORDERS_CSV_EXPORTED entry and keeps verificationCode out of export)
   router.get('/admin/export/orders.csv', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
     const caller = req.caller!;
-    const state = loadBackendState();
     const requestedBranch = sanitizeBranchId(req.query.branchId);
     const targetBranch = caller.isRootAdmin
       ? requestedBranch && requestedBranch !== 'all'
@@ -897,11 +836,9 @@ export function createOrdersRouter(params: {
         : ''
       : getCallerBranchId(caller);
 
-    const orders = targetBranch
-      ? state.orders.filter((order) => orderBelongsToBranch(order, targetBranch))
-      : state.orders;
+    const orders = await listOrdersRepo(targetBranch ? { branchId: targetBranch } : undefined);
 
-    appendAuditLog(state, {
+    await appendAuditRepo({
       action: 'ORDERS_CSV_EXPORTED',
       actorUid: caller.uid,
       actorLabel: caller.email || caller.uid,
@@ -909,7 +846,6 @@ export function createOrdersRouter(params: {
       branchId: caller.isRootAdmin ? targetBranch || undefined : getCallerBranchId(caller),
       summary: `Exported ${orders.length} order record(s) to CSV (verification codes redacted)`,
     });
-    await saveBackendStateStrictly(state);
 
     const csv = formatOrdersToCsv(orders);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
