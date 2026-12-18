@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap;
 
-select plan(34);
+select plan(35);
 
 -- Seed verified buyers, unverified user, confusable-name buyer, and branch admin
 do $$
@@ -451,22 +451,28 @@ select is(
   'Failed order insertion rolls back both product stock rows, exclusive claim, and idempotency key'
 );
 
--- 34: Valid two-product order with exclusive claim commits all stock and allocation updates together
+-- 34-35: Valid two-product order with exclusive claim commits all stock and allocation updates together (verified in subsequent statement snapshot)
+select is(
+  (select (public.reserve_stock_and_insert_order(
+    'pgtap-idem-multi-ok',
+    'cod',
+    'COMPLETED',
+    '{"id":"ord-pgtap-multi-ok","orderNumber":"BRN-PGTAP-OK1","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":23500}'::jsonb,
+    '[{"product_id":"signature-hoodie","size":"L","quantity":2},{"product_id":"everyday-tee","size":"M","quantity":1}]'::jsonb,
+    '[]'::jsonb,
+    null,
+    '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":2}'::jsonb
+  ) ->> 'ok')::boolean),
+  true,
+  'Valid multi-product order with exclusive claim succeeds'
+);
+
 select is(
   (select
-    (public.reserve_stock_and_insert_order(
-      'pgtap-idem-multi-ok',
-      'cod',
-      'COMPLETED',
-      '{"id":"ord-pgtap-multi-ok","orderNumber":"BRN-PGTAP-OK1","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":23500}'::jsonb,
-      '[{"product_id":"signature-hoodie","size":"L","quantity":2},{"product_id":"everyday-tee","size":"M","quantity":1}]'::jsonb,
-      '[]'::jsonb,
-      null,
-      '{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":2}'::jsonb
-    ) ->> 'ok')::boolean
-    and (select stock from public.product_stock where product_id = 'signature-hoodie') = 20
+    (select stock from public.product_stock where product_id = 'signature-hoodie') = 20
     and (select stock from public.product_stock where product_id = 'everyday-tee') = 1
     and (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 2
+    and exists (select 1 from public.orders where id = 'ord-pgtap-multi-ok')
   ),
   true,
   'Valid multi-product order with exclusive claim decrements all SKUs and updates units_claimed atomically'

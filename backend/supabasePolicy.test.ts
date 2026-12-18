@@ -212,7 +212,7 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
       assert.match(combinedMigrations, new RegExp(`create\\s+index\\s+if\\s+not\\s+exists\\s+${indexName}`, 'i'));
     }
 
-    assert.match(pgTapText, /select\s+plan\(34\)/i);
+    assert.match(pgTapText, /select\s+plan\(35\)/i);
     assert.match(pgTapText, /reserve_stock_and_insert_order/i);
     assert.match(pgTapText, /EXCLUSIVE_ALLOCATION_EXHAUSTED/i);
     assert.match(pgTapText, /restore_stock_and_cancel_order/i);
