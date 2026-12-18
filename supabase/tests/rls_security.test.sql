@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap;
 
-select plan(26);
+select plan(27);
 
 -- Seed verified buyers, unverified user, confusable-name buyer, and branch admin
 do $$
@@ -305,7 +305,7 @@ select is(
     'pgtap-idem-active-1',
     'cod',
     'COMPLETED',
-    '{"id":"ord-pgtap-active-1","orderNumber":"BRN-PGTAP4","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":9500,"exclusiveClaim":{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":1}}'::jsonb,
+    '{"id":"ord-pgtap-active-1","orderNumber":"BRN-PGTAP4","buyerUid":"66666666-6666-6666-6666-666666666666","email":"active.vip@bernos.test","branchId":"addis-bole","status":"CONFIRMED","paymentMethod":"PAY_CARRIER_AT_ARRIVAL","paymentStatus":"UNPAID_ON_ARRIVAL","totalCents":9500,"items":[{"productId":"signature-hoodie","size":"L","quantity":1}],"exclusiveClaim":{"userId":"66666666-6666-6666-6666-666666666666","dropId":"DROP-002","units":1}}'::jsonb,
     '[{"product_id":"signature-hoodie","size":"L","quantity":1}]'::jsonb,
     '[]'::jsonb,
     null,
@@ -337,17 +337,25 @@ select is(
   'Request exceeding remaining max_units allocation is rejected atomically'
 );
 
--- 26: Cancelling claimed order restores both stock and units_claimed
+-- 26-27: Cancelling claimed order restores both stock and units_claimed (verified in subsequent statement snapshot)
 select is(
   (select (public.restore_stock_and_cancel_order(
     'ord-pgtap-active-1',
     'UNPAID_ON_ARRIVAL',
     'root@bernos.test',
     'pgTAP cancel restore test'
-  ) ->> 'ok')::boolean
-  and (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 0),
+  ) ->> 'ok')::boolean),
   true,
-  'restore_stock_and_cancel_order restores exclusive_waitlist.units_claimed cleanly'
+  'restore_stock_and_cancel_order cancels claimed order cleanly'
+);
+
+select is(
+  (select
+    (select units_claimed from public.exclusive_waitlist where user_id = '66666666-6666-6666-6666-666666666666') = 0
+    and (select stock from public.product_stock where product_id = 'signature-hoodie') = 22
+  ),
+  true,
+  'restore_stock_and_cancel_order restores both product_stock and exclusive_waitlist.units_claimed cleanly'
 );
 
 select * from finish();
