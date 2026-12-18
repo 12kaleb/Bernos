@@ -197,10 +197,18 @@ export function getServerEnv(forceReload = false): ValidatedServerEnv {
     }
   }
 
-  if (parsed.data.NODE_ENV === 'production' && !parsed.data.APP_URL) {
-    console.warn(
-      '[env] APP_URL is not configured in production; public email/callback links will fall back to configured CORS origins or localhost.'
-    );
+  if (parsed.data.NODE_ENV === 'production') {
+    const supabaseUrl = parsed.data.SUPABASE_URL ?? parsed.data.VITE_SUPABASE_URL;
+    if (!supabaseUrl || !parsed.data.SUPABASE_SERVICE_ROLE_KEY) {
+      throw new Error(
+        'PRODUCTION_DATABASE_REQUIRED: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured when NODE_ENV=production. Local file storage fallback is disabled in production.'
+      );
+    }
+    if (!parsed.data.APP_URL) {
+      console.warn(
+        '[env] APP_URL is not configured in production; public email/callback links will fall back to configured CORS origins or localhost.'
+      );
+    }
   }
 
   cachedEnv = {

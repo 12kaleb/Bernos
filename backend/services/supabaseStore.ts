@@ -539,6 +539,23 @@ export async function anonymizeFinalizedOrdersForUserInSupabase(
   return count;
 }
 
+export async function countOrdersFromSupabase(): Promise<number> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('PRODUCTION_DATABASE_REQUIRED: Supabase admin client missing.');
+    }
+    return 0;
+  }
+  const res = await admin.from('orders').select('id', { count: 'exact', head: true });
+  assertSupabaseOk(res, 'COUNT_ORDERS_HEALTH');
+  return typeof res.count === 'number'
+    ? res.count
+    : Array.isArray(res.data)
+      ? res.data.length
+      : 0;
+}
+
 // ---------------------------------------------------------------------------
 // Targeted Idempotency Keys
 // ---------------------------------------------------------------------------

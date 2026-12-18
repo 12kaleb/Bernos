@@ -82,6 +82,11 @@ export async function resolveExtraCatalogProducts(
   if (unknownIds.size === 0) return [];
 
   if (!isSupabaseBackendConfigured()) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'PRODUCTION_DATABASE_REQUIRED: Supabase catalog database is required in production.'
+      );
+    }
     const local = loadBackendState().localClothes ?? [];
     const out: ProductItem[] = [];
     for (const row of local) {

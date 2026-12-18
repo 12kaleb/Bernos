@@ -38,6 +38,7 @@ import {
   anonymizeFinalizedOrdersForUserInSupabase,
   cancelOrderViaSupabaseRpc,
   commitOrderViaSupabaseRpc,
+  countOrdersFromSupabase,
   deleteClothFromSupabase,
   deleteInProgressIdempotencyInSupabase,
   deleteLookbookFrameFromSupabase,
@@ -88,6 +89,18 @@ import {
   type AtomicOrderRpcOutcome,
 } from './supabaseStore.ts';
 
+function shouldUseSupabaseDatabase(operation = 'store operation'): boolean {
+  if (isSupabaseBackendConfigured()) {
+    return true;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      `PRODUCTION_DATABASE_REQUIRED: Refused local storage fallback for ${operation} in production.`
+    );
+  }
+  return false;
+}
+
 function buildAuditEntry(
   entry: Omit<ServerAuditEntry, 'id' | 'createdAtMs'>
 ): ServerAuditEntry {
@@ -101,7 +114,7 @@ function buildAuditEntry(
 export async function appendAuditRepo(
   entry: Omit<ServerAuditEntry, 'id' | 'createdAtMs'>
 ): Promise<ServerAuditEntry> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase('appendAuditRepo')) {
     const full = buildAuditEntry(entry);
     await insertAuditLogToSupabase(full);
     return full;
@@ -116,7 +129,7 @@ export async function listAuditLogsRepo(
   branchId?: string,
   limit = 150
 ): Promise<ServerAuditEntry[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listAuditLogsFromSupabase(branchId, limit);
   }
   const state = loadBackendState();
@@ -141,7 +154,7 @@ export async function getResolvedShopsStateRepo(): Promise<{
   deletedDefaultLookbookIds: string[];
   customShops: ServerShopLocation[];
 }> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const raw = await loadShopsAndSettingsFromSupabase();
     const shops = mergeShopLocations(
       DEFAULT_SHOP_LOCATIONS,
@@ -225,7 +238,7 @@ export async function resolveBranchInfoRepo(
 }
 
 export async function setActiveShopRepo(shopId: string): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const resolved = await getResolvedShopsStateRepo();
     await saveStoreSettingsToSupabase({
       activeShopId: shopId,
@@ -243,7 +256,7 @@ export async function upsertShopRepo(
   savedShop: ServerShopLocation,
   setActive: boolean
 ): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const resolved = await getResolvedShopsStateRepo();
     await upsertShopLocationToSupabase(savedShop);
     const nextDeleted = resolved.deletedDefaultIds.filter((id) => id !== savedShop.id);
@@ -275,7 +288,7 @@ export async function upsertShopRepo(
 }
 
 export async function restoreDefaultShopsRepo(): Promise<number> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const resolved = await getResolvedShopsStateRepo();
     const count = resolved.deletedDefaultIds.length;
     if (count > 0) {
@@ -295,7 +308,7 @@ export async function restoreDefaultShopsRepo(): Promise<number> {
 }
 
 export async function removeShopRepo(shopId: string) {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const resolved = await getResolvedShopsStateRepo();
     const outcome = removeShopFromState({
       customShops: resolved.customShops,
@@ -335,7 +348,7 @@ export async function removeShopRepo(shopId: string) {
 export async function findTeamMemberByEmailRepo(
   email: string
 ): Promise<ServerTeamAccessEntry | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findTeamMemberByEmailFromSupabase(email);
   }
   const state = loadBackendState();
@@ -345,7 +358,7 @@ export async function findTeamMemberByEmailRepo(
 }
 
 export async function listTeamMembersRepo(): Promise<ServerTeamAccessEntry[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listTeamMembersFromSupabase();
   }
   return loadBackendState().teamAccess;
@@ -354,7 +367,7 @@ export async function listTeamMembersRepo(): Promise<ServerTeamAccessEntry[]> {
 export async function upsertTeamMemberRepo(
   member: ServerTeamAccessEntry
 ): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await upsertTeamMemberToSupabase(member);
     return;
   }
@@ -371,7 +384,7 @@ export async function upsertTeamMemberRepo(
 }
 
 export async function deleteTeamMemberRepo(email: string): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await deleteTeamMemberByEmailFromSupabase(email);
     return;
   }
@@ -383,7 +396,7 @@ export async function deleteTeamMemberRepo(email: string): Promise<void> {
 }
 
 export async function listTeamInvitesRepo(limit = 500): Promise<ServerTeamInviteRecord[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listTeamInvitesFromSupabase(limit);
   }
   return loadBackendState().teamInvites;
@@ -392,7 +405,7 @@ export async function listTeamInvitesRepo(limit = 500): Promise<ServerTeamInvite
 export async function findTeamInviteByTokenHashRepo(
   tokenHash: string
 ): Promise<ServerTeamInviteRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findTeamInviteByTokenHashFromSupabase(tokenHash);
   }
   const state = loadBackendState();
@@ -400,7 +413,7 @@ export async function findTeamInviteByTokenHashRepo(
 }
 
 export async function upsertTeamInviteRepo(invite: ServerTeamInviteRecord): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await upsertTeamInviteToSupabase(invite);
     return;
   }
@@ -421,7 +434,7 @@ export async function revokePendingTeamInvitesForEmailRepo(
   email: string,
   nowMs: number
 ): Promise<number> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return revokePendingTeamInvitesForEmailInSupabase(email, nowMs);
   }
   const state = loadBackendState();
@@ -444,7 +457,7 @@ export async function findIdempotencyRepo(
   key: string,
   route: string
 ): Promise<IdempotencyRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findIdempotencyFromSupabase(key, route);
   }
   const state = loadBackendState();
@@ -452,7 +465,7 @@ export async function findIdempotencyRepo(
 }
 
 export async function upsertIdempotencyRepo(rec: IdempotencyRecord): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await upsertIdempotencyToSupabase(rec);
     return;
   }
@@ -476,7 +489,7 @@ export async function updateIdempotencyStatusByOrderIdRepo(
   status: IdempotencyRecord['status'],
   nowMs: number
 ): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await updateIdempotencyStatusByOrderIdInSupabase(orderId, status, nowMs);
     return;
   }
@@ -495,7 +508,7 @@ export async function deleteInProgressIdempotencyRepo(
   route: string,
   orderId: string
 ): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await deleteInProgressIdempotencyInSupabase(key, route, orderId);
     return;
   }
@@ -516,7 +529,7 @@ export async function deleteInProgressIdempotencyRepo(
 export async function findOrderByIdOrNumberRepo(
   idOrNumber: string
 ): Promise<ServerOrderRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findOrderByIdOrNumberFromSupabase(idOrNumber);
   }
   const state = loadBackendState();
@@ -528,7 +541,7 @@ export async function findOrderByIdOrNumberRepo(
 export async function findOrderByNumberCaseInsensitiveRepo(
   orderNumber: string
 ): Promise<ServerOrderRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findOrderByNumberCaseInsensitiveFromSupabase(orderNumber);
   }
   const target = orderNumber.toUpperCase();
@@ -541,7 +554,7 @@ export async function findOrderByVerificationOrNumberRepo(
   rawCode: string,
   prefixed: string
 ): Promise<ServerOrderRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findOrderByVerificationOrNumberFromSupabase(rawCode, prefixed);
   }
   return (
@@ -562,7 +575,7 @@ export async function findOrderByBraintreeRefRepo(
   txId?: string,
   orderNumber?: string
 ): Promise<ServerOrderRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findOrderByBraintreeRefFromSupabase(txId, orderNumber);
   }
   return (
@@ -578,7 +591,7 @@ export async function findOrderByIdempotencyKeyRepo(
   key: string,
   paymentMethod?: string
 ): Promise<ServerOrderRecord | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findOrderByIdempotencyKeyFromSupabase(key, paymentMethod);
   }
   return (
@@ -597,7 +610,7 @@ export async function listOrdersRepo(filter?: {
   excludeCancelled?: boolean;
   paymentStatuses?: string[];
 }): Promise<ServerOrderRecord[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listOrdersFromSupabase(filter);
   }
   let orders = loadBackendState().orders;
@@ -620,8 +633,15 @@ export async function listOrdersRepo(filter?: {
   return orders;
 }
 
+export async function countOrdersForHealthRepo(): Promise<number> {
+  if (shouldUseSupabaseDatabase('countOrdersForHealthRepo')) {
+    return countOrdersFromSupabase();
+  }
+  return loadBackendState().orders.length;
+}
+
 export async function listOpenCodOrdersRepo(): Promise<ServerOrderRecord[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listOpenCodOrdersFromSupabase();
   }
   return loadBackendState().orders.filter(
@@ -633,7 +653,7 @@ export async function listOpenCodOrdersRepo(): Promise<ServerOrderRecord[]> {
 }
 
 export async function upsertOrderRepo(order: ServerOrderRecord): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await upsertOrderToSupabase(order);
     return;
   }
@@ -650,7 +670,7 @@ export async function upsertOrderRepo(order: ServerOrderRecord): Promise<void> {
 export async function listActiveOrdersForUserRepo(
   buyerUid: string
 ): Promise<ServerOrderRecord[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listActiveOrdersForUserFromSupabase(buyerUid);
   }
   return loadBackendState().orders.filter(
@@ -666,7 +686,7 @@ export async function anonymizeUserDataOnAccountDeleteRepo(
   email: string,
   nowMs: number
 ): Promise<number> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const scrubbedOrders = await anonymizeFinalizedOrdersForUserInSupabase(buyerUid, nowMs);
     await deleteWaitlistByUserIdFromSupabase(buyerUid);
     if (email) {
@@ -714,7 +734,7 @@ export async function anonymizeUserDataOnAccountDeleteRepo(
 export async function getAllProductStockSnapshotRepo(): Promise<
   Record<string, ProductStockEntry>
 > {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const dbStock = await listProductStockFromSupabase();
     const rows = await listClothesFromSupabase();
     const extraPublished = rows
@@ -754,7 +774,7 @@ export async function updateProductStockLevelRepo(
   productId: string,
   input: { stock?: number; sizeStock?: Record<string, number> }
 ): Promise<ProductStockEntry> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const existing = await findProductStockFromSupabase(productId);
     const now = Date.now();
     let nextEntry: ProductStockEntry;
@@ -812,7 +832,7 @@ export async function commitAtomicOrderRepo(params: {
     ? buildAuditEntry(params.auditEntry)
     : null;
 
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return commitOrderViaSupabaseRpc({
       idempotencyKey: params.idempotencyKey,
       route: params.route,
@@ -945,7 +965,7 @@ export async function cancelAtomicOrderRepo(params: {
     ? buildAuditEntry(params.auditEntry)
     : null;
 
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const rpcRes = await cancelOrderViaSupabaseRpc({
       orderIdOrNumber: params.orderIdOrNumber,
       nextPaymentStatus: params.nextPaymentStatus,
@@ -1044,21 +1064,21 @@ export async function cancelAtomicOrderRepo(params: {
 export async function findWaitlistByUserIdRepo(
   userId: string
 ): Promise<ServerWaitlistEntry | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findWaitlistEntryByUserIdFromSupabase(userId);
   }
   return loadBackendState().waitlist.find((w) => w.userId === userId) ?? null;
 }
 
 export async function listWaitlistRepo(): Promise<ServerWaitlistEntry[]> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listWaitlistFromSupabase();
   }
   return loadBackendState().waitlist;
 }
 
 export async function upsertWaitlistEntryRepo(entry: ServerWaitlistEntry): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await upsertWaitlistEntryToSupabase(entry);
     return;
   }
@@ -1073,7 +1093,7 @@ export async function upsertWaitlistEntryRepo(entry: ServerWaitlistEntry): Promi
 }
 
 export async function deleteWaitlistByUserIdRepo(userId: string): Promise<boolean> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return deleteWaitlistByUserIdFromSupabase(userId);
   }
   const state = loadBackendState();
@@ -1094,7 +1114,7 @@ export async function getLookbookRepo(): Promise<{
   frames: ServerLookbookFrame[];
   deletedDefaultIds: string[];
 }> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const [frames, settings] = await Promise.all([
       listLookbookFromSupabase(),
       loadShopsAndSettingsFromSupabase(),
@@ -1114,14 +1134,14 @@ export async function getLookbookRepo(): Promise<{
 export async function findLookbookFrameByIdRepo(
   id: string
 ): Promise<ServerLookbookFrame | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findLookbookFrameByIdFromSupabase(id);
   }
   return loadBackendState().lookbook.find((f) => f.id === id) ?? null;
 }
 
 export async function saveLookbookFrameRepo(frame: ServerLookbookFrame): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     await upsertLookbookFrameToSupabase(frame);
     const settings = await loadShopsAndSettingsFromSupabase();
     if (settings.deletedDefaultLookbookIds.includes(frame.id)) {
@@ -1149,7 +1169,7 @@ export async function saveLookbookFrameRepo(frame: ServerLookbookFrame): Promise
 }
 
 export async function deleteLookbookFrameRepo(id: string): Promise<void> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     const deletedCustom = await deleteLookbookFrameFromSupabase(id);
     if (!deletedCustom) {
       const settings = await loadShopsAndSettingsFromSupabase();
@@ -1177,7 +1197,7 @@ export async function deleteLookbookFrameRepo(id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 export async function listClothesRepo(): Promise<Array<Record<string, unknown>>> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listClothesFromSupabase();
   }
   return loadBackendState().localClothes ?? [];
@@ -1186,7 +1206,7 @@ export async function listClothesRepo(): Promise<Array<Record<string, unknown>>>
 export async function findClothByIdRepo(
   id: string
 ): Promise<Record<string, unknown> | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findClothByIdFromSupabase(id);
   }
   return (
@@ -1198,7 +1218,7 @@ export async function saveClothRepo(
   row: Record<string, unknown>,
   isNew: boolean
 ): Promise<Record<string, unknown>> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return upsertClothToSupabase(row, isNew);
   }
   const state = loadBackendState();
@@ -1215,7 +1235,7 @@ export async function saveClothRepo(
 }
 
 export async function deleteClothRepo(id: string): Promise<boolean> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return deleteClothFromSupabase(id);
   }
   const state = loadBackendState();
@@ -1228,7 +1248,7 @@ export async function deleteClothRepo(id: string): Promise<boolean> {
 }
 
 export async function listStyledFitsRepo(): Promise<Array<Record<string, unknown>>> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return listStyledFitsFromSupabase();
   }
   return loadBackendState().localStyledFits ?? [];
@@ -1237,7 +1257,7 @@ export async function listStyledFitsRepo(): Promise<Array<Record<string, unknown
 export async function findStyledFitByIdRepo(
   id: string
 ): Promise<Record<string, unknown> | null> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return findStyledFitByIdFromSupabase(id);
   }
   return (
@@ -1249,7 +1269,7 @@ export async function saveStyledFitRepo(
   row: Record<string, unknown>,
   isNew: boolean
 ): Promise<Record<string, unknown>> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return upsertStyledFitToSupabase(row, isNew);
   }
   const state = loadBackendState();
@@ -1266,7 +1286,7 @@ export async function saveStyledFitRepo(
 }
 
 export async function deleteStyledFitRepo(id: string): Promise<boolean> {
-  if (isSupabaseBackendConfigured()) {
+  if (shouldUseSupabaseDatabase()) {
     return deleteStyledFitFromSupabase(id);
   }
   const state = loadBackendState();

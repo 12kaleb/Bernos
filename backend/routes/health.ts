@@ -1,20 +1,31 @@
 import { Router } from 'express';
 import { getServerEnv } from '../config/env.ts';
 import { getBraintreePaymentConfig } from '../payments.ts';
+import { countOrdersForHealthRepo, getResolvedShopsStateRepo } from '../services/repo.ts';
 import { isValidSentryDsn } from '../services/sentry.ts';
-import { getResolvedShopsState } from '../services/shops.ts';
 import { isSupabaseBackendConfigured } from '../services/supabase.ts';
-import { loadBackendState } from '../store.ts';
 
 export function createHealthRouter() {
   const router = Router();
 
-  router.get('/health', (_req, res) => {
+  router.get('/health', async (_req, res) => {
     const started = Date.now();
     try {
       const env = getServerEnv();
-      const state = loadBackendState();
-      const resolvedShops = getResolvedShopsState(state);
+      const supabaseConfigured = isSupabaseBackendConfigured();
+      if (env.NODE_ENV === 'production' && !supabaseConfigured) {
+        res.status(503).json({
+          ok: false,
+          service: 'bernos-custom-backend',
+          error: 'Production database configuration is required.',
+        });
+        return;
+      }
+
+      const [resolvedShops, ordersCount] = await Promise.all([
+        getResolvedShopsStateRepo(),
+        countOrdersForHealthRepo(),
+      ]);
       const paymentCfg = getBraintreePaymentConfig({
         country: resolvedShops.activeShop.country,
         branchId: resolvedShops.activeShop.id,
@@ -27,8 +38,8 @@ export function createHealthRouter() {
         latencyMs: Date.now() - started,
         checks: {
           storeLoaded: true,
-          supabaseConfigured: isSupabaseBackendConfigured(),
-          ordersCount: state.orders.length,
+          supabaseConfigured,
+          ordersCount,
           activeShopId: resolvedShops.activeShopId,
           braintreeConfigured: paymentCfg.braintreeConfigured,
           sentryBackendConfigured: isValidSentryDsn(env.SENTRY_DSN),

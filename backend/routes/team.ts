@@ -170,7 +170,20 @@ export function createTeamRouter(params: {
       return;
     }
 
-    await upsertTeamMemberRepo(member);
+    try {
+      await upsertTeamMemberRepo(member);
+    } catch (err) {
+      if (syncResult.userFound) {
+        await syncSupabaseTeamClaims({
+          email,
+          uid: syncResult.uid,
+          role: null,
+          status: 'REMOVED',
+          revokeSessions: true,
+        }).catch(() => {});
+      }
+      throw err;
+    }
     await appendAuditRepo({
       action: 'TEAM_MEMBER_ADDED',
       actorUid: caller.uid,
@@ -194,6 +207,10 @@ export function createTeamRouter(params: {
     }
     if (configuredRoot && email === configuredRoot) {
       res.status(403).json({ error: 'The primary Root Admin cannot be modified or paused.' });
+      return;
+    }
+    if (caller.email && email === caller.email) {
+      res.status(403).json({ error: 'You cannot modify or pause your own staff role or status.' });
       return;
     }
 
@@ -271,7 +288,25 @@ export function createTeamRouter(params: {
       return;
     }
 
-    await upsertTeamMemberRepo(updated);
+    try {
+      await upsertTeamMemberRepo(updated);
+    } catch (err) {
+      if (syncResult.userFound) {
+        await syncSupabaseTeamClaims({
+          email: existing.email,
+          uid: syncResult.uid,
+          role: existing.role,
+          status: existing.status,
+          branchId: existing.branchId,
+          branchName: existing.branchName,
+          revokeSessions: true,
+        }).catch(() => {});
+      }
+      throw err;
+    }
+    if (roleOrScopeChanged) {
+      await revokePendingTeamInvitesForEmailRepo(email, updated.updatedAtMs ?? Date.now());
+    }
     await appendAuditRepo({
       action: 'TEAM_MEMBER_UPDATED',
       actorUid: caller.uid,
@@ -295,6 +330,10 @@ export function createTeamRouter(params: {
     }
     if (configuredRoot && email === configuredRoot) {
       res.status(403).json({ error: 'The primary Root Admin cannot be removed.' });
+      return;
+    }
+    if (caller.email && email === caller.email) {
+      res.status(403).json({ error: 'You cannot remove your own staff access.' });
       return;
     }
 
@@ -331,7 +370,22 @@ export function createTeamRouter(params: {
     }
 
     const now = Date.now();
-    await deleteTeamMemberRepo(email);
+    try {
+      await deleteTeamMemberRepo(email);
+    } catch (err) {
+      if (syncResult.userFound) {
+        await syncSupabaseTeamClaims({
+          email: existing.email,
+          uid: syncResult.uid,
+          role: existing.role,
+          status: existing.status,
+          branchId: existing.branchId,
+          branchName: existing.branchName,
+          revokeSessions: true,
+        }).catch(() => {});
+      }
+      throw err;
+    }
     await revokePendingTeamInvitesForEmailRepo(email, now);
     await appendAuditRepo({
       action: 'TEAM_MEMBER_REMOVED',
@@ -434,16 +488,53 @@ export function createTeamRouter(params: {
         caller.isRootAdmin ? requestedBranchId || shopsResolved?.activeShopId : callerBranchId
       );
       const now = Date.now();
+      const roleOrScopeChanged =
+        !existingEntry ||
+        existingEntry.role !== role ||
+        existingEntry.status !== 'ACTIVE' ||
+        (sanitizeBranchId(existingEntry.branchId) || DEFAULT_BACKEND_SHOP_ID) !==
+          branchInfo.branchId;
 
-      await upsertTeamMemberRepo({
+      const syncResult = await syncSupabaseTeamClaims({
         email,
-        name,
         role,
         status: 'ACTIVE',
         branchId: branchInfo.branchId,
         branchName: branchInfo.branchName,
-        updatedAtMs: now,
+        revokeSessions: roleOrScopeChanged,
       });
+      if (!syncResult.ok) {
+        res.status(502).json({
+          code: 'AUTH_CLAIM_SYNC_FAILED',
+          error: `Could not synchronize Supabase Auth role claims for ${email}: ${syncResult.error}`,
+        });
+        return;
+      }
+
+      try {
+        await upsertTeamMemberRepo({
+          email,
+          name,
+          role,
+          status: 'ACTIVE',
+          branchId: branchInfo.branchId,
+          branchName: branchInfo.branchName,
+          updatedAtMs: now,
+        });
+      } catch (err) {
+        if (syncResult.userFound) {
+          await syncSupabaseTeamClaims({
+            email,
+            uid: syncResult.uid,
+            role: existingEntry ? existingEntry.role : null,
+            status: existingEntry ? existingEntry.status : 'REMOVED',
+            branchId: existingEntry?.branchId,
+            branchName: existingEntry?.branchName,
+            revokeSessions: true,
+          }).catch(() => {});
+        }
+        throw err;
+      }
 
       await revokePendingTeamInvitesForEmailRepo(email, now);
 
@@ -642,14 +733,26 @@ export function createTeamRouter(params: {
       return;
     }
 
+    const inviteBranch = await resolveBranchInfoRepo(invite.branchId || DEFAULT_BACKEND_SHOP_ID);
+    const inviteBranchName = invite.branchName || inviteBranch.branchName;
+
     const existingAccess = await findTeamMemberByEmailRepo(invite.email);
     if (existingAccess && existingAccess.status === 'PAUSED') {
       res.status(403).json({ error: 'Team access for this email is currently paused.' });
       return;
     }
-
-    const inviteBranch = await resolveBranchInfoRepo(invite.branchId || DEFAULT_BACKEND_SHOP_ID);
-    const inviteBranchName = invite.branchName || inviteBranch.branchName;
+    if (
+      existingAccess &&
+      (existingAccess.role !== invite.role ||
+        (sanitizeBranchId(existingAccess.branchId) || DEFAULT_BACKEND_SHOP_ID) !==
+          inviteBranch.branchId)
+    ) {
+      res.status(409).json({
+        error:
+          'This staff member’s role or branch assignment changed after the invite was issued. Request a fresh invite.',
+      });
+      return;
+    }
 
     const syncResult = await syncSupabaseTeamClaims({
       email: invite.email,
@@ -667,21 +770,36 @@ export function createTeamRouter(params: {
       return;
     }
 
-    await upsertTeamMemberRepo({
-      email: invite.email.toLowerCase(),
-      name: invite.name,
-      role: invite.role,
-      status: 'ACTIVE',
-      branchId: inviteBranch.branchId,
-      branchName: inviteBranchName,
-      updatedAtMs: now,
-    });
+    try {
+      await upsertTeamMemberRepo({
+        email: invite.email.toLowerCase(),
+        name: invite.name,
+        role: invite.role,
+        status: 'ACTIVE',
+        branchId: inviteBranch.branchId,
+        branchName: inviteBranchName,
+        updatedAtMs: now,
+      });
 
-    await upsertTeamInviteRepo({
-      ...invite,
-      consumedAtMs: now,
-      consumedByUid: decoded.uid,
-    });
+      await upsertTeamInviteRepo({
+        ...invite,
+        consumedAtMs: now,
+        consumedByUid: decoded.uid,
+      });
+    } catch (err) {
+      if (syncResult.userFound) {
+        await syncSupabaseTeamClaims({
+          email: invite.email,
+          uid: decoded.uid,
+          role: existingAccess ? existingAccess.role : null,
+          status: existingAccess ? existingAccess.status : 'REMOVED',
+          branchId: existingAccess?.branchId,
+          branchName: existingAccess?.branchName,
+          revokeSessions: true,
+        }).catch(() => {});
+      }
+      throw err;
+    }
 
     await appendAuditRepo({
       action: 'TEAM_INVITE_ACCEPTED',

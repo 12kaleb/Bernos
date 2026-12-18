@@ -303,6 +303,87 @@ export function classifyBraintreeTransactionStatus(
   return 'PENDING';
 }
 
+export interface BraintreeTxVerificationResult {
+  ok: boolean;
+  reason?: string;
+  expectedAmountCents: number;
+  expectedCurrency: string;
+  actualAmountCents?: number;
+  actualCurrency?: string;
+}
+
+export function verifyBraintreeTransactionAmountAndCurrency(
+  tx: { amount?: unknown; currencyIsoCode?: unknown } | null | undefined,
+  expectedTotalCents: number,
+  expectedCurrency = 'USD'
+): BraintreeTxVerificationResult {
+  const safeExpectedCents = Math.round(expectedTotalCents);
+  const safeExpectedCurrency = (expectedCurrency || 'USD').trim().toUpperCase() || 'USD';
+
+  if (!tx || typeof tx !== 'object') {
+    return {
+      ok: false,
+      reason: 'Missing Braintree transaction payload.',
+      expectedAmountCents: safeExpectedCents,
+      expectedCurrency: safeExpectedCurrency,
+    };
+  }
+
+  const rawAmount =
+    typeof tx.amount === 'string'
+      ? tx.amount.trim()
+      : typeof tx.amount === 'number' && Number.isFinite(tx.amount)
+        ? tx.amount.toFixed(2)
+        : '';
+
+  if (!/^\d+(?:\.\d{1,2})?$/.test(rawAmount)) {
+    return {
+      ok: false,
+      reason: `Invalid gateway transaction amount (${String(tx.amount ?? 'missing')}).`,
+      expectedAmountCents: safeExpectedCents,
+      expectedCurrency: safeExpectedCurrency,
+    };
+  }
+
+  const [wholeStr, fracStr = ''] = rawAmount.split('.');
+  const actualAmountCents =
+    Number.parseInt(wholeStr ?? '0', 10) * 100 +
+    Number.parseInt(fracStr.padEnd(2, '0').slice(0, 2), 10);
+
+  const actualCurrency =
+    typeof tx.currencyIsoCode === 'string' ? tx.currencyIsoCode.trim().toUpperCase() : '';
+
+  if (actualCurrency !== safeExpectedCurrency) {
+    return {
+      ok: false,
+      reason: `Currency mismatch: expected ${safeExpectedCurrency}, got ${actualCurrency || 'missing'}.`,
+      expectedAmountCents: safeExpectedCents,
+      expectedCurrency: safeExpectedCurrency,
+      actualAmountCents,
+      ...(actualCurrency ? { actualCurrency } : {}),
+    };
+  }
+
+  if (actualAmountCents !== safeExpectedCents) {
+    return {
+      ok: false,
+      reason: `Amount mismatch: expected ${safeExpectedCents} cents, got ${actualAmountCents} cents.`,
+      expectedAmountCents: safeExpectedCents,
+      expectedCurrency: safeExpectedCurrency,
+      actualAmountCents,
+      actualCurrency,
+    };
+  }
+
+  return {
+    ok: true,
+    expectedAmountCents: safeExpectedCents,
+    expectedCurrency: safeExpectedCurrency,
+    actualAmountCents,
+    actualCurrency,
+  };
+}
+
 export async function findBraintreeTransactionByOrderNumber(
   gateway: braintree.BraintreeGateway,
   orderNumber: string
@@ -336,14 +417,15 @@ export async function findBraintreeTransactionByOrderNumber(
 }
 
 export async function voidOrRefundBraintreeTransaction(
-  transactionId: string
+  transactionId: string,
+  gatewayOverride?: braintree.BraintreeGateway | null
 ): Promise<{
   ok: boolean;
   action: 'VOIDED' | 'REFUNDED' | 'SKIPPED' | 'FAILED';
   refundId?: string;
   error?: string;
 }> {
-  const gateway = getBraintreeGateway();
+  const gateway = gatewayOverride ?? getBraintreeGateway();
   if (!gateway) {
     return {
       ok: false,

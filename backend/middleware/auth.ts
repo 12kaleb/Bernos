@@ -63,15 +63,10 @@ export async function buildVerifiedCaller(
   const rosterMatch =
     emailVerified && email ? await findTeamMemberByEmailRepo(email) : null;
   const isActiveRosterMember = rosterMatch?.status === 'ACTIVE';
-  const isExplicitlyPausedInRoster = rosterMatch?.status === 'PAUSED';
-
-  const hasClaimAdmin = !isExplicitlyPausedInRoster && decoded.role === 'ADMIN';
-  const hasClaimTeam =
-    !isExplicitlyPausedInRoster && (decoded.role === 'TEAM' || decoded.role === 'ADMIN');
 
   const isAdminManager =
-    isRootAdmin || (isActiveRosterMember && rosterMatch?.role === 'ADMIN') || hasClaimAdmin;
-  const isTeamAuthorized = isAdminManager || isActiveRosterMember || hasClaimTeam;
+    isRootAdmin || (isActiveRosterMember && rosterMatch?.role === 'ADMIN');
+  const isTeamAuthorized = isRootAdmin || isActiveRosterMember;
 
   let branchId: string | undefined;
   let branchName: string | undefined;
@@ -82,10 +77,6 @@ export async function buildVerifiedCaller(
     const resolvedBranch = await resolveBranchInfoRepo(rosterMatch.branchId);
     branchId = resolvedBranch.branchId;
     branchName = (rosterMatch.branchName || resolvedBranch.branchName).toUpperCase();
-  } else if (hasClaimTeam && decoded.branchId) {
-    const resolvedBranch = await resolveBranchInfoRepo(decoded.branchId);
-    branchId = resolvedBranch.branchId;
-    branchName = (decoded.branchName || resolvedBranch.branchName).toUpperCase();
   }
 
   return {

@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createBernosBackendApp } from './server.ts';
 import { getServerEnv, resetServerEnvCacheForTests } from './config/env.ts';
+import type braintree from 'braintree';
 import {
   classifyBraintreeTransactionStatus,
   computeAuthoritativeCartPricing,
   formatBraintreeDeclineMessage,
   getBraintreePaymentConfig,
+  verifyBraintreeTransactionAmountAndCurrency,
 } from './payments.ts';
 import { runPaymentReconciliation, UNPAID_ORDER_EXPIRY_MS } from './services/reconciliation.ts';
 import { resetSupabaseAdminClientForTests } from './services/supabase.ts';
@@ -2420,7 +2423,69 @@ describe('Express custom backend routes', () => {
       });
       saveBackendState(recState);
 
-      const recSummary = await runPaymentReconciliation('test-reconciler', Date.now());
+      // 1) With unconfigured Braintree gateway (null), expired PAYPAL_BRAINTREE order is SKIPPED (never blindly cancelled)
+      const skipRecSummary = await runPaymentReconciliation('test-reconciler', Date.now(), {
+        gateway: null,
+      });
+      assert.equal(skipRecSummary.expiredCancelledCount, 0);
+      assert.equal(skipRecSummary.details[0]?.outcome, 'SKIPPED');
+      assert.equal(
+        loadBackendState().orders.find((o) => o.id === 'ord_stale_bt_1')?.status,
+        'CONFIRMED'
+      );
+
+      // 2) With a mock gateway that finds an authorized transaction, expired order is SKIPPED and tx ID is linked
+      const makeMockSearchStream = (txs: Array<Record<string, unknown>>, err?: Error) => {
+        const stream = new EventEmitter();
+        queueMicrotask(() => {
+          if (err) {
+            stream.emit('error', err);
+            return;
+          }
+          for (const tx of txs) stream.emit('data', tx);
+          stream.emit('end');
+        });
+        return stream;
+      };
+
+      const mockAuthorizedGw = {
+        transaction: {
+          search: () =>
+            makeMockSearchStream([
+              { id: 'bt-tx-auth-1', status: 'authorized', amount: '190.00', currencyIsoCode: 'USD' },
+            ]),
+          find: async () => {
+            throw new Error('Unexpected find');
+          },
+        },
+      } as unknown as braintree.BraintreeGateway;
+      const authSkipSummary = await runPaymentReconciliation('test-reconciler', Date.now(), {
+        gateway: mockAuthorizedGw,
+      });
+      assert.equal(authSkipSummary.expiredCancelledCount, 0);
+      assert.equal(authSkipSummary.details[0]?.outcome, 'SKIPPED');
+      assert.equal(
+        loadBackendState().orders.find((o) => o.id === 'ord_stale_bt_1')?.braintreeTransactionId,
+        'bt-tx-auth-1'
+      );
+
+      // Clear braintreeTransactionId so next pass tests confirmed "no tx exists on gateway"
+      const resetOrderState = loadBackendState();
+      const targetOrd = resetOrderState.orders.find((o) => o.id === 'ord_stale_bt_1');
+      if (targetOrd) {
+        delete targetOrd.braintreeTransactionId;
+        saveBackendState(resetOrderState);
+      }
+
+      // 3) Only when the configured gateway cleanly confirms no transaction exists is the >45m order cancelled & restocked
+      const mockAbsentGw = {
+        transaction: {
+          search: () => makeMockSearchStream([]),
+        },
+      } as unknown as braintree.BraintreeGateway;
+      const recSummary = await runPaymentReconciliation('test-reconciler', Date.now(), {
+        gateway: mockAbsentGw,
+      });
       assert.equal(recSummary.expiredCancelledCount, 1);
       const afterRec = loadBackendState();
       const expiredBtOrder = afterRec.orders.find((o) => o.id === 'ord_stale_bt_1');
@@ -3512,5 +3577,824 @@ describe('Express custom backend routes', () => {
     }
   });
 });
+
+describe('production database fail-safe, payment hardening & admin authorization consistency', () => {
+  it('forbids local JSON storage in NODE_ENV=production and requires Supabase connectivity', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath) ? fs.readFileSync(dbFilePath, 'utf8') : null;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSupabaseUrl = process.env.SUPABASE_URL;
+    const prevViteSupabaseUrl = process.env.VITE_SUPABASE_URL;
+    const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.SUPABASE_URL;
+      delete process.env.VITE_SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+      resetBackendStateCacheForTests();
+
+      assert.throws(() => getServerEnv(true), /PRODUCTION_DATABASE_REQUIRED/);
+      assert.throws(() => createBernosBackendApp(), /PRODUCTION_DATABASE_REQUIRED/);
+      assert.throws(() => loadBackendState(), /PRODUCTION_LOCAL_STORE_FORBIDDEN/);
+      assert.throws(
+        () => saveBackendState(structuredClone({} as ReturnType<typeof loadBackendState>)),
+        /PRODUCTION_LOCAL_STORE_FORBIDDEN/
+      );
+      await assert.rejects(
+        () => resolveExtraCatalogProducts([{ productId: 'custom-catalog-hoodie', size: 'L', quantity: 1 }]),
+        /PRODUCTION_DATABASE_REQUIRED/
+      );
+
+      // With production Supabase configured, createBernosBackendApp succeeds and /api/health queries Supabase directly
+      let failHealthQuery = false;
+      const mockHealthSupabase = http.createServer((req, res) => {
+        const reqUrl = req.url || '';
+        if (failHealthQuery && reqUrl.startsWith('/rest/v1/')) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'connection refused' }));
+          return;
+        }
+        if (reqUrl.startsWith('/rest/v1/orders')) {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'content-range': '0-0/42',
+          });
+          res.end('[]');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([]));
+      });
+
+      await new Promise<void>((resolve) => mockHealthSupabase.listen(0, '127.0.0.1', () => resolve()));
+      const addr = mockHealthSupabase.address();
+      assert.ok(addr && typeof addr === 'object');
+
+      process.env.SUPABASE_URL = `http://127.0.0.1:${addr.port}`;
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key-prod-check';
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+
+      const prodApp = createBernosBackendApp({
+        rootAdminEmail: 'root@bernos.test',
+      });
+      const prodServer = prodApp.listen(0, '127.0.0.1');
+      let prodUrl = '';
+      await new Promise<void>((resolve) => {
+        prodServer.once('listening', () => {
+          const a = prodServer.address();
+          if (a && typeof a === 'object') prodUrl = `http://127.0.0.1:${a.port}`;
+          resolve();
+        });
+      });
+
+      try {
+        const okRes = await fetch(`${prodUrl}/api/health`);
+        assert.equal(okRes.status, 200);
+        const okBody = (await okRes.json()) as {
+          ok: boolean;
+          checks: { supabaseConfigured: boolean; ordersCount: number; storeLoaded: boolean };
+        };
+        assert.equal(okBody.ok, true);
+        assert.equal(okBody.checks.storeLoaded, true);
+        assert.equal(okBody.checks.supabaseConfigured, true);
+        assert.equal(okBody.checks.ordersCount, 42);
+
+        // If Supabase health check query fails in production, /api/health must fail loudly with 503
+        failHealthQuery = true;
+        const failRes = await fetch(`${prodUrl}/api/health`);
+        assert.equal(failRes.status, 503);
+        const failBody = (await failRes.json()) as { ok: boolean; error: string };
+        assert.equal(failBody.ok, false);
+        assert.ok(failBody.error.length > 0);
+      } finally {
+        prodServer.closeAllConnections?.();
+        await new Promise<void>((resolve) => prodServer.close(() => resolve()));
+        mockHealthSupabase.closeAllConnections?.();
+        await new Promise<void>((resolve) => mockHealthSupabase.close(() => resolve()));
+      }
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevSupabaseUrl;
+      if (prevViteSupabaseUrl === undefined) delete process.env.VITE_SUPABASE_URL;
+      else process.env.VITE_SUPABASE_URL = prevViteSupabaseUrl;
+      if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+    }
+  });
+
+  it('verifies Braintree amount/currency and protects active or failed gateway payments from false cancellation', async () => {
+    const validCheck = verifyBraintreeTransactionAmountAndCurrency(
+      { amount: '190.00', currencyIsoCode: 'USD' },
+      19000,
+      'USD'
+    );
+    assert.equal(validCheck.ok, true);
+    assert.equal(
+      verifyBraintreeTransactionAmountAndCurrency(
+        { amount: '189.99', currencyIsoCode: 'USD' },
+        19000,
+        'USD'
+      ).ok,
+      false
+    );
+    assert.equal(
+      verifyBraintreeTransactionAmountAndCurrency(
+        { amount: '190.00', currencyIsoCode: 'EUR' },
+        19000,
+        'USD'
+      ).ok,
+      false
+    );
+    assert.equal(
+      verifyBraintreeTransactionAmountAndCurrency(
+        { amount: '190.000', currencyIsoCode: 'USD' },
+        19000,
+        'USD'
+      ).ok,
+      false
+    );
+
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath) ? fs.readFileSync(dbFilePath, 'utf8') : null;
+    if (fs.existsSync(dbFilePath)) {
+      fs.unlinkSync(dbFilePath);
+    }
+    resetBackendStateCacheForTests();
+
+    const makeMockSearchStream = (txs: Array<Record<string, unknown>>, err?: Error) => {
+      const stream = new EventEmitter();
+      queueMicrotask(() => {
+        if (err) {
+          stream.emit('error', err);
+          return;
+        }
+        for (const tx of txs) stream.emit('data', tx);
+        stream.emit('end');
+      });
+      return stream;
+    };
+
+    let nextSaleTx: {
+      success: boolean;
+      transaction?: Record<string, unknown>;
+      message?: string;
+    } = {
+      success: true,
+      transaction: {
+        id: 'bt-mismatch-sale-1',
+        status: 'submitted_for_settlement',
+        amount: '1.00',
+        currencyIsoCode: 'USD',
+        paymentInstrumentType: 'paypal_account',
+      },
+    };
+    let searchResults: Array<Record<string, unknown>> = [];
+    let saleCalls = 0;
+    let voidCalls = 0;
+
+    const mockGateway = {
+      clientToken: {
+        generate: async () => ({ clientToken: 'mock-client-token' }),
+      },
+      transaction: {
+        sale: async () => {
+          saleCalls += 1;
+          return nextSaleTx;
+        },
+        find: async (txId: string) => ({
+          id: txId,
+          status: 'authorized',
+          amount: '95.00',
+          currencyIsoCode: 'USD',
+        }),
+        void: async () => {
+          voidCalls += 1;
+          return { success: true, transaction: { status: 'voided' } };
+        },
+        refund: async () => ({ success: true, transaction: { id: 'refund-1' } }),
+        search: () => makeMockSearchStream(searchResults),
+      },
+      webhookNotification: {
+        parse: async (_sig: string, payload: string) => JSON.parse(payload),
+      },
+    } as unknown as braintree.BraintreeGateway;
+
+    const payApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      braintreeGateway: mockGateway,
+      verifyToken: async (token: string) => {
+        if (token === 'token-buyer') {
+          return { uid: 'uid-pay-buyer', email: 'paybuyer@bernos.test', email_verified: true };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+    });
+
+    const payServer = payApp.listen(0, '127.0.0.1');
+    let payBaseUrl = '';
+    await new Promise<void>((resolve) => {
+      payServer.once('listening', () => {
+        const a = payServer.address();
+        if (a && typeof a === 'object') payBaseUrl = `http://127.0.0.1:${a.port}`;
+        resolve();
+      });
+    });
+
+    try {
+      const seedInitialStock = loadBackendState();
+      seedInitialStock.productStock['signature-hoodie'] = {
+        productId: 'signature-hoodie',
+        stock: 20,
+        updatedAtMs: Date.now(),
+      };
+      saveBackendState(seedInitialStock);
+      const stockBefore = 20;
+
+      // 1) Sale returns wrong amount ('1.00' instead of '95.00') -> void + cancel/restock + 402
+      const mismatchSaleRes = await fetch(`${payBaseUrl}/api/payments/braintree/checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+          'Idempotency-Key': 'idem-mismatch-sale-1',
+        },
+        body: JSON.stringify({
+          paymentMethodNonce: 'fake-nonce-1',
+          customerName: 'Pay Buyer',
+          email: 'paybuyer@bernos.test',
+          customerPhone: '+251911001122',
+          shippingAddress: 'Bole Rd 10, Addis Ababa',
+          fulfillmentType: 'PICKUP',
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(mismatchSaleRes.status, 402);
+      const mismatchBody = (await mismatchSaleRes.json()) as { code: string };
+      assert.equal(mismatchBody.code, 'BRAINTREE_AMOUNT_OR_CURRENCY_MISMATCH');
+      assert.equal(voidCalls, 1);
+      assert.equal(loadBackendState().productStock['signature-hoodie']?.stock, stockBefore);
+      assert.equal(
+        loadBackendState().auditLogs.some(
+          (a) => a.action === 'BRAINTREE_PAYMENT_DISCREPANCY'
+        ),
+        true
+      );
+
+      // 2) Sale returns wrong currency ('EUR' instead of 'USD') -> void + cancel/restock + 402
+      nextSaleTx = {
+        success: true,
+        transaction: {
+          id: 'bt-mismatch-eur-1',
+          status: 'settled',
+          amount: '95.00',
+          currencyIsoCode: 'EUR',
+          paymentInstrumentType: 'credit_card',
+        },
+      };
+      const eurSaleRes = await fetch(`${payBaseUrl}/api/payments/braintree/checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+          'Idempotency-Key': 'idem-mismatch-eur-1',
+        },
+        body: JSON.stringify({
+          paymentMethodNonce: 'fake-nonce-2',
+          customerName: 'Pay Buyer',
+          email: 'paybuyer@bernos.test',
+          customerPhone: '+251911001122',
+          shippingAddress: 'Bole Rd 10, Addis Ababa',
+          fulfillmentType: 'PICKUP',
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(eurSaleRes.status, 402);
+      assert.equal(voidCalls, 2);
+
+      // 3) Pending Braintree order recovery with authorized tx returns 409 CHECKOUT_IN_PROGRESS without calling sale()
+      const seedState = loadBackendState();
+      const staleTs = Date.now() - (UNPAID_ORDER_EXPIRY_MS + 120_000);
+      seedState.orders.unshift({
+        id: 'ord_pending_rec_1',
+        orderNumber: 'BRN-PREC1',
+        buyerUid: 'uid-pay-buyer',
+        buyerAuthProvider: 'email',
+        customerName: 'Pay Buyer',
+        email: 'paybuyer@bernos.test',
+        shippingAddress: 'Bole Rd 10, Addis Ababa',
+        fulfillmentType: 'PICKUP',
+        paymentMethod: 'PAYPAL_BRAINTREE',
+        paymentStatus: 'PENDING_BRAINTREE',
+        paymentGateway: 'PAYPAL_BRAINTREE',
+        branchId: 'addis-bole',
+        verificationCode: 'BRN-PREC99',
+        itemCount: 1,
+        subtotalCents: 9500,
+        bundleDiscountCents: 0,
+        shippingCents: 0,
+        driverDeliveryFeeCents: 0,
+        totalCents: 9500,
+        subtotal: 95,
+        bundleDiscount: 0,
+        shipping: 0,
+        deliveryDistanceKm: 0,
+        driverDeliveryFee: 0,
+        total: 95,
+        currency: 'USD',
+        items: [
+          {
+            productId: 'signature-hoodie',
+            name: 'SIGNATURE HOODIE',
+            sku: '001',
+            size: 'L',
+            quantity: 1,
+            unitPriceCents: 9500,
+            lineTotalCents: 9500,
+            lineTotal: 95,
+          },
+        ],
+        status: 'CONFIRMED',
+        createdAtMs: staleTs,
+        updatedAtMs: staleTs,
+        isGuestOrder: false,
+        idempotencyKey: 'idem-pending-rec-1',
+      });
+      seedState.idempotencyRecords.unshift({
+        key: 'idem-pending-rec-1',
+        route: 'braintree',
+        orderId: 'ord_pending_rec_1',
+        buyerUid: 'uid-pay-buyer',
+        email: 'paybuyer@bernos.test',
+        createdAtMs: staleTs,
+        updatedAtMs: staleTs,
+        status: 'PENDING_GATEWAY',
+      });
+      saveBackendState(seedState);
+
+      const saleCallsBeforeRecovery = saleCalls;
+      searchResults = [
+        {
+          id: 'bt-found-auth-1',
+          status: 'authorized',
+          amount: '95.00',
+          currencyIsoCode: 'USD',
+        },
+      ];
+      const recInProgressRes = await fetch(`${payBaseUrl}/api/payments/braintree/checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-buyer',
+          'Idempotency-Key': 'idem-pending-rec-1',
+        },
+        body: JSON.stringify({
+          paymentMethodNonce: 'fake-nonce-3',
+          customerName: 'Pay Buyer',
+          email: 'paybuyer@bernos.test',
+          customerPhone: '+251911001122',
+          shippingAddress: 'Bole Rd 10, Addis Ababa',
+          fulfillmentType: 'PICKUP',
+          items: [{ productId: 'signature-hoodie', size: 'L', quantity: 1 }],
+        }),
+      });
+      assert.equal(recInProgressRes.status, 409);
+      const recInProgBody = (await recInProgressRes.json()) as { code: string };
+      assert.equal(recInProgBody.code, 'CHECKOUT_IN_PROGRESS');
+      assert.equal(saleCalls, saleCallsBeforeRecovery);
+
+      // 4) Gateway error during reconciliation never expire-cancels >45m order
+      const failingGw = {
+        transaction: {
+          find: async () => {
+            throw new Error('Gateway 503');
+          },
+          search: () => makeMockSearchStream([], new Error('Gateway 503')),
+        },
+      } as unknown as braintree.BraintreeGateway;
+      const failGwSummary = await runPaymentReconciliation('test-reconciler', Date.now(), {
+        gateway: failingGw,
+      });
+      assert.equal(failGwSummary.expiredCancelledCount, 0);
+      assert.equal(
+        failGwSummary.details.find((d) => d.orderNumber === 'BRN-PREC1')?.outcome,
+        'SKIPPED'
+      );
+
+      // 5) Webhook settlement with mismatched amount flags discrepancy without marking PAID
+      const webhookPayload = JSON.stringify({
+        kind: 'transaction_settled',
+        transaction: {
+          id: 'bt-found-auth-1',
+          orderId: 'BRN-PREC1',
+          status: 'settled',
+          amount: '50.00',
+          currencyIsoCode: 'USD',
+        },
+      });
+      const webhookRes = await fetch(`${payBaseUrl}/api/payments/braintree/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bt_signature: 'sig', bt_payload: webhookPayload }),
+      });
+      assert.equal(webhookRes.status, 200);
+      const webhookBody = (await webhookRes.json()) as { discrepancy?: boolean };
+      assert.equal(webhookBody.discrepancy, true);
+      assert.equal(
+        loadBackendState().orders.find((o) => o.orderNumber === 'BRN-PREC1')?.paymentStatus,
+        'PENDING_BRAINTREE'
+      );
+
+      // 6) Reconciliation seeing settled tx with mismatched currency flags DISCREPANCY without marking PAID
+      const eurSettledGw = {
+        transaction: {
+          find: async () => ({
+            id: 'bt-found-auth-1',
+            status: 'settled',
+            amount: '95.00',
+            currencyIsoCode: 'EUR',
+          }),
+        },
+      } as unknown as braintree.BraintreeGateway;
+      const discSummary = await runPaymentReconciliation('test-reconciler', Date.now(), {
+        gateway: eurSettledGw,
+      });
+      assert.equal(discSummary.reconciledPaidCount, 0);
+      assert.equal(discSummary.flaggedDiscrepancyCount, 1);
+      assert.equal(
+        discSummary.details.find((d) => d.orderNumber === 'BRN-PREC1')?.outcome,
+        'DISCREPANCY'
+      );
+      assert.equal(
+        loadBackendState().orders.find((o) => o.orderNumber === 'BRN-PREC1')?.paymentStatus,
+        'PENDING_BRAINTREE'
+      );
+    } finally {
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      payServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => payServer.close(() => resolve()));
+    }
+  });
+
+  it('revokes deleted/downgraded admin JWT authority immediately from roster DB and fails closed on invite claim sync', async () => {
+    const dbFilePath = path.resolve(process.cwd(), '.data', 'bernos-backend.json');
+    const prevDbBackup = fs.existsSync(dbFilePath) ? fs.readFileSync(dbFilePath, 'utf8') : null;
+    const prevSupabaseUrl = process.env.SUPABASE_URL;
+    const prevServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    resetBackendStateCacheForTests();
+
+    const mockTeamMembersTable: Array<Record<string, unknown>> = [];
+    const mockTeamInvitesTable: Array<Record<string, unknown>> = [];
+    const mockShopsTable: Array<Record<string, unknown>> = [
+      {
+        id: 'addis-bole',
+        is_active: true,
+        payload: {
+          id: 'addis-bole',
+          name: 'BERNOS ADDIS BOLE STUDIO',
+          address: 'Cameroon St',
+          city: 'Addis Ababa',
+          country: 'Ethiopia',
+          postalCode: '1000',
+          phoneHint: '+251 11 000 0000',
+          coordinates: { lng: 38.788, lat: 8.999 },
+        },
+        updated_at_ms: Date.now(),
+      },
+    ];
+    let failClaimSync = false;
+    let revokeSessionsCalls = 0;
+
+    const branchAdminUid = '66666666-6666-4666-8666-666666666666';
+
+    const mockAuthSupabase = http.createServer(async (req, res) => {
+      const reqUrl = req.url || '';
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+
+      if (reqUrl.startsWith('/rest/v1/shops')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(mockShopsTable));
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/profiles')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: branchAdminUid, email: 'branch.admin@bernos.test' }));
+        return;
+      }
+      if (reqUrl === `/auth/v1/admin/users/${branchAdminUid}` && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: branchAdminUid,
+            email: 'branch.admin@bernos.test',
+            app_metadata: { provider: 'email', role: 'ADMIN', branchId: 'addis-bole' },
+          })
+        );
+        return;
+      }
+      if (reqUrl === `/auth/v1/admin/users/${branchAdminUid}` && req.method === 'PUT') {
+        if (failClaimSync) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'auth service down' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: branchAdminUid,
+            email: 'branch.admin@bernos.test',
+            app_metadata: parsedBody.app_metadata ?? {},
+          })
+        );
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/rpc/revoke_user_sessions')) {
+        revokeSessionsCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('1');
+        return;
+      }
+      if (reqUrl.startsWith('/rest/v1/team_members')) {
+        if (req.method === 'GET') {
+          const parsedUrl = new URL(reqUrl, 'http://127.0.0.1');
+          const eqEmail = parsedUrl.searchParams.get('email');
+          const rows = eqEmail?.startsWith('eq.')
+            ? mockTeamMembersTable.filter((r) => r.email === eqEmail.slice(3))
+            : mockTeamMembersTable;
+          const accept = String(req.headers.accept || '');
+          if (accept.includes('vnd.pgrst.object+json')) {
+            if (rows.length === 0) {
+              res.writeHead(406, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ code: 'PGRST116', message: '0 rows' }));
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(rows[0]));
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(rows));
+          }
+          return;
+        }
+        if (req.method === 'POST') {
+          const rows = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
+          for (const row of rows) {
+            const idx = mockTeamMembersTable.findIndex((r) => r.email === row.email);
+            if (idx >= 0) mockTeamMembersTable[idx] = row;
+            else mockTeamMembersTable.push(row);
+          }
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(rows));
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const parsedUrl = new URL(reqUrl, 'http://127.0.0.1');
+          const eqEmail = parsedUrl.searchParams.get('email');
+          const targetEmail = eqEmail?.startsWith('eq.') ? eqEmail.slice(3) : '';
+          const idx = mockTeamMembersTable.findIndex((r) => r.email === targetEmail);
+          if (idx >= 0) mockTeamMembersTable.splice(idx, 1);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+      }
+      if (reqUrl.startsWith('/rest/v1/team_invites')) {
+        if (req.method === 'POST') {
+          const rows = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
+          mockTeamInvitesTable.push(...rows);
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(rows));
+          return;
+        }
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(mockTeamInvitesTable));
+          return;
+        }
+        if (req.method === 'PATCH') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify([]));
+          return;
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([]));
+    });
+
+    await new Promise<void>((resolve) => mockAuthSupabase.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockAuthSupabase.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    process.env.SUPABASE_URL = `http://127.0.0.1:${addr.port}`;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key-rbac-test';
+    resetServerEnvCacheForTests();
+    resetSupabaseAdminClientForTests();
+
+    const rbacApp = createBernosBackendApp({
+      rootAdminEmail: 'root@bernos.test',
+      disableEmailSend: true,
+      verifyToken: async (token: string) => {
+        if (token === 'token-root') {
+          return { uid: 'uid-root', email: 'root@bernos.test', email_verified: true };
+        }
+        if (token === 'token-stale-branch-admin') {
+          // Simulates an unexpired JWT whose claims STILL carry old ADMIN + branchId
+          return {
+            uid: branchAdminUid,
+            email: 'branch.admin@bernos.test',
+            email_verified: true,
+            role: 'ADMIN',
+            branchId: 'addis-bole',
+          };
+        }
+        throw new Error('INVALID_TOKEN');
+      },
+    });
+
+    const rbacServer = rbacApp.listen(0, '127.0.0.1');
+    let rbacUrl = '';
+    await new Promise<void>((resolve) => {
+      rbacServer.once('listening', () => {
+        const a = rbacServer.address();
+        if (a && typeof a === 'object') rbacUrl = `http://127.0.0.1:${a.port}`;
+        resolve();
+      });
+    });
+
+    try {
+      // Seed Branch Admin
+      const addAdminRes = await fetch(`${rbacUrl}/api/team/members`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          email: 'branch.admin@bernos.test',
+          name: 'Branch Admin',
+          role: 'ADMIN',
+          branchId: 'addis-bole',
+        }),
+      });
+      assert.equal(addAdminRes.status, 201);
+
+      // Active admin can access /api/admin/orders and /api/team/members
+      assert.equal(
+        (
+          await fetch(`${rbacUrl}/api/admin/orders`, {
+            headers: { Authorization: 'Bearer token-stale-branch-admin' },
+          })
+        ).status,
+        200
+      );
+
+      // Downgrade Branch Admin -> TEAM; stale JWT with role=ADMIN must lose admin access immediately
+      const downgradeRes = await fetch(
+        `${rbacUrl}/api/team/members/${encodeURIComponent('branch.admin@bernos.test')}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer token-root',
+          },
+          body: JSON.stringify({ role: 'TEAM' }),
+        }
+      );
+      assert.equal(downgradeRes.status, 200);
+
+      assert.equal(
+        (
+          await fetch(`${rbacUrl}/api/admin/orders`, {
+            headers: { Authorization: 'Bearer token-stale-branch-admin' },
+          })
+        ).status,
+        403
+      );
+      assert.equal(
+        (
+          await fetch(`${rbacUrl}/api/team/members`, {
+            headers: { Authorization: 'Bearer token-stale-branch-admin' },
+          })
+        ).status,
+        403
+      );
+      // TEAM dispatch route still permitted while ACTIVE in TEAM role
+      assert.equal(
+        (
+          await fetch(`${rbacUrl}/api/admin/driver-dispatch`, {
+            headers: { Authorization: 'Bearer token-stale-branch-admin' },
+          })
+        ).status,
+        200
+      );
+
+      // Invite failure must fail closed (502) and NOT mutate roster when Supabase claim sync fails
+      failClaimSync = true;
+      const failInviteRes = await fetch(`${rbacUrl}/api/team/invites`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          email: 'branch.admin@bernos.test',
+          name: 'Branch Admin',
+          role: 'ADMIN',
+          branchId: 'addis-bole',
+        }),
+      });
+      assert.equal(failInviteRes.status, 502);
+      assert.equal(
+        mockTeamMembersTable.find((m) => m.email === 'branch.admin@bernos.test')?.role,
+        'TEAM'
+      );
+
+      // Re-inviting with claim sync restored promotes role AND revokes old sessions
+      failClaimSync = false;
+      const revokesBefore = revokeSessionsCalls;
+      const okInviteRes = await fetch(`${rbacUrl}/api/team/invites`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token-root',
+        },
+        body: JSON.stringify({
+          email: 'branch.admin@bernos.test',
+          name: 'Branch Admin',
+          role: 'ADMIN',
+          branchId: 'addis-bole',
+        }),
+      });
+      assert.equal(okInviteRes.status, 201);
+      assert.ok(revokeSessionsCalls > revokesBefore);
+
+      // Removing member revokes ALL staff routes immediately even with stale JWT claims
+      const delMemberRes = await fetch(
+        `${rbacUrl}/api/team/members/${encodeURIComponent('branch.admin@bernos.test')}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer token-root' },
+        }
+      );
+      assert.equal(delMemberRes.status, 200);
+      assert.equal(
+        (
+          await fetch(`${rbacUrl}/api/admin/orders`, {
+            headers: { Authorization: 'Bearer token-stale-branch-admin' },
+          })
+        ).status,
+        403
+      );
+      assert.equal(
+        (
+          await fetch(`${rbacUrl}/api/admin/driver-dispatch`, {
+            headers: { Authorization: 'Bearer token-stale-branch-admin' },
+          })
+        ).status,
+        403
+      );
+    } finally {
+      if (prevSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevSupabaseUrl;
+      if (prevServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceRoleKey;
+      resetServerEnvCacheForTests();
+      resetSupabaseAdminClientForTests();
+      if (prevDbBackup !== null) {
+        fs.writeFileSync(dbFilePath, prevDbBackup, 'utf8');
+      } else if (fs.existsSync(dbFilePath)) {
+        fs.unlinkSync(dbFilePath);
+      }
+      resetBackendStateCacheForTests();
+      rbacServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => rbacServer.close(() => resolve()));
+      mockAuthSupabase.closeAllConnections?.();
+      await new Promise<void>((resolve) => mockAuthSupabase.close(() => resolve()));
+    }
+  });
+});
+
 
 

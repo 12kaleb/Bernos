@@ -9,6 +9,8 @@ import {
   formatBraintreeDeclineMessage,
   getBraintreeGateway,
   getBraintreePaymentConfig,
+  verifyBraintreeTransactionAmountAndCurrency,
+  voidOrRefundBraintreeTransaction,
 } from '../payments.ts';
 import { sendOrderConfirmationEmail } from '../services/email.ts';
 import {
@@ -62,9 +64,12 @@ export function createPaymentsRouter(params: {
   paymentTokenLimiter: RequestHandler;
   guestOrderLimiter: RequestHandler;
   disableEmailSend?: boolean;
+  braintreeGateway?: import('braintree').BraintreeGateway;
 }) {
-  const { auth, paymentTokenLimiter, guestOrderLimiter, disableEmailSend } = params;
+  const { auth, paymentTokenLimiter, guestOrderLimiter, disableEmailSend, braintreeGateway } = params;
   const router = Router();
+
+  const resolveGateway = () => braintreeGateway ?? getBraintreeGateway();
 
   router.get('/payments/config', async (req, res) => {
     const requestedBranchId = sanitizeShortText(req.query.branchId, 64);
@@ -87,7 +92,7 @@ export function createPaymentsRouter(params: {
   });
 
   router.post('/payments/braintree/client-token', paymentTokenLimiter, async (_req, res) => {
-    const gateway = getBraintreeGateway();
+    const gateway = resolveGateway();
     if (!gateway) {
       res.status(503).json({
         code: 'BRAINTREE_NOT_CONFIGURED',
@@ -159,7 +164,7 @@ export function createPaymentsRouter(params: {
         return;
       }
 
-      const gateway = getBraintreeGateway();
+      const gateway = resolveGateway();
       if (!gateway) {
         res.status(503).json({
           code: 'BRAINTREE_NOT_CONFIGURED',
@@ -266,6 +271,50 @@ export function createPaymentsRouter(params: {
           if (foundTx) {
             const cls = classifyBraintreeTransactionStatus(foundTx.status);
             if (cls === 'PAID') {
+              const txCheck = verifyBraintreeTransactionAmountAndCurrency(
+                foundTx,
+                existingOrder.totalCents,
+                existingOrder.currency || 'USD'
+              );
+              if (!txCheck.ok) {
+                const mismatchNow = Date.now();
+                const reversal = foundTx.id
+                  ? await voidOrRefundBraintreeTransaction(foundTx.id, gateway)
+                  : { ok: false, action: 'FAILED' as const };
+                if (reversal.ok) {
+                  await cancelAtomicOrderRepo({
+                    orderIdOrNumber: existingOrder.id,
+                    nextPaymentStatus: 'REFUNDED',
+                    cancelledBy: 'braintree-verification',
+                    cancelReason: txCheck.reason || 'Transaction amount or currency mismatch',
+                    refundReferenceId: reversal.refundId,
+                    refundedAtMs: mismatchNow,
+                    nowMs: mismatchNow,
+                  });
+                }
+                await updateIdempotencyStatusByOrderIdRepo(
+                  existingOrder.id,
+                  'FAILED',
+                  mismatchNow
+                );
+                await appendAuditRepo({
+                  action: 'BRAINTREE_PAYMENT_DISCREPANCY',
+                  actorUid: existingOrder.buyerUid,
+                  actorLabel: isVerifiedCaller
+                    ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
+                    : `Guest (${existingOrder.customerName})`,
+                  targetId: existingOrder.orderNumber,
+                  branchId: existingOrder.branchId,
+                  summary: `Rejected mismatched Braintree recovery tx (${foundTx.id}) for ${existingOrder.orderNumber}: ${txCheck.reason}`,
+                });
+                res.status(402).json({
+                  code: 'BRAINTREE_AMOUNT_OR_CURRENCY_MISMATCH',
+                  error:
+                    'Gateway payment amount or currency did not match the verified USD order total.',
+                });
+                return;
+              }
+
               const settledAt = Date.now();
               const updatedOrder: ServerOrderRecord = {
                 ...existingOrder,
@@ -336,6 +385,27 @@ export function createPaymentsRouter(params: {
               });
               return;
             }
+
+            // cls === 'PENDING': an active/authorized transaction already exists — never charge twice.
+            const pendingNow = Date.now();
+            if (foundTx.id && foundTx.id !== existingOrder.braintreeTransactionId) {
+              await upsertOrderRepo({
+                ...existingOrder,
+                braintreeTransactionId: foundTx.id,
+                updatedAtMs: pendingNow,
+              });
+            }
+            await updateIdempotencyStatusByOrderIdRepo(
+              existingOrder.id,
+              'PENDING_GATEWAY',
+              pendingNow
+            );
+            res.status(409).json({
+              code: 'CHECKOUT_IN_PROGRESS',
+              error:
+                'A Braintree payment transaction is already pending settlement for this order. Wait a moment and check your order status.',
+            });
+            return;
           }
 
           // No transaction existed on Braintree yet — submit the pending order's sale now
@@ -386,6 +456,50 @@ export function createPaymentsRouter(params: {
                 paymentMode,
                 existingOrder.fulfillmentType
               ),
+            });
+            return;
+          }
+
+          const saleCheck = verifyBraintreeTransactionAmountAndCurrency(
+            saleResult.transaction,
+            existingOrder.totalCents,
+            existingOrder.currency || 'USD'
+          );
+          if (!saleCheck.ok) {
+            const mismatchNow = Date.now();
+            const reversal = await voidOrRefundBraintreeTransaction(
+              saleResult.transaction.id,
+              gateway
+            );
+            await cancelAtomicOrderRepo({
+              orderIdOrNumber: existingOrder.id,
+              nextPaymentStatus: reversal.ok ? 'REFUNDED' : 'CANCELLED',
+              cancelledBy: 'braintree-verification',
+              cancelReason: saleCheck.reason || 'Transaction amount or currency mismatch',
+              ...(reversal.ok && reversal.refundId
+                ? { refundReferenceId: reversal.refundId, refundedAtMs: mismatchNow }
+                : {}),
+              nowMs: mismatchNow,
+            });
+            await updateIdempotencyStatusByOrderIdRepo(
+              existingOrder.id,
+              'FAILED',
+              mismatchNow
+            );
+            await appendAuditRepo({
+              action: 'BRAINTREE_PAYMENT_DISCREPANCY',
+              actorUid: existingOrder.buyerUid,
+              actorLabel: isVerifiedCaller
+                ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
+                : `Guest (${existingOrder.customerName})`,
+              targetId: existingOrder.orderNumber,
+              branchId: existingOrder.branchId,
+              summary: `Voided/rejected mismatched retry payment (${saleResult.transaction.id}) for ${existingOrder.orderNumber}: ${saleCheck.reason}`,
+            });
+            res.status(402).json({
+              code: 'BRAINTREE_AMOUNT_OR_CURRENCY_MISMATCH',
+              error:
+                'Payment amount or currency did not match the verified USD order total and was reversed.',
             });
             return;
           }
@@ -699,6 +813,47 @@ export function createPaymentsRouter(params: {
             return;
           }
 
+          const saleCheck = verifyBraintreeTransactionAmountAndCurrency(
+            saleResult.transaction,
+            pricing.totalCents,
+            pendingRecord.currency || 'USD'
+          );
+          if (!saleCheck.ok) {
+            const mismatchNow = Date.now();
+            const reversal = await voidOrRefundBraintreeTransaction(
+              saleResult.transaction.id,
+              gateway
+            );
+            await cancelAtomicOrderRepo({
+              orderIdOrNumber: orderId,
+              nextPaymentStatus: reversal.ok ? 'REFUNDED' : 'CANCELLED',
+              cancelledBy: 'braintree-verification',
+              cancelReason: saleCheck.reason || 'Transaction amount or currency mismatch',
+              ...(reversal.ok && reversal.refundId
+                ? { refundReferenceId: reversal.refundId, refundedAtMs: mismatchNow }
+                : {}),
+              nowMs: mismatchNow,
+            });
+            await updateIdempotencyStatusByOrderIdRepo(orderId, 'FAILED', mismatchNow);
+            await appendAuditRepo({
+              action: 'BRAINTREE_PAYMENT_DISCREPANCY',
+              actorUid: pendingRecord.buyerUid,
+              actorLabel: isVerifiedCaller
+                ? caller?.email || caller?.phoneNumber || caller?.uid || 'member'
+                : `Guest (${customerName})`,
+              targetId: pendingRecord.orderNumber,
+              branchId: branchInfo.branchId,
+              summary: `Reversed/rejected mismatched Braintree payment (${saleResult.transaction.id}) for ${pendingRecord.orderNumber}: ${saleCheck.reason}`,
+            });
+
+            res.status(402).json({
+              code: 'BRAINTREE_AMOUNT_OR_CURRENCY_MISMATCH',
+              error:
+                'Payment amount or currency did not match the verified USD order total and was reversed.',
+            });
+            return;
+          }
+
           const braintreeTransactionId = saleResult.transaction.id;
           const braintreePaymentInstrument =
             saleResult.transaction.paymentInstrumentType || 'braintree';
@@ -780,7 +935,7 @@ export function createPaymentsRouter(params: {
     '/payments/braintree/webhook',
     express.urlencoded({ extended: false, limit: '1mb' }),
     async (req, res) => {
-      const gateway = getBraintreeGateway();
+      const gateway = resolveGateway();
       if (!gateway) {
         res.status(503).json({
           code: 'BRAINTREE_NOT_CONFIGURED',
@@ -805,15 +960,19 @@ export function createPaymentsRouter(params: {
           btPayload
         );
         const kind = String(notification.kind ?? '');
+        const webhookTx =
+          'transaction' in notification && notification.transaction
+            ? notification.transaction
+            : undefined;
         const txId =
-          'transaction' in notification && notification.transaction?.id
-            ? notification.transaction.id
+          webhookTx?.id
+            ? webhookTx.id
             : 'dispute' in notification && notification.dispute?.transaction?.id
               ? notification.dispute.transaction.id
               : undefined;
         const txOrderId =
-          'transaction' in notification && notification.transaction?.orderId
-            ? String(notification.transaction.orderId)
+          webhookTx?.orderId
+            ? String(webhookTx.orderId)
             : 'dispute' in notification && notification.dispute?.transaction?.orderId
               ? String(notification.dispute.transaction.orderId)
               : undefined;
@@ -865,6 +1024,24 @@ export function createPaymentsRouter(params: {
                   summary: `Ignored late Braintree (${kind}) settlement for already ${prev.status}/${prev.paymentStatus} order ${prev.orderNumber}`,
                 });
               } else {
+                const txCheck = verifyBraintreeTransactionAmountAndCurrency(
+                  webhookTx,
+                  prev.totalCents,
+                  prev.currency || 'USD'
+                );
+                if (!txCheck.ok) {
+                  await appendAuditRepo({
+                    action: 'BRAINTREE_PAYMENT_DISCREPANCY',
+                    actorUid: prev.buyerUid,
+                    actorLabel: 'braintree-webhook',
+                    targetId: prev.orderNumber,
+                    branchId: prev.branchId,
+                    summary: `Rejected Braintree webhook (${kind}) settlement for ${prev.orderNumber}: ${txCheck.reason}`,
+                  });
+                  res.json({ received: true, kind, discrepancy: true });
+                  return;
+                }
+
                 await upsertOrderRepo({
                   ...prev,
                   ...(txId && !prev.braintreeTransactionId

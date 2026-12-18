@@ -41,6 +41,7 @@ export type ServerAuditAction =
   | 'BRAINTREE_WEBHOOK_DISPUTED'
   | 'BRAINTREE_TRANSACTION_VOIDED'
   | 'BRAINTREE_TRANSACTION_REFUNDED'
+  | 'BRAINTREE_PAYMENT_DISCREPANCY'
   | 'STOCK_UPDATED'
   | 'ORDERS_CSV_EXPORTED'
   | 'ACCOUNT_DELETED'
@@ -332,7 +333,16 @@ function normalizeLoadedState(parsed: Partial<BackendDatabaseState>): BackendDat
   };
 }
 
+export function assertLocalFileStoreAllowed(operation: string): void {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      `PRODUCTION_LOCAL_STORE_FORBIDDEN: Refused local JSON file storage (${operation}) while NODE_ENV=production.`
+    );
+  }
+}
+
 export function loadBackendState(): BackendDatabaseState {
+  assertLocalFileStoreAllowed('loadBackendState');
   if (cachedState) return cachedState;
   ensureDirectories();
   try {
@@ -351,6 +361,7 @@ export function loadBackendState(): BackendDatabaseState {
 }
 
 function writeLocalStateFile(state: BackendDatabaseState): void {
+  assertLocalFileStoreAllowed('writeLocalStateFile');
   ensureDirectories();
   cachedState = state;
   const tempPath = path.resolve(
@@ -362,10 +373,12 @@ function writeLocalStateFile(state: BackendDatabaseState): void {
 }
 
 export function saveBackendStateLocally(state: BackendDatabaseState): void {
+  assertLocalFileStoreAllowed('saveBackendStateLocally');
   writeLocalStateFile(state);
 }
 
 export function saveBackendState(state: BackendDatabaseState): void {
+  assertLocalFileStoreAllowed('saveBackendState');
   writeLocalStateFile(state);
 }
 

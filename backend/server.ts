@@ -32,6 +32,7 @@ export interface BackendAppOptions {
   rootAdminEmail?: string | null;
   disableEmailSend?: boolean;
   disableRateLimits?: boolean;
+  braintreeGateway?: import('braintree').BraintreeGateway;
 }
 
 export function createBernosBackendApp(options?: BackendAppOptions) {
@@ -75,6 +76,7 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
       paymentTokenLimiter: limiters.paymentTokenLimiter,
       guestOrderLimiter: limiters.guestOrderLimiter,
       disableEmailSend: options?.disableEmailSend,
+      braintreeGateway: options?.braintreeGateway,
     })
   );
 
