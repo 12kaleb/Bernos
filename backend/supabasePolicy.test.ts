@@ -56,7 +56,8 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
     assert.match(schemaText, /drop policy if exists "styled_fits_admin_insert" on public\.styled_fits;/i);
     assert.match(configTomlText, /jwt_expiry\s*=\s*300/);
     assert.match(configTomlText, /enable_confirmations\s*=\s*true/);
-    assert.match(ciText, /uses:\s*supabase\/setup-cli@v1/i);
+    assert.match(ciText, /uses:\s*supabase\/setup-cli@v3/i);
+    assert.equal(/version:\s*latest/i.test(ciText), false, 'CI must pin Supabase CLI version instead of resolving latest');
     assert.match(ciText, /supabase\s+db\s+reset/i);
     assert.match(ciText, /supabase\s+test\s+db/i);
     assert.equal(/command\s+-v\s+supabase/i.test(ciText), false, 'CI must never conditionally skip pgTAP');
