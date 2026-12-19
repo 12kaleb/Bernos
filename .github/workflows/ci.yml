@@ -154,4 +154,3 @@ jobs:
           done
 
           bun run test:e2e
-```
