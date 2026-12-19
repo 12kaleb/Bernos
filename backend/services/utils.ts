@@ -1,6 +1,6 @@
 import type { Request } from 'express';
 import { getServerEnv } from '../config/env.ts';
-import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
+import { type ProductItem } from '../../shared/catalog.ts';
 import { loadBackendState } from '../store.ts';
 import { isSupabaseBackendConfigured } from './supabase.ts';
 import {
@@ -69,17 +69,16 @@ export function resolvePublicOrigin(req: Request): string {
 export async function resolveExtraCatalogProducts(
   rawItems: unknown[]
 ): Promise<ProductItem[]> {
-  const knownIds = new Set(ALL_CLOTHES.map((item) => item.id));
-  const unknownIds = new Set<string>();
+  const requestedIds = new Set<string>();
   for (const item of rawItems) {
     if (!item || typeof item !== 'object') continue;
     const pid = (item as Record<string, unknown>).productId;
-    if (typeof pid === 'string' && pid.trim() && !knownIds.has(pid.trim())) {
-      unknownIds.add(pid.trim());
+    if (typeof pid === 'string' && pid.trim()) {
+      requestedIds.add(pid.trim());
     }
-    if (unknownIds.size >= 20) break;
+    if (requestedIds.size >= 20) break;
   }
-  if (unknownIds.size === 0) return [];
+  if (requestedIds.size === 0) return [];
 
   if (!isSupabaseBackendConfigured()) {
     if (process.env.NODE_ENV === 'production') {
@@ -90,7 +89,7 @@ export async function resolveExtraCatalogProducts(
     const local = loadBackendState().localClothes ?? [];
     const out: ProductItem[] = [];
     for (const row of local) {
-      if (typeof row.id === 'string' && unknownIds.has(row.id)) {
+      if (typeof row.id === 'string' && requestedIds.has(row.id)) {
         const parsed = parseClothRowToProductItem(row);
         if (parsed) out.push(parsed);
       }
@@ -102,7 +101,7 @@ export async function resolveExtraCatalogProducts(
   const extra: ProductItem[] = [];
   const toFetch: string[] = [];
 
-  for (const id of unknownIds) {
+  for (const id of requestedIds) {
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) continue;
     const cached = extraCatalogCache.get(id);
     if (cached && cached.expiresAtMs > now) {

@@ -176,7 +176,9 @@ export function useBagManager(params: {
   const handleAddToBag = (
     productId: string,
     size: string,
-    origin?: FlyOriginPayload
+    origin?: FlyOriginPayload,
+    colorVariantId?: string,
+    colorName?: string
   ) => {
     const addedProduct = allClothes.find((item) => item.id === productId);
     if (!addedProduct) return;
@@ -205,7 +207,7 @@ export function useBagManager(params: {
         exclusiveProductIds,
       });
       if (!latestCheck.allowed) return prev;
-      return addItemToBag(prev, productId, size);
+      return addItemToBag(prev, productId, size, undefined, colorVariantId, colorName);
     });
 
     triggerFlyToBag(origin);

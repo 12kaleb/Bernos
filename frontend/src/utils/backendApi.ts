@@ -183,6 +183,7 @@ export interface CheckoutOrderPayload {
   branchName?: string;
   deliveryDistanceKm: number;
   deliveryCoordinates?: LngLatPoint;
+  promoCode?: string;
   idempotencyKey?: string;
   items: Array<{
     productId: string;
@@ -1101,3 +1102,173 @@ export async function deleteStyledFitOnBackend(fitId: string): Promise<void> {
   );
   await parseJsonOrThrow<{ ok: boolean }>(res);
 }
+
+// ---------------------------------------------------------------------------
+// Back-in-stock alerts, promo codes & bulk stock operations
+// ---------------------------------------------------------------------------
+
+export async function subscribeRestockAlertOnBackend(payload: {
+  productId: string;
+  size: string;
+  email: string;
+}): Promise<{
+  alert: import('../../../shared/types').RestockAlertRecord;
+  alreadySubscribed: boolean;
+}> {
+  const headers = await getBearerHeaders(true);
+  const res = await fetchWithTimeout('/api/alerts/restock', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchRestockAlertsFromBackend(): Promise<{
+  alerts: import('../../../shared/types').RestockAlertRecord[];
+  demand: Array<{ productId: string; productName: string; size: string; count: number }>;
+}> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/alerts/restock', {
+    method: 'GET',
+    headers,
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function deleteRestockAlertOnBackend(alertId: string): Promise<void> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/alerts/restock/${encodeURIComponent(alertId)}`,
+    { method: 'DELETE', headers }
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+export async function validatePromoCodeOnBackend(payload: {
+  code: string;
+  items: Array<{ productId: string; size: string; quantity: number; bundleId?: string }>;
+}): Promise<import('../../../shared/types').PromoValidationQuote> {
+  const res = await fetchWithTimeout('/api/promos/validate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonOrThrow<{
+    promo: import('../../../shared/types').PromoValidationQuote;
+  }>(res);
+  return data.promo;
+}
+
+export async function fetchAdminPromosFromBackend(): Promise<
+  import('../../../shared/types').PromoCodeRecord[]
+> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/promos', {
+    method: 'GET',
+    headers,
+  });
+  const data = await parseJsonOrThrow<{
+    promos: import('../../../shared/types').PromoCodeRecord[];
+  }>(res);
+  return data.promos;
+}
+
+export async function saveAdminPromoOnBackend(payload: {
+  code: string;
+  label: string;
+  type: import('../../../shared/types').PromoDiscountType;
+  value: number;
+  minSubtotalCents?: number;
+  maxUses?: number;
+  active?: boolean;
+}): Promise<import('../../../shared/types').PromoCodeRecord> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/promos', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonOrThrow<{
+    promo: import('../../../shared/types').PromoCodeRecord;
+  }>(res);
+  return data.promo;
+}
+
+export async function updateAdminPromoOnBackend(
+  code: string,
+  patch: { active?: boolean; label?: string; maxUses?: number | null }
+): Promise<import('../../../shared/types').PromoCodeRecord> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/promos/${encodeURIComponent(code)}`,
+    {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify(patch),
+    }
+  );
+  const data = await parseJsonOrThrow<{
+    promo: import('../../../shared/types').PromoCodeRecord;
+  }>(res);
+  return data.promo;
+}
+
+export async function deleteAdminPromoOnBackend(code: string): Promise<void> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout(
+    `/api/admin/promos/${encodeURIComponent(code)}`,
+    { method: 'DELETE', headers }
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+export async function bulkUpdateCatalogStockOnBackend(
+  updates: Array<{ productId: string; stock?: number; sizeStock?: Record<string, number> }>
+): Promise<{
+  updated: Array<{
+    productId: string;
+    stock: number;
+    sizeStock?: Record<string, number>;
+    updatedAtMs: number;
+  }>;
+  count: number;
+  restockAlertsTriggered?: number;
+}> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/catalog/stock/bulk', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ updates }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function bulkEditCatalogOnBackend(
+  updates: Array<{
+    productId: string;
+    price?: number | string;
+    stock?: number;
+    sizeStock?: Record<string, number>;
+  }>
+): Promise<{
+  updated: Array<{
+    productId: string;
+    price?: string;
+    priceCents?: number;
+    stock?: number;
+    sizeStock?: Record<string, number>;
+  }>;
+  count: number;
+  priceUpdatedCount: number;
+  restockAlertsTriggered?: number;
+}> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/catalog/bulk-edit', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ updates }),
+  });
+  return parseJsonOrThrow(res);
+}
+

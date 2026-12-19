@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { Check, Copy, Crown, Mail, Send } from 'lucide-react';
+import { Check, Copy, Crown, Download, Mail, Send } from 'lucide-react';
+import {
+  formatWaitlistRosterCsv,
+  triggerCsvDownload,
+} from '../../utils/csvExport';
 import type { ProductItem } from '../../data/collection';
 import { ADMIN_EMAIL } from '../../utils/adminCatalog';
 import type { ProductStatsRecord } from '../../utils/adminOperations';
@@ -252,16 +256,31 @@ export function AdminWaitlistTab({
           aria-labelledby="vip-waitlist-roster-heading"
           className="lg:col-span-6 bg-[#F8F7F3] border border-[#101010]/20 p-5 sm:p-6 flex flex-col gap-4"
         >
-          <div className="border-b border-[#101010]/15 pb-3">
-            <p className="font-body text-[11px] tracking-[0.04em] text-[#101010]/65">
-              VERIFIED SIGN-UPS
-            </p>
-            <h3
-              id="vip-waitlist-roster-heading"
-              className="mt-0.5 font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]"
+          <div className="border-b border-[#101010]/15 pb-3 flex items-end justify-between gap-3">
+            <div>
+              <p className="font-body text-[11px] tracking-[0.04em] text-[#101010]/65">
+                VERIFIED SIGN-UPS
+              </p>
+              <h3
+                id="vip-waitlist-roster-heading"
+                className="mt-0.5 font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]"
+              >
+                WAITLIST QUEUE ({waitlistEntries.length})
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                triggerCsvDownload(
+                  `bernos-waitlist-${new Date().toISOString().slice(0, 10)}.csv`,
+                  formatWaitlistRosterCsv(waitlistEntries)
+                )
+              }
+              className="inline-flex items-center gap-1.5 border border-[#101010]/25 hover:border-[#101010] bg-white px-3 py-1.5 font-body text-[10px] tracking-[0.04em] text-[#101010] cursor-pointer shrink-0"
             >
-              WAITLIST QUEUE ({waitlistEntries.length})
-            </h3>
+              <Download className="w-3 h-3" aria-hidden="true" />
+              <span>CSV</span>
+            </button>
           </div>
 
           {waitlistEntries.length === 0 ? (

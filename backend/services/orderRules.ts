@@ -394,6 +394,7 @@ export function buildPublicOrderView(order: SharedOrderRecord): PublicOrderTrack
     driverDeliveryFeeCents: order.driverDeliveryFeeCents,
     subtotalCents: order.subtotalCents,
     bundleDiscountCents: order.bundleDiscountCents,
+    ...(order.promoCode ? { promoCode: order.promoCode, promoDiscountCents: order.promoDiscountCents ?? 0, promoDiscount: order.promoDiscount ?? 0 } : {}),
     totalCents: order.totalCents,
     driverDeliveryFee: order.driverDeliveryFee,
     subtotal: order.subtotal,

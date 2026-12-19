@@ -7,6 +7,8 @@ import type {
   PaymentMethod,
   PaymentStatus,
   ProductStockEntry,
+  PromoCodeRecord,
+  RestockAlertRecord,
   SharedOrderRecord,
 } from '../shared/types.ts';
 
@@ -66,7 +68,14 @@ export type ServerAuditAction =
   | 'CLOTH_SAVED'
   | 'CLOTH_DELETED'
   | 'STYLED_FIT_SAVED'
-  | 'STYLED_FIT_DELETED';
+  | 'STYLED_FIT_DELETED'
+  | 'PROMO_SAVED'
+  | 'PROMO_DELETED'
+  | 'RESTOCK_ALERT_CREATED'
+  | 'RESTOCK_ALERT_REMOVED'
+  | 'RESTOCK_ALERT_NOTIFIED'
+  | 'BULK_STOCK_UPDATED'
+  | 'BULK_CATALOG_UPDATED';
 
 export interface ServerAuditEntry {
   id: string;
@@ -178,6 +187,8 @@ export interface BackendDatabaseState {
   productStock: Record<string, ProductStockEntry>;
   idempotencyRecords: IdempotencyRecord[];
   waitlist: ServerWaitlistEntry[];
+  promoCodes?: PromoCodeRecord[];
+  restockAlerts?: RestockAlertRecord[];
   localClothes?: Array<Record<string, unknown>>;
   localStyledFits?: Array<Record<string, unknown>>;
 }
@@ -228,6 +239,8 @@ function createEmptyState(): BackendDatabaseState {
     productStock: {},
     idempotencyRecords: [],
     waitlist: [],
+    promoCodes: [],
+    restockAlerts: [],
   };
 }
 

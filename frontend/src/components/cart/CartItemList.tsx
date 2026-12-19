@@ -369,9 +369,14 @@ export function CartItemList({
                 !isItemSoldOut && productBagQty > availableStock;
               const canIncrement = bagEligibility.allowed;
 
+              const matchedVariant = entry.colorVariantId
+                ? product.colorVariants?.find((v) => v.id === entry.colorVariantId)
+                : undefined;
+              const displayColor = entry.colorName || matchedVariant?.name;
+
               return (
                 <div
-                  key={`${product.id}-${entry.size}-${entry.bundleId ?? 'single'}`}
+                  key={`${product.id}-${entry.size}-${entry.colorVariantId ?? 'default'}-${entry.bundleId ?? 'single'}`}
                   className="py-5 flex gap-4 items-start"
                 >
                   <button
@@ -384,7 +389,7 @@ export function CartItemList({
                     className="relative w-24 aspect-[427/460] bg-[#D8D7D2] shrink-0 overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#101010]"
                   >
                     <ResponsiveImage
-                      src={product.image}
+                      src={matchedVariant?.image || product.image}
                       alt={product.alt}
                       sizes="96px"
                       className="w-full h-full object-cover object-center"
@@ -419,7 +424,8 @@ export function CartItemList({
                     </div>
 
                     <p className="font-body text-[12px] tracking-[0.03em] text-[#101010]/70">
-                      {product.sku} · SIZE {entry.size} ·{' '}
+                      {product.sku} · SIZE {entry.size}
+                      {displayColor ? ` · ${displayColor.toUpperCase()}` : ''} ·{' '}
                       {fmt(lineTotal / Math.max(1, entry.quantity))} EA
                       {bundleDiscountRate > 0
                         ? ` · FIT BUNDLE (${Math.round(bundleDiscountRate * 100)}% OFF)`

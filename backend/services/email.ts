@@ -161,3 +161,57 @@ export async function sendOrderConfirmationEmail(params: {
     return { sent: false };
   }
 }
+
+export async function sendRestockAlertEmail(params: {
+  toEmail: string;
+  productId: string;
+  productName: string;
+  size: string;
+  availableStock: number;
+  originUrl?: string;
+  disableEmailSend?: boolean;
+}): Promise<{ sent: boolean }> {
+  if (params.disableEmailSend || !params.toEmail) {
+    return { sent: false };
+  }
+  const env = getServerEnv();
+  const resendApiKey = env.RESEND_API_KEY ?? '';
+  if (!resendApiKey) {
+    return { sent: false };
+  }
+  const fromAddress = env.EMAIL_FROM || 'Bernos Studio <onboarding@resend.dev>';
+  const baseUrl = (params.originUrl || env.APP_URL || 'https://bernos.studio').replace(/\/+$/, '');
+  const shopUrl = `${baseUrl}/?product=${encodeURIComponent(params.productId)}`;
+
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [params.toEmail],
+        subject: `Back in stock: ${params.productName} (Size ${params.size}) · BERNOS`,
+        text: [
+          `Good news — ${params.productName} in size ${params.size} is back in stock (${params.availableStock} available).`,
+          '',
+          `Shop now before it sells out again: ${shopUrl}`,
+        ].join('\n'),
+        html: `
+          <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#F1F0EA;color:#101010;border:2px solid #101010;">
+            <p style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 8px;">BERNOS STUDIO · RESTOCK ALERT</p>
+            <h1 style="font-size:22px;margin:0 0 12px;">${escapeHtmlText(params.productName)}</h1>
+            <p style="font-size:14px;line-height:1.5;margin:0 0 16px;">Size <strong>${escapeHtmlText(params.size)}</strong> is back in stock with <strong>${Math.max(1, Math.round(params.availableStock))}</strong> piece(s) available.</p>
+            <p style="margin:20px 0;"><a href="${escapeHtmlText(shopUrl)}" style="display:inline-block;background:#101010;color:#C1FF00;padding:12px 22px;text-decoration:none;font-weight:700;font-size:12px;letter-spacing:0.06em;">SHOP NOW</a></p>
+          </div>
+        `,
+      }),
+    });
+    return { sent: resp.ok };
+  } catch {
+    return { sent: false };
+  }
+}
+

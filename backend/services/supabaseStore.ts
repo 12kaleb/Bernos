@@ -2,6 +2,9 @@ import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
 import type {
   ExclusiveOrderClaim,
   ProductStockEntry,
+  PromoCodeRecord,
+  PromoDiscountType,
+  RestockAlertRecord,
   StockReservationLine,
 } from '../../shared/types.ts';
 import {
@@ -1438,3 +1441,231 @@ export async function fetchExtraPublishedClothesFromSupabase(
   }
   return result;
 }
+
+// ---------------------------------------------------------------------------
+// Promo codes (public.promo_codes)
+// ---------------------------------------------------------------------------
+
+function mapRowToPromoCode(row: Record<string, unknown>): PromoCodeRecord {
+  return {
+    code: String(row.code),
+    label: String(row.label),
+    type: (row.type === 'FIXED_CENTS' ? 'FIXED_CENTS' : 'PERCENT') as PromoDiscountType,
+    value: Number(row.value) || 0,
+    minSubtotalCents: Number(row.min_subtotal_cents) || 0,
+    ...(row.max_uses !== null && row.max_uses !== undefined
+      ? { maxUses: Number(row.max_uses) }
+      : {}),
+    usedCount: Number(row.used_count) || 0,
+    ...(row.expires_at_ms !== null && row.expires_at_ms !== undefined
+      ? { expiresAtMs: Number(row.expires_at_ms) }
+      : {}),
+    active: row.active !== false,
+    createdBy: typeof row.created_by === 'string' ? row.created_by : 'system',
+    createdAtMs: Number(row.created_at_ms) || Date.now(),
+    updatedAtMs: Number(row.updated_at_ms) || Date.now(),
+  };
+}
+
+export async function listPromoCodesFromSupabase(): Promise<PromoCodeRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+  const res = await admin
+    .from('promo_codes')
+    .select('*')
+    .order('updated_at_ms', { ascending: false });
+  assertSupabaseOk(res, 'PROMO_CODES_LIST');
+  return (Array.isArray(res.data) ? res.data : []).map((row) =>
+    mapRowToPromoCode(row as Record<string, unknown>)
+  );
+}
+
+export async function findPromoCodeFromSupabase(
+  code: string
+): Promise<PromoCodeRecord | undefined> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return undefined;
+  const res = await admin
+    .from('promo_codes')
+    .select('*')
+    .eq('code', code)
+    .maybeSingle();
+  assertSupabaseOk(res, 'PROMO_CODE_FIND');
+  return res.data ? mapRowToPromoCode(res.data as Record<string, unknown>) : undefined;
+}
+
+export async function upsertPromoCodeToSupabase(
+  record: PromoCodeRecord
+): Promise<PromoCodeRecord> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    throw new Error('SUPABASE_CLIENT_UNAVAILABLE');
+  }
+  const row = {
+    code: record.code,
+    label: record.label,
+    type: record.type,
+    value: record.value,
+    min_subtotal_cents: record.minSubtotalCents,
+    max_uses: typeof record.maxUses === 'number' ? record.maxUses : null,
+    used_count: record.usedCount,
+    expires_at_ms: typeof record.expiresAtMs === 'number' ? record.expiresAtMs : null,
+    active: record.active,
+    created_by: record.createdBy,
+    created_at_ms: record.createdAtMs,
+    updated_at_ms: record.updatedAtMs,
+  };
+  const res = await admin
+    .from('promo_codes')
+    .upsert(row, { onConflict: 'code' })
+    .select('*')
+    .single();
+  assertSupabaseOk(res, 'PROMO_CODE_UPSERT');
+  return mapRowToPromoCode(res.data as Record<string, unknown>);
+}
+
+export async function incrementPromoUsageInSupabase(
+  code: string,
+  nowMs = Date.now()
+): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin.rpc('increment_promo_usage', {
+    p_code: code,
+    p_now_ms: nowMs,
+  });
+  assertSupabaseOk(res, 'PROMO_CODE_INCREMENT');
+  const data = res.data as { ok?: boolean } | null;
+  return data?.ok === true;
+}
+
+export async function deletePromoCodeFromSupabase(code: string): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin
+    .from('promo_codes')
+    .delete()
+    .eq('code', code)
+    .select('code');
+  assertSupabaseOk(res, 'PROMO_CODE_DELETE');
+  return Array.isArray(res.data) && res.data.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Restock alerts (public.restock_alerts)
+// ---------------------------------------------------------------------------
+
+function mapRowToRestockAlert(row: Record<string, unknown>): RestockAlertRecord {
+  return {
+    id: String(row.id),
+    productId: String(row.product_id),
+    productName: String(row.product_name),
+    size: String(row.size),
+    email: String(row.email),
+    ...(typeof row.user_id === 'string' && row.user_id ? { userId: row.user_id } : {}),
+    createdAtMs: Number(row.created_at_ms) || Date.now(),
+    ...(row.notified_at_ms !== null && row.notified_at_ms !== undefined
+      ? { notifiedAtMs: Number(row.notified_at_ms) }
+      : {}),
+  };
+}
+
+export async function listRestockAlertsFromSupabase(): Promise<RestockAlertRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+  const res = await admin
+    .from('restock_alerts')
+    .select('*')
+    .order('created_at_ms', { ascending: false })
+    .limit(1000);
+  assertSupabaseOk(res, 'RESTOCK_ALERTS_LIST');
+  return (Array.isArray(res.data) ? res.data : []).map((row) =>
+    mapRowToRestockAlert(row as Record<string, unknown>)
+  );
+}
+
+export async function upsertRestockAlertInSupabase(
+  record: RestockAlertRecord
+): Promise<{ record: RestockAlertRecord; alreadySubscribed: boolean }> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    throw new Error('SUPABASE_CLIENT_UNAVAILABLE');
+  }
+  const existingRes = await admin
+    .from('restock_alerts')
+    .select('*')
+    .eq('product_id', record.productId)
+    .ilike('size', record.size)
+    .ilike('email', record.email)
+    .maybeSingle();
+  assertSupabaseOk(existingRes, 'RESTOCK_ALERT_LOOKUP');
+  if (existingRes.data) {
+    const existing = mapRowToRestockAlert(existingRes.data as Record<string, unknown>);
+    if (existing.notifiedAtMs) {
+      // Allow re-subscribing cleanly if a previous alert was already dispatched.
+      const reopenRes = await admin
+        .from('restock_alerts')
+        .update({ notified_at_ms: null, created_at_ms: record.createdAtMs })
+        .eq('id', existing.id)
+        .select('*')
+        .single();
+      assertSupabaseOk(reopenRes, 'RESTOCK_ALERT_REOPEN');
+      return {
+        record: mapRowToRestockAlert(reopenRes.data as Record<string, unknown>),
+        alreadySubscribed: false,
+      };
+    }
+    return { record: existing, alreadySubscribed: true };
+  }
+
+  const insertRes = await admin
+    .from('restock_alerts')
+    .insert({
+      id: record.id,
+      product_id: record.productId,
+      product_name: record.productName,
+      size: record.size,
+      email: record.email,
+      user_id: record.userId ?? null,
+      created_at_ms: record.createdAtMs,
+      notified_at_ms: null,
+    })
+    .select('*')
+    .single();
+  assertSupabaseOk(insertRes, 'RESTOCK_ALERT_INSERT');
+  return {
+    record: mapRowToRestockAlert(insertRes.data as Record<string, unknown>),
+    alreadySubscribed: false,
+  };
+}
+
+export async function claimRestockAlertsInSupabase(
+  productId: string,
+  sizes?: string[],
+  nowMs = Date.now()
+): Promise<RestockAlertRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+  const res = await admin.rpc('claim_restock_alerts_for_notify', {
+    p_product_id: productId,
+    p_sizes: sizes && sizes.length > 0 ? sizes : null,
+    p_now_ms: nowMs,
+  });
+  assertSupabaseOk(res, 'RESTOCK_ALERTS_CLAIM');
+  return (Array.isArray(res.data) ? res.data : []).map((row) =>
+    mapRowToRestockAlert(row as Record<string, unknown>)
+  );
+}
+
+export async function deleteRestockAlertFromSupabase(id: string): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const res = await admin
+    .from('restock_alerts')
+    .delete()
+    .eq('id', id)
+    .select('id');
+  assertSupabaseOk(res, 'RESTOCK_ALERT_DELETE');
+  return Array.isArray(res.data) && res.data.length > 0;
+}
+

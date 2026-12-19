@@ -31,10 +31,13 @@ import {
 import {
   formatUsdPriceString,
   getAdjacentProduct,
+  getColorVariantStockCount,
   getSizeMeasurements,
   type BagEntry,
+  type ProductColorVariant,
 } from '../utils/catalog';
 import { ResponsiveImage } from './ResponsiveImage';
+import { RestockAlertBox } from './RestockAlertBox';
 import {
   resolveVisibleOriginRect,
   toFlyRect,
@@ -122,6 +125,7 @@ export function ProductDetailsModal({
   subscribeReviews = subscribeToProductReviews,
 }: ProductDetailsModalProps) {
   const [selectedSize, setSelectedSize] = useState<string>('');
+  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
   const [justAdded, setJustAdded] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -152,6 +156,7 @@ export function ProductDetailsModal({
       return;
     }
     setSelectedSize(product.sizes[1] ?? product.sizes[0] ?? 'M');
+    setSelectedVariantId(product.colorVariants?.[0]?.id ?? null);
     setActivePhotoIndex(0);
     setJustAdded(false);
     setImageError(false);
@@ -240,12 +245,20 @@ export function ProductDetailsModal({
     order.items.some((item) => item.productId === product.id)
   );
 
+  const activeVariant: ProductColorVariant | undefined =
+    product.colorVariants?.find((v) => v.id === selectedVariantId) ??
+    product.colorVariants?.[0];
+  const variantSizeStock = getColorVariantStockCount(activeVariant, activeSize);
+
   const galleryPhotos = getProductGalleryPhotos(product, MAX_CLOTH_TOTAL_IMAGES);
   const boundedPhotoIndex =
     galleryPhotos.length > 0
       ? Math.min(activePhotoIndex, galleryPhotos.length - 1)
       : 0;
-  const activePhotoSrc = galleryPhotos[boundedPhotoIndex] ?? product.image;
+  const activePhotoSrc =
+    (boundedPhotoIndex === 0 && activeVariant?.image) ||
+    galleryPhotos[boundedPhotoIndex] ||
+    product.image;
 
   const handleCyclePhoto = (direction: 'prev' | 'next') => {
     if (galleryPhotos.length <= 1) return;
@@ -664,6 +677,52 @@ export function ProductDetailsModal({
                     );
                   })}
                 </div>
+
+                {product.colorVariants && product.colorVariants.length > 0 && (
+                  <div className="pt-2 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-body text-[11.5px] tracking-[0.03em] text-[#101010]">
+                        COLOR: {activeVariant?.name.toUpperCase()}
+                      </span>
+                      {variantSizeStock !== null && (
+                        <span className="font-body text-[11px] tracking-[0.02em] text-[#101010]/70 tabular-nums">
+                          {variantSizeStock > 0
+                            ? `${variantSizeStock} IN ${activeSize}`
+                            : `OUT IN ${activeSize}`}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={`Choose color for ${product.name}`}
+                      className="flex items-center gap-2.5"
+                    >
+                      {product.colorVariants.map((variant) => {
+                        const isSelected = activeVariant?.id === variant.id;
+                        const vStock = getColorVariantStockCount(variant, activeSize);
+                        const vEmpty = vStock !== null && vStock <= 0;
+                        return (
+                          <button
+                            key={variant.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedVariantId(variant.id);
+                              setActivePhotoIndex(0);
+                            }}
+                            aria-pressed={isSelected}
+                            aria-label={`${variant.name}${vStock !== null ? ` (${vStock} in ${activeSize})` : ''}`}
+                            className={`w-7 h-7 rounded-full border transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#101010] ${
+                              isSelected
+                                ? 'border-[#101010] ring-2 ring-[#101010] ring-offset-2 ring-offset-[#F1F0EA]'
+                                : 'border-[#101010]/35 hover:border-[#101010]'
+                            } ${vEmpty ? 'opacity-35' : ''}`}
+                            style={{ backgroundColor: variant.hex }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {isExclusiveLocked && (
@@ -728,6 +787,15 @@ export function ProductDetailsModal({
                           ? `ADDED SIZE ${activeSize} TO BAG`
                           : `ADD TO BAG — ${formatUsdPriceString(product.price)}`}
               </button>
+
+              {isSoldOut && (
+                <RestockAlertBox
+                  productId={product.id}
+                  productName={product.name}
+                  size={activeSize}
+                  defaultEmail={user?.email ?? ''}
+                />
+              )}
 
               <dl className="border-t border-[#101010]/15 pt-5 grid grid-cols-1 gap-3 text-[13px] leading-[1.4]">
                 <div className="flex justify-between gap-4 border-b border-[#101010]/10 pb-2.5">

@@ -55,16 +55,24 @@ export function getAllProductStockSnapshot(
   const snapshot: Record<string, ProductStockEntry> = {};
   for (const item of [...ALL_CLOTHES, ...extraProducts]) {
     const existing = state.productStock[item.id];
-    snapshot[item.id] = existing ?? {
-      productId: item.id,
-      stock: resolveCatalogDefaultStock(item),
-      ...(item.sizeStock ? { sizeStock: { ...item.sizeStock } } : {}),
-      updatedAtMs: 0,
-    };
+    snapshot[item.id] = existing
+      ? {
+          ...existing,
+          ...(existing.sizeStock ? { sizeStock: { ...existing.sizeStock } } : {}),
+        }
+      : {
+          productId: item.id,
+          stock: resolveCatalogDefaultStock(item),
+          ...(item.sizeStock ? { sizeStock: { ...item.sizeStock } } : {}),
+          updatedAtMs: 0,
+        };
   }
   for (const [id, entry] of Object.entries(state.productStock)) {
     if (!snapshot[id]) {
-      snapshot[id] = entry;
+      snapshot[id] = {
+        ...entry,
+        ...(entry.sizeStock ? { sizeStock: { ...entry.sizeStock } } : {}),
+      };
     }
   }
   return snapshot;
@@ -186,5 +194,8 @@ export function updateProductStockLevel(
   }
   entry.updatedAtMs = now;
   state.productStock[productId] = entry;
-  return entry;
+  return {
+    ...entry,
+    ...(entry.sizeStock ? { sizeStock: { ...entry.sizeStock } } : {}),
+  };
 }

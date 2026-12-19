@@ -513,6 +513,7 @@ export interface UseCheckoutParams {
   ) => Promise<OrderRecordedResult | void> | OrderRecordedResult | void;
   onRemoveItem: (productId: string, size: string, bundleId?: string) => void;
   onClearBag: () => void;
+  promoCode?: string;
   services?: CheckoutServiceDeps;
 }
 
@@ -531,6 +532,7 @@ export function useCheckout({
   onOrderRecorded,
   onRemoveItem,
   onClearBag,
+  promoCode,
   services,
 }: UseCheckoutParams) {
   const [state, dispatch] = useReducer(
@@ -988,6 +990,7 @@ export function useCheckout({
         branchName: activeShop.name,
         deliveryDistanceKm: totals.deliveryDistanceKm,
         deliveryCoordinates,
+        ...(promoCode ? { promoCode } : {}),
         idempotencyKey: activeIdempotencyKey,
         items: detailedItems.map((item) => ({
           productId: item.product.id,
@@ -1110,6 +1113,7 @@ export function useCheckout({
       remainingDropUnits,
       activeShop,
       totals.deliveryDistanceKm,
+      promoCode,
       detailedItems,
       finalizeConfirmedServerOrder,
     ]

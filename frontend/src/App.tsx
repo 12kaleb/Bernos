@@ -55,6 +55,11 @@ const TeamInviteAcceptModal = lazy(() =>
     default: m.TeamInviteAcceptModal,
   }))
 );
+const WishlistDrawer = lazy(() =>
+  import('./components/WishlistDrawer').then((m) => ({
+    default: m.WishlistDrawer,
+  }))
+);
 import type {
   FitPreset,
   ModelGender,
@@ -125,6 +130,7 @@ const INITIAL_FIT_SELECTIONS: FitSelectionMap = {
 
 export default function App() {
   const [isExploreOpen, setIsExploreOpen] = useState(false);
+  const [isWishlistOpen, setIsWishlistOpen] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [hasOpenedCart, setHasOpenedCart] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -552,6 +558,7 @@ export default function App() {
           <Navbar
             onExploreClothes={() => setIsExploreOpen(true)}
             onOpenTrackOrder={() => handleOpenTrackOrder()}
+            onOpenWishlist={() => setIsWishlistOpen(true)}
             onOpenCart={() => setIsCartOpen(true)}
             onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
             onOpenAdmin={() => setIsAdminOpen(true)}
@@ -559,6 +566,7 @@ export default function App() {
             isAdmin={sync.isTeamAuthorized}
             isAdminManager={sync.isAdminManager}
             isRootAdmin={sync.isRootAdmin}
+            wishlistCount={sync.likedProductIds.size}
             bagCount={bagManager.bagCount}
             bagPulseKey={bagManager.bagPulseByScope.navbar}
             activeSection={activeSection}
@@ -570,6 +578,7 @@ export default function App() {
           <StatementBanner />
           <DropSection
             onSelectProduct={setSelectedProduct}
+            onAddToBag={bagManager.handleAddToBag}
             statsMap={sync.statsMap}
             likedProductIds={sync.likedProductIds}
             unsyncedLikedIds={sync.unsyncedLikedIds}
@@ -912,6 +921,24 @@ export default function App() {
               onClearBag={bagManager.handleClearBag}
               onExploreClothes={() => setIsExploreOpen(true)}
               onSelectProduct={setSelectedProduct}
+            />
+          )}
+
+          {isWishlistOpen && (
+            <WishlistDrawer
+              isOpen={isWishlistOpen}
+              onClose={() => setIsWishlistOpen(false)}
+              products={sync.allClothes}
+              likedProductIds={sync.likedProductIds}
+              statsMap={sync.statsMap}
+              isSignedIn={Boolean(sync.authUser && sync.isVerifiedMember)}
+              onToggleLike={handleToggleLike}
+              onAddToBag={(productId, size) =>
+                bagManager.handleAddToBag(productId, size)
+              }
+              onSelectProduct={setSelectedProduct}
+              onOpenAuth={() => handleOpenAuthModal('OVERVIEW')}
+              onExploreClothes={() => setIsExploreOpen(true)}
             />
           )}
 

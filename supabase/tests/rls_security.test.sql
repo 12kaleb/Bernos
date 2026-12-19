@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap;
 
-select plan(35);
+select plan(41);
 
 -- Seed verified buyers, unverified user, confusable-name buyer, and branch admin
 do $$
@@ -476,6 +476,69 @@ select is(
   ),
   true,
   'Valid multi-product order with exclusive claim decrements all SKUs and updates units_claimed atomically'
+);
+
+-- 36-41: promo_codes and restock_alerts RLS isolation + atomic RPCs
+reset role;
+insert into public.promo_codes (
+  code, label, type, value, min_subtotal_cents, max_uses, used_count, active, created_by, created_at_ms, updated_at_ms
+) values (
+  'PGTAP10', 'pgTAP Promo', 'PERCENT', 10, 0, 1, 0, true, 'root@bernos.test', 1700000000000, 1700000000000
+) on conflict (code) do nothing;
+
+insert into public.restock_alerts (
+  id, product_id, product_name, size, email, created_at_ms
+) values (
+  'rst-pgtap-1', 'signature-hoodie', 'SIGNATURE HOODIE', 'L', 'notify@bernos.test', 1700000000000
+) on conflict (id) do nothing;
+
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '11111111-1111-1111-1111-111111111111',
+  'email', 'alice@bernos.test'
+)::text, true);
+
+select throws_ok(
+  $$select * from public.promo_codes$$,
+  '42501',
+  null,
+  'Authenticated shoppers cannot directly read promo_codes table'
+);
+
+select throws_ok(
+  $$select * from public.restock_alerts$$,
+  '42501',
+  null,
+  'Authenticated shoppers cannot directly read restock_alerts table (protects shopper emails)'
+);
+
+select throws_ok(
+  $$select public.increment_promo_usage('PGTAP10', 1700000000001)$$,
+  '42501',
+  null,
+  'Authenticated shoppers cannot invoke increment_promo_usage RPC'
+);
+
+reset role;
+select is(
+  (select (public.increment_promo_usage('PGTAP10', 1700000000001) ->> 'ok')::boolean),
+  true,
+  'increment_promo_usage atomically increments an active promo within max_uses'
+);
+
+select is(
+  (select (public.increment_promo_usage('PGTAP10', 1700000000002) ->> 'ok')::boolean),
+  false,
+  'increment_promo_usage refuses to exceed max_uses'
+);
+
+select is(
+  (select
+    (select count(*) from public.claim_restock_alerts_for_notify('signature-hoodie', array['L'], 1700000000003)) = 1
+    and (select count(*) from public.claim_restock_alerts_for_notify('signature-hoodie', array['L'], 1700000000004)) = 0
+  ),
+  true,
+  'claim_restock_alerts_for_notify claims matching alerts exactly once'
 );
 
 select * from finish();

@@ -11,19 +11,25 @@ import {
   formatCatalogRange,
   formatCurrency,
   formatOrderNumber,
+  formatSizeFilterLabel,
   getAdjacentProduct,
   getBagCount,
+  getColorVariantStockCount,
   getDetailedBagItems,
   getSizeMeasurements,
+  isProductAvailableInSize,
   isWithinDeliveryZone,
+  LETTER_SIZE_OPTIONS,
   MAX_COURIER_DELIVERY_RADIUS_KM,
   parseDeliveryDistanceInput,
   parsePrice,
   queryCatalogProducts,
   removeBagItem,
+  SIZE_FILTER_OPTIONS,
   updateBagItemQuantity,
   validateCheckoutForm,
   validateWaitlistEmail,
+  WAIST_SIZE_OPTIONS,
 } from './catalog';
 
 test('filterProductsByCategory returns all clothes for ALL and filters subsets accurately', () => {
@@ -426,3 +432,93 @@ test('queryCatalogProducts supports inStockOnly and exclusiveOnly toggles', () =
   assert.equal(inStockOnly.some((i) => i.id === 'signature-hoodie'), false);
 });
 
+test('isProductAvailableInSize and queryCatalogProducts filter accurately by grouped letter and waist sizes', () => {
+  assert.deepEqual([...LETTER_SIZE_OPTIONS], ['S', 'M', 'L', 'XL', 'XXL']);
+  assert.deepEqual([...WAIST_SIZE_OPTIONS], ['28', '30', '32', '34']);
+  assert.deepEqual(
+    [...SIZE_FILTER_OPTIONS],
+    ['ALL', 'S', 'M', 'L', 'XL', 'XXL', '28', '30', '32', '34']
+  );
+  assert.equal(formatSizeFilterLabel('ALL'), 'ALL SIZES');
+  assert.equal(formatSizeFilterLabel('L'), 'L');
+  assert.equal(formatSizeFilterLabel('32'), 'W32');
+
+  const catalog = [
+    ...ALL_CLOTHES,
+    {
+      ...ALL_CLOTHES[0]!,
+      id: 'oversized-xxl-parka',
+      name: 'OVERSIZED XXL PARKA',
+      sizes: ['L', 'XL', 'XXL'],
+      sizeStock: { L: 3, XL: 2, XXL: 1 },
+    },
+  ];
+
+  // ALL returns every item including numeric-waist bottoms
+  assert.equal(queryCatalogProducts(catalog, { category: 'ALL', size: 'ALL' }).length, catalog.length);
+
+  // Utility cargo only has numeric waist sizes (28, 30, 32, 34), so it must be excluded for letter sizes
+  const sizeM = queryCatalogProducts(catalog, { category: 'ALL', size: 'M' });
+  assert.equal(sizeM.some((i) => i.id === 'utility-cargo'), false);
+  assert.equal(sizeM.some((i) => i.id === 'signature-hoodie'), true);
+  assert.equal(sizeM.some((i) => i.id === 'oversized-xxl-parka'), false);
+
+  // Waist size 32 includes utility-cargo and excludes letter-sized hoodies
+  const size32 = queryCatalogProducts(catalog, { category: 'ALL', size: '32' });
+  assert.equal(size32.some((i) => i.id === 'utility-cargo'), true);
+  assert.equal(size32.some((i) => i.id === 'signature-hoodie'), false);
+
+  // XXL returns only the garment carrying XXL with stock > 0
+  const sizeXXL = queryCatalogProducts(catalog, { category: 'ALL', size: 'XXL' });
+  assert.deepEqual(
+    sizeXXL.map((i) => i.id),
+    ['oversized-xxl-parka']
+  );
+
+  // Out-of-stock live sizeStock overrides exclude the item for that size only
+  const liveStock = {
+    'signature-hoodie': { sizeStock: { S: 0, M: 4, L: 2, XL: 1 } },
+    'oversized-xxl-parka': { sizeStock: { L: 3, XL: 2, XXL: 0 } },
+  };
+  assert.equal(isProductAvailableInSize(catalog[0]!, 'S', liveStock), false);
+  assert.equal(isProductAvailableInSize(catalog[0]!, 'M', liveStock), true);
+  assert.equal(
+    queryCatalogProducts(catalog, { category: 'ALL', size: 'XXL', stockMap: liveStock }).length,
+    0
+  );
+  assert.equal(
+    queryCatalogProducts(catalog, { category: 'ALL', size: 'XL', stockMap: liveStock }).some(
+      (i) => i.id === 'oversized-xxl-parka'
+    ),
+    true
+  );
+
+  // Base catalog stockOverride = 0 excludes item without per-size map
+  assert.equal(
+    isProductAvailableInSize(catalog[1]!, 'M', { 'everyday-tee': { stockOverride: 0 } }),
+    false
+  );
+});
+
+test('getColorVariantStockCount and addItemToBag handle per-color variants cleanly', () => {
+  const hoodie = ALL_CLOTHES.find((p) => p.id === 'signature-hoodie');
+  assert.ok(hoodie?.colorVariants && hoodie.colorVariants.length >= 2);
+  const firstVariant = hoodie.colorVariants[0]!;
+  const secondVariant = hoodie.colorVariants[1]!;
+
+  const totalVariantStock = hoodie.colorVariants.reduce(
+    (sum, v) => sum + (getColorVariantStockCount(v) ?? 0),
+    0
+  );
+  assert.equal(totalVariantStock, hoodie.stock);
+  assert.equal(getColorVariantStockCount(undefined), null);
+
+  let bag = addItemToBag([], hoodie.id, 'L', undefined, firstVariant.id, firstVariant.name);
+  bag = addItemToBag(bag, hoodie.id, 'L', undefined, firstVariant.id, firstVariant.name);
+  bag = addItemToBag(bag, hoodie.id, 'L', undefined, secondVariant.id, secondVariant.name);
+  assert.equal(bag.length, 2);
+  assert.equal(bag[0]?.quantity, 2);
+  assert.equal(bag[0]?.colorVariantId, firstVariant.id);
+  assert.equal(bag[1]?.quantity, 1);
+  assert.equal(bag[1]?.colorName, secondVariant.name);
+});

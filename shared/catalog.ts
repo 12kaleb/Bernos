@@ -21,6 +21,15 @@ export interface GarmentVisualTone {
   accent: string;
 }
 
+export interface ProductColorVariant {
+  id: string;
+  name: string;
+  hex: string;
+  image?: string;
+  stock?: number;
+  sizeStock?: Record<string, number>;
+}
+
 export interface ProductItem {
   id: string;
   sku: string;
@@ -42,6 +51,7 @@ export interface ProductItem {
   silhouette: GarmentSilhouette;
   visualTone: GarmentVisualTone;
   galleryImages?: string[];
+  colorVariants?: ProductColorVariant[];
   stock?: number;
   sizeStock?: Record<string, number>;
   isExclusive?: boolean;
@@ -52,6 +62,8 @@ export interface BagEntry {
   size: string;
   quantity: number;
   bundleId?: string;
+  colorVariantId?: string;
+  colorName?: string;
 }
 
 export function getFitDiscountRate(distinctSlotCount: number): number {
@@ -98,6 +110,23 @@ export const DROP_SECTION = {
       care: 'Machine wash cold inside out, hang dry',
       silhouette: 'pullover-hoodie',
       visualTone: { base: '#252628', shade: '#17181A', accent: '#3B3D42' },
+      colorVariants: [
+        {
+          id: 'washed-black',
+          name: 'Washed Black',
+          hex: '#252628',
+          image: '/images/product-hoodie.png',
+          stock: 14,
+          sizeStock: { S: 3, M: 5, L: 4, XL: 2 },
+        },
+        {
+          id: 'charcoal-wash',
+          name: 'Charcoal Wash',
+          hex: '#4A4D52',
+          stock: 10,
+          sizeStock: { S: 2, M: 3, L: 3, XL: 2 },
+        },
+      ],
       stock: 24,
     },
     {
@@ -125,6 +154,23 @@ export const DROP_SECTION = {
       care: 'Machine wash cold, do not tumble dry',
       silhouette: 'tee',
       visualTone: { base: '#ECEAE2', shade: '#D4D0C4', accent: '#101010' },
+      colorVariants: [
+        {
+          id: 'bone',
+          name: 'Bone',
+          hex: '#ECEAE2',
+          image: '/images/product-tee.png',
+          stock: 22,
+          sizeStock: { S: 4, M: 7, L: 7, XL: 4 },
+        },
+        {
+          id: 'onyx',
+          name: 'Onyx',
+          hex: '#191919',
+          stock: 14,
+          sizeStock: { S: 2, M: 5, L: 4, XL: 3 },
+        },
+      ],
       stock: 36,
     },
     {
@@ -152,6 +198,23 @@ export const DROP_SECTION = {
       care: 'Machine wash cold, low tumble or line dry',
       silhouette: 'cargo',
       visualTone: { base: '#555E47', shade: '#3F4734', accent: '#6B755A' },
+      colorVariants: [
+        {
+          id: 'olive',
+          name: 'Olive',
+          hex: '#555E47',
+          image: '/images/product-cargo.png',
+          stock: 12,
+          sizeStock: { '28': 2, '30': 4, '32': 4, '34': 2 },
+        },
+        {
+          id: 'slate-stone',
+          name: 'Slate Stone',
+          hex: '#4C525C',
+          stock: 6,
+          sizeStock: { '28': 1, '30': 2, '32': 2, '34': 1 },
+        },
+      ],
       stock: 18,
     },
   ] satisfies ProductItem[],

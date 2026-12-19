@@ -12,6 +12,7 @@ import {
 } from './middleware/security.ts';
 import { createAccountRouter } from './routes/account.ts';
 import { createCatalogRouter } from './routes/catalog.ts';
+import { createCommerceRouter } from './routes/commerce.ts';
 import { createHealthRouter } from './routes/health.ts';
 import { createLookbookRouter } from './routes/lookbook.ts';
 import { createOrdersRouter } from './routes/orders.ts';
@@ -83,6 +84,7 @@ export function createBernosBackendApp(options?: BackendAppOptions) {
   app.use('/api', express.json({ limit: '100kb' }));
   app.use('/api', createHealthRouter());
   app.use('/api', createAccountRouter(auth));
+  app.use('/api', createCommerceRouter({ auth, disableEmailSend: options?.disableEmailSend }));
   app.use('/api', createShopsRouter(auth.requireRootAdminAuth));
   app.use('/api', createLookbookRouter(auth.requireRootAdminAuth));
   app.use('/api', createWaitlistRouter(auth));

@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import type { PromoValidationQuote } from '../../../shared/types';
 import type { BernosAuthUser } from '../supabase';
 import { AnimatePresence, motion } from 'motion/react';
 import { ShoppingBag, X } from 'lucide-react';
@@ -71,6 +73,13 @@ export function CartDrawer({
   onSelectProduct,
   services,
 }: CartDrawerProps) {
+  const [appliedPromo, setAppliedPromo] = useState<PromoValidationQuote | null>(null);
+  const bagSignature = bag.map((e) => `${e.productId}:${e.size}:${e.quantity}:${e.bundleId ?? ''}`).join('|');
+
+  useEffect(() => {
+    setAppliedPromo(null);
+  }, [bagSignature]);
+
   const checkout = useCheckout({
     isOpen,
     onClose,
@@ -86,8 +95,15 @@ export function CartDrawer({
     onOrderRecorded,
     onRemoveItem,
     onClearBag,
+    promoCode: appliedPromo?.code,
     services,
   });
+
+  useEffect(() => {
+    if (checkout.step === 'confirmed') {
+      setAppliedPromo(null);
+    }
+  }, [checkout.step]);
 
   return (
     <AnimatePresence>
@@ -193,6 +209,14 @@ export function CartDrawer({
                 onRetryBraintreeToken={checkout.retryBraintreeToken}
                 onRemoveBlockedItems={checkout.handleRemoveBlockedItems}
                 onSubmit={(e) => void checkout.handleSubmitCheckout(e)}
+                promoItems={checkout.detailedItems.map((item) => ({
+                  productId: item.product.id,
+                  size: item.entry.size,
+                  quantity: item.entry.quantity,
+                  ...(item.entry.bundleId ? { bundleId: item.entry.bundleId } : {}),
+                }))}
+                appliedPromo={appliedPromo}
+                onApplyPromo={setAppliedPromo}
               />
             ) : (
               <CartItemList

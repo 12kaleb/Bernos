@@ -72,12 +72,15 @@ export interface SharedOrderRecord {
   itemCount: number;
   subtotalCents: number;
   bundleDiscountCents: number;
+  promoCode?: string;
+  promoDiscountCents?: number;
   shippingCents: number;
   driverDeliveryFeeCents: number;
   totalCents: number;
   /** Compatibility decimal/dollar representations backed by integer cents. */
   subtotal: number;
   bundleDiscount: number;
+  promoDiscount?: number;
   shipping: number;
   deliveryDistanceKm: number;
   driverDeliveryFee: number;
@@ -117,10 +120,13 @@ export interface PublicOrderTrackView {
   driverDeliveryFeeCents: number;
   subtotalCents: number;
   bundleDiscountCents: number;
+  promoCode?: string;
+  promoDiscountCents?: number;
   totalCents: number;
   driverDeliveryFee: number;
   subtotal: number;
   bundleDiscount: number;
+  promoDiscount?: number;
   total: number;
   itemCount: number;
   items: OrderLineItem[];
@@ -159,3 +165,44 @@ export interface ProductStockEntry {
   sizeStock?: Record<string, number>;
   updatedAtMs: number;
 }
+
+export type PromoDiscountType = 'PERCENT' | 'FIXED_CENTS';
+
+export interface PromoCodeRecord {
+  code: string;
+  label: string;
+  type: PromoDiscountType;
+  /** Percent (1-90) when type is PERCENT, or integer cents when type is FIXED_CENTS. */
+  value: number;
+  minSubtotalCents: number;
+  maxUses?: number;
+  usedCount: number;
+  expiresAtMs?: number;
+  active: boolean;
+  createdBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PromoValidationQuote {
+  code: string;
+  label: string;
+  type: PromoDiscountType;
+  value: number;
+  discountCents: number;
+  discount: number;
+  finalSubtotalCents: number;
+  finalSubtotal: number;
+}
+
+export interface RestockAlertRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  size: string;
+  email: string;
+  userId?: string;
+  createdAtMs: number;
+  notifiedAtMs?: number;
+}
+

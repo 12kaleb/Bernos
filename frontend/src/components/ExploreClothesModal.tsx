@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Heart, Search, X } from 'lucide-react';
+import { ChevronDown, Heart, Search, X } from 'lucide-react';
 import {
   ALL_CLOTHES,
   CLOTHING_CATEGORIES,
@@ -18,10 +18,16 @@ import {
 } from '../utils/adminOperations';
 import {
   formatCatalogRange,
+  formatSizeFilterLabel,
   formatUsdPriceString,
+  getColorVariantStockCount,
+  LETTER_SIZE_OPTIONS,
   queryCatalogProducts,
+  WAIST_SIZE_OPTIONS,
   type BagEntry,
   type CatalogSortOption,
+  type ProductColorVariant,
+  type SizeFilterOption,
 } from '../utils/catalog';
 import {
   resolveVisibleOriginRect,
@@ -62,6 +68,7 @@ function CatalogCard({
   hasExclusiveAccess = true,
   remainingDropUnits,
   exclusiveProductIds,
+  preferredSize,
   onToggleLike,
 }: {
   product: ProductItem;
@@ -75,19 +82,38 @@ function CatalogCard({
   hasExclusiveAccess?: boolean;
   remainingDropUnits?: number;
   exclusiveProductIds?: Set<string>;
+  preferredSize?: string;
   onToggleLike?: (productId: string) => void;
 }) {
   const [imageError, setImageError] = useState(false);
-  const [selectedSize, setSelectedSize] = useState<string>(
-    product.sizes[1] ?? product.sizes[0] ?? 'M'
+  const [selectedSize, setSelectedSize] = useState<string>(() =>
+    preferredSize && product.sizes.includes(preferredSize)
+      ? preferredSize
+      : product.sizes[1] ?? product.sizes[0] ?? 'M'
   );
+  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(
+    () => product.colorVariants?.[0]?.id ?? null
+  );
+  const activeVariant: ProductColorVariant | undefined =
+    product.colorVariants?.find((v) => v.id === selectedVariantId) ??
+    product.colorVariants?.[0];
+  useEffect(() => {
+    if (preferredSize && product.sizes.includes(preferredSize)) {
+      setSelectedSize(preferredSize);
+    }
+  }, [preferredSize, product.sizes]);
   const [justAdded, setJustAdded] = useState(false);
   const cardImageRef = useRef<HTMLDivElement | null>(null);
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const isAllSoldOut = stockCount <= 0;
-  const activeStock = sizeStockMap
+  const variantSizeStock = getColorVariantStockCount(activeVariant, selectedSize);
+  const baseActiveStock = sizeStockMap
     ? Math.max(0, sizeStockMap[selectedSize] ?? 0)
     : stockCount;
+  const activeStock =
+    variantSizeStock !== null
+      ? Math.min(baseActiveStock, variantSizeStock)
+      : baseActiveStock;
   const inBagQuantity = getBagQuantityForProduct(
     bag,
     product.id,
@@ -157,8 +183,8 @@ function CatalogCard({
           {!imageError ? (
             <>
               <ResponsiveImage
-                src={product.image}
-                alt={product.alt}
+                src={activeVariant?.image || product.image}
+                alt={activeVariant ? `${product.alt} in ${activeVariant.name}` : product.alt}
                 sizes="(max-width: 639px) 92vw, (max-width: 1023px) 46vw, 31vw"
                 onError={() => setImageError(true)}
                 className="w-full h-full object-cover object-center transition-transform duration-300 ease-out group-hover:scale-[1.03]"
@@ -217,6 +243,41 @@ function CatalogCard({
               : ''}
         </p>
       </button>
+
+      {product.colorVariants && product.colorVariants.length > 0 && (
+        <div
+          role="group"
+          aria-label={`Select color for ${product.name}`}
+          className="mt-2.5 flex items-center gap-2"
+        >
+          {product.colorVariants.map((variant) => {
+            const isSelected = activeVariant?.id === variant.id;
+            const vStock = getColorVariantStockCount(variant, selectedSize);
+            const vEmpty = vStock !== null && vStock <= 0;
+            return (
+              <button
+                key={variant.id}
+                type="button"
+                aria-label={`${variant.name}${vStock !== null ? ` (${vStock} in ${selectedSize})` : ''}`}
+                aria-pressed={isSelected}
+                onClick={() => setSelectedVariantId(variant.id)}
+                className={`w-5 h-5 rounded-full border transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#101010] ${
+                  isSelected
+                    ? 'border-[#101010] ring-2 ring-[#101010] ring-offset-1 ring-offset-[#F1F0EA]'
+                    : 'border-[#101010]/35 hover:border-[#101010]'
+                } ${vEmpty ? 'opacity-35' : ''}`}
+                style={{ backgroundColor: variant.hex }}
+              />
+            );
+          })}
+          {activeVariant && (
+            <span className="font-body text-[10px] tracking-[0.03em] text-[#101010]/70 tabular-nums">
+              {activeVariant.name.toUpperCase()}
+              {variantSizeStock !== null ? ` · ${variantSizeStock} LEFT` : ''}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="mt-4 flex items-center justify-between gap-2 pt-3 border-t border-[#101010]/15">
         <div
@@ -318,6 +379,7 @@ export function ExploreClothesModal({
 }: ExploreClothesModalProps) {
   const [activeCategory, setActiveCategory] = useState<ClothingCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedSize, setSelectedSize] = useState<SizeFilterOption>('ALL');
   const [sortBy, setSortBy] = useState<CatalogSortOption>('FEATURED');
   const [inStockOnly, setInStockOnly] = useState(false);
   const [exclusiveOnly, setExclusiveOnly] = useState(false);
@@ -354,6 +416,7 @@ export function ExploreClothesModal({
   const filteredProducts = queryCatalogProducts(products, {
     category: activeCategory,
     query: searchQuery,
+    size: selectedSize,
     sort: sortBy,
     inStockOnly,
     exclusiveOnly,
@@ -363,6 +426,7 @@ export function ExploreClothesModal({
   const handleResetFilters = () => {
     setActiveCategory('ALL');
     setSearchQuery('');
+    setSelectedSize('ALL');
     setSortBy('FEATURED');
     setInStockOnly(false);
     setExclusiveOnly(false);
@@ -517,22 +581,64 @@ export function ExploreClothesModal({
                 VIP EXCLUSIVE ONLY
               </button>
 
-              <label
-                htmlFor="catalog-sort"
-                className="font-body text-[11px] tracking-[0.03em] text-[#101010]/70 whitespace-nowrap ml-1"
-              >
-                SORT BY
-              </label>
-              <select
-                id="catalog-sort"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as CatalogSortOption)}
-                className="bg-white border border-[#101010]/25 focus:border-[#101010] px-3 py-2.5 font-body text-[12px] tracking-[0.03em] text-[#101010] focus:outline-none cursor-pointer"
-              >
-                <option value="FEATURED">FEATURED</option>
-                <option value="PRICE_ASC">PRICE: LOW TO HIGH</option>
-                <option value="PRICE_DESC">PRICE: HIGH TO LOW</option>
-              </select>
+              <div className="flex items-center gap-2 shrink-0">
+                <label
+                  htmlFor="catalog-size-filter"
+                  className="font-body text-[11px] tracking-[0.03em] text-[#101010]/70 whitespace-nowrap"
+                >
+                  SIZE
+                </label>
+                <div className="relative">
+                  <select
+                    id="catalog-size-filter"
+                    aria-label="Filter archive products by available size"
+                    value={selectedSize}
+                    onChange={(e) =>
+                      setSelectedSize(e.target.value as SizeFilterOption)
+                    }
+                    className="appearance-none bg-white border border-[#101010]/25 focus:border-[#101010] pl-3 pr-8 py-2.5 font-body text-[12px] tracking-[0.03em] text-[#101010] focus:outline-none cursor-pointer"
+                  >
+                    <option value="ALL">ALL SIZES</option>
+                    <optgroup label="LETTER SIZES (S–XXL)">
+                      {LETTER_SIZE_OPTIONS.map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="WAIST SIZES (BOTTOMS)">
+                      {WAIST_SIZE_OPTIONS.map((size) => (
+                        <option key={size} value={size}>
+                          {formatSizeFilterLabel(size)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <ChevronDown
+                    className="w-3.5 h-3.5 text-[#101010]/70 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <label
+                  htmlFor="catalog-sort"
+                  className="font-body text-[11px] tracking-[0.03em] text-[#101010]/70 whitespace-nowrap"
+                >
+                  SORT BY
+                </label>
+                <select
+                  id="catalog-sort"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as CatalogSortOption)}
+                  className="bg-white border border-[#101010]/25 focus:border-[#101010] px-3 py-2.5 font-body text-[12px] tracking-[0.03em] text-[#101010] focus:outline-none cursor-pointer"
+                >
+                  <option value="FEATURED">FEATURED</option>
+                  <option value="PRICE_ASC">PRICE: LOW TO HIGH</option>
+                  <option value="PRICE_DESC">PRICE: HIGH TO LOW</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -556,6 +662,7 @@ export function ExploreClothesModal({
                   hasExclusiveAccess={hasExclusiveAccess}
                   remainingDropUnits={remainingDropUnits}
                   exclusiveProductIds={exclusiveProductIds}
+                  preferredSize={selectedSize !== 'ALL' ? selectedSize : undefined}
                   onToggleLike={onToggleLike}
                 />
               ))}
@@ -563,10 +670,14 @@ export function ExploreClothesModal({
           ) : (
             <div className="border border-[#101010]/15 bg-[#E8E7E0] p-10 text-center flex flex-col items-center gap-4">
               <p className="font-display font-black text-[20px] tracking-[-0.02em] text-[#101010]">
-                NO PIECES MATCH &ldquo;{searchQuery.toUpperCase()}&rdquo;
+                {searchQuery.trim()
+                  ? `NO PIECES MATCH “${searchQuery.toUpperCase()}”`
+                  : selectedSize !== 'ALL'
+                    ? `NO PIECES AVAILABLE IN SIZE ${selectedSize}`
+                    : 'NO PIECES MATCH ACTIVE FILTERS'}
               </p>
               <p className="font-body text-[13px] text-[#101010]/70">
-                Try clearing your search or switching back to the full archive.
+                Try clearing your search, choosing another size, or switching back to the full archive.
               </p>
               <button
                 type="button"

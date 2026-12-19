@@ -3,10 +3,11 @@ import {
   type BagEntry,
   type ClothingCategory,
   type FitSlotCategory,
+  type ProductColorVariant,
   type ProductItem,
 } from '../../../shared/catalog';
 
-export { getFitDiscountRate, type BagEntry };
+export { getFitDiscountRate, type BagEntry, type ProductColorVariant };
 
 export interface FitSlotChoice {
   productId: string;
@@ -41,20 +42,28 @@ export function addItemToBag(
   bag: BagEntry[],
   productId: string,
   size: string,
-  bundleId?: string
+  bundleId?: string,
+  colorVariantId?: string,
+  colorName?: string
 ): BagEntry[] {
   const existingIndex = bag.findIndex(
     (entry) =>
       entry.productId === productId &&
       entry.size === size &&
-      entry.bundleId === bundleId
+      entry.bundleId === bundleId &&
+      entry.colorVariantId === colorVariantId
   );
   if (existingIndex === -1) {
     return [
       ...bag,
-      bundleId
-        ? { productId, size, quantity: 1, bundleId }
-        : { productId, size, quantity: 1 },
+      {
+        productId,
+        size,
+        quantity: 1,
+        ...(bundleId ? { bundleId } : {}),
+        ...(colorVariantId ? { colorVariantId } : {}),
+        ...(colorName ? { colorName } : {}),
+      },
     ];
   }
   return bag.map((entry, idx) =>
@@ -573,6 +582,50 @@ export function formatOrderNumber(timestamp = Date.now()): string {
   return `BRN-${code}`;
 }
 
+export const LETTER_SIZE_OPTIONS = ['S', 'M', 'L', 'XL', 'XXL'] as const;
+export const WAIST_SIZE_OPTIONS = ['28', '30', '32', '34'] as const;
+export const SIZE_FILTER_OPTIONS = [
+  'ALL',
+  ...LETTER_SIZE_OPTIONS,
+  ...WAIST_SIZE_OPTIONS,
+] as const;
+export type SizeFilterOption = (typeof SIZE_FILTER_OPTIONS)[number];
+
+export function formatSizeFilterLabel(size: SizeFilterOption): string {
+  if (size === 'ALL') return 'ALL SIZES';
+  if ((WAIST_SIZE_OPTIONS as readonly string[]).includes(size)) {
+    return `W${size}`;
+  }
+  return size;
+}
+
+export function getColorVariantStockCount(
+  variant: ProductColorVariant | undefined,
+  size?: string
+): number | null {
+  if (!variant) return null;
+  if (size && variant.sizeStock && Object.keys(variant.sizeStock).length > 0) {
+    const normalized = size.trim().toUpperCase();
+    const matchedKey = Object.keys(variant.sizeStock).find(
+      (k) => k.trim().toUpperCase() === normalized
+    );
+    const val = matchedKey ? variant.sizeStock[matchedKey] : 0;
+    return typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(0, Math.round(val))
+      : 0;
+  }
+  if (variant.sizeStock && Object.keys(variant.sizeStock).length > 0) {
+    return Object.values(variant.sizeStock).reduce(
+      (sum, val) => sum + (Number.isFinite(val) ? Math.max(0, Math.round(val)) : 0),
+      0
+    );
+  }
+  if (typeof variant.stock === 'number' && Number.isFinite(variant.stock)) {
+    return Math.max(0, Math.round(variant.stock));
+  }
+  return null;
+}
+
 export type CatalogSortOption = 'FEATURED' | 'PRICE_ASC' | 'PRICE_DESC';
 
 export interface CatalogStockSnapshot {
@@ -583,6 +636,7 @@ export interface CatalogStockSnapshot {
 export interface CatalogQueryOptions {
   category: ClothingCategory;
   query?: string;
+  size?: SizeFilterOption;
   sort?: CatalogSortOption;
   inStockOnly?: boolean;
   exclusiveOnly?: boolean;
@@ -615,11 +669,46 @@ function resolveCatalogItemStock(
   return 0;
 }
 
+export function isProductAvailableInSize(
+  product: ProductItem,
+  size: SizeFilterOption,
+  stockMap?: Record<string, CatalogStockSnapshot>
+): boolean {
+  if (size === 'ALL') return true;
+  const normalizedTarget = size.trim().toUpperCase();
+  const matchedSize = product.sizes.find(
+    (entry) => entry.trim().toUpperCase() === normalizedTarget
+  );
+  if (!matchedSize) return false;
+
+  const stats = stockMap?.[product.id];
+  const activeSizeStock =
+    stats?.sizeStock && Object.keys(stats.sizeStock).length > 0
+      ? stats.sizeStock
+      : product.sizeStock && Object.keys(product.sizeStock).length > 0
+        ? product.sizeStock
+        : null;
+
+  if (activeSizeStock) {
+    const rawCount =
+      activeSizeStock[matchedSize] ??
+      activeSizeStock[normalizedTarget] ??
+      0;
+    const safeCount = Number.isFinite(rawCount)
+      ? Math.max(0, Math.round(rawCount))
+      : 0;
+    return safeCount > 0;
+  }
+
+  return resolveCatalogItemStock(product, stockMap) > 0;
+}
+
 export function queryCatalogProducts(
   products: ProductItem[],
   {
     category,
     query = '',
+    size = 'ALL',
     sort = 'FEATURED',
     inStockOnly = false,
     exclusiveOnly = false,
@@ -630,9 +719,15 @@ export function queryCatalogProducts(
   const byAvailability = inStockOnly
     ? byCategory.filter((item) => resolveCatalogItemStock(item, stockMap) > 0)
     : byCategory;
+  const bySize =
+    size !== 'ALL'
+      ? byAvailability.filter((item) =>
+          isProductAvailableInSize(item, size, stockMap)
+        )
+      : byAvailability;
   const byExclusive = exclusiveOnly
-    ? byAvailability.filter((item) => Boolean(item.isExclusive))
-    : byAvailability;
+    ? bySize.filter((item) => Boolean(item.isExclusive))
+    : bySize;
   const normalizedQuery = query.trim().toLowerCase();
 
   const searched = normalizedQuery

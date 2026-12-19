@@ -26,6 +26,7 @@ import {
 } from '../../utils/catalog';
 import type { LngLatPoint } from '../../utils/mapboxDelivery';
 import type { SelectedDeliveryLocation } from '../DeliveryMapboxPicker';
+import { PromoCodeBox } from './PromoCodeBox';
 
 const LazyBraintreeDropInPanel = lazy(() =>
   import('../BraintreeDropInPanel').then((mod) => ({
@@ -77,6 +78,14 @@ interface CartCheckoutFormProps {
   onRetryBraintreeToken: () => void;
   onRemoveBlockedItems: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  promoItems?: Array<{
+    productId: string;
+    size: string;
+    quantity: number;
+    bundleId?: string;
+  }>;
+  appliedPromo?: import('../../../../shared/types').PromoValidationQuote | null;
+  onApplyPromo?: (promo: import('../../../../shared/types').PromoValidationQuote | null) => void;
 }
 
 export function CartCheckoutForm({
@@ -117,6 +126,9 @@ export function CartCheckoutForm({
   onRetryBraintreeToken,
   onRemoveBlockedItems,
   onSubmit,
+  promoItems = [],
+  appliedPromo = null,
+  onApplyPromo,
 }: CartCheckoutFormProps) {
   const fmt = (amountUsd: number) => formatCurrency(amountUsd);
 
@@ -666,11 +678,26 @@ export function CartCheckoutForm({
       </div>
 
       <div className="border-t border-[#101010]/15 bg-[#F1F0EA] px-5 sm:px-6 py-5 flex flex-col gap-3 shrink-0">
+        {onApplyPromo && promoItems.length > 0 && (
+          <PromoCodeBox
+            items={promoItems}
+            appliedPromo={appliedPromo}
+            onApplyPromo={onApplyPromo}
+          />
+        )}
         {totals.bundleDiscount > 0 && (
           <div className="flex justify-between text-[13px] text-[#101010]">
             <span className="text-[#101010]/75">FIT BUNDLE SAVINGS</span>
             <span className="tabular-nums font-bold">
               -{fmt(totals.bundleDiscount)}
+            </span>
+          </div>
+        )}
+        {appliedPromo && appliedPromo.discount > 0 && (
+          <div className="flex justify-between text-[13px] text-[#101010]">
+            <span className="text-[#101010]/75">PROMO ({appliedPromo.code})</span>
+            <span className="tabular-nums font-bold">
+              -{fmt(appliedPromo.discount)}
             </span>
           </div>
         )}
@@ -698,7 +725,13 @@ export function CartCheckoutForm({
                 ? 'DUE AT PICK UP'
                 : 'GOODS TOTAL (TO BERNOS)'}
           </span>
-          <span className="tabular-nums">{fmt(totals.total)}</span>
+          <span className="tabular-nums">
+            {fmt(
+              appliedPromo
+                ? Math.max(0, Math.round((totals.total - appliedPromo.discount) * 100) / 100)
+                : totals.total
+            )}
+          </span>
         </div>
 
         {(checkoutError || stockValidation.blockingMessage) && (
@@ -732,29 +765,34 @@ export function CartCheckoutForm({
           }
           className="w-full bg-[#C1FF00] hover:bg-[#d2ff47] active:bg-[#b2eb00] disabled:bg-[#D8D7D2] disabled:text-[#101010]/50 text-[#101010] py-4 px-4 sm:px-6 font-body text-[12px] sm:text-[13px] tracking-[0.03em] text-center transition-colors cursor-pointer disabled:cursor-not-allowed"
         >
-          {submittingOrder
-            ? paymentChoice === 'PAYPAL_BRAINTREE'
-              ? 'SETTLING PAYPAL BRAINTREE PAYMENT...'
-              : 'RECORDING AUTHORITATIVE ORDER...'
-            : !stockValidation.isValid
-              ? 'CHECKOUT BLOCKED BY STOCK'
-              : isOutOfDeliveryZone
-                ? `OUTSIDE ${MAX_COURIER_DELIVERY_RADIUS_KM} KM ZONE — MOVE PIN OR PICK UP`
-                : paymentChoice === 'PAYPAL_BRAINTREE'
-                  ? loadingPaymentConfig
-                    ? 'CHECKING BRAINTREE STATUS...'
-                    : !paymentConfig?.braintreeConfigured
-                      ? 'ADD BRAINTREE KEYS OR PICK PAY ON ARRIVAL'
-                      : loadingBraintreeToken || !braintreeClientToken
-                        ? 'LOADING PAYPAL & CARD WIDGET...'
-                        : !braintreeRequestable
-                          ? braintreePaypalReady
-                            ? `SELECT PAYPAL OR CARD TO PAY ${fmt(totals.total)}`
-                            : `COMPLETE CARD DETAILS TO PAY ${fmt(totals.total)}`
-                          : `PAY ${fmt(totals.total)} WITH PAYPAL / BRAINTREE`
-                  : !isVerifiedMember
-                    ? `PLACE GUEST COD ORDER (${fmt(totals.total)})`
-                    : `CONFIRM DELIVERY (${fmt(totals.total)})`}
+          {(() => {
+            const displayTotal = appliedPromo
+              ? Math.max(0, Math.round((totals.total - appliedPromo.discount) * 100) / 100)
+              : totals.total;
+            return submittingOrder
+              ? paymentChoice === 'PAYPAL_BRAINTREE'
+                ? 'SETTLING PAYPAL BRAINTREE PAYMENT...'
+                : 'RECORDING AUTHORITATIVE ORDER...'
+              : !stockValidation.isValid
+                ? 'CHECKOUT BLOCKED BY STOCK'
+                : isOutOfDeliveryZone
+                  ? `OUTSIDE ${MAX_COURIER_DELIVERY_RADIUS_KM} KM ZONE — MOVE PIN OR PICK UP`
+                  : paymentChoice === 'PAYPAL_BRAINTREE'
+                    ? loadingPaymentConfig
+                      ? 'CHECKING BRAINTREE STATUS...'
+                      : !paymentConfig?.braintreeConfigured
+                        ? 'ADD BRAINTREE KEYS OR PICK PAY ON ARRIVAL'
+                        : loadingBraintreeToken || !braintreeClientToken
+                          ? 'LOADING PAYPAL & CARD WIDGET...'
+                          : !braintreeRequestable
+                            ? braintreePaypalReady
+                              ? `SELECT PAYPAL OR CARD TO PAY ${fmt(displayTotal)}`
+                              : `COMPLETE CARD DETAILS TO PAY ${fmt(displayTotal)}`
+                            : `PAY ${fmt(displayTotal)} WITH PAYPAL / BRAINTREE`
+                    : !isVerifiedMember
+                      ? `PLACE GUEST COD ORDER (${fmt(displayTotal)})`
+                      : `CONFIRM DELIVERY (${fmt(displayTotal)})`;
+          })()}
         </button>
       </div>
     </form>

@@ -7,6 +7,13 @@ import {
   findExclusiveProductsInOrder,
 } from '../services/exclusive.ts';
 import {
+  evaluatePromoCode,
+  findPromoCode,
+  incrementPromoUsage,
+  normalizePromoCode,
+  notifyPendingRestockAlertsForStockChange,
+} from '../services/commerce.ts';
+import {
   buildPublicOrderView,
   buildRedactedIdempotentOrderView,
   canCallerViewIdempotentOrder,
@@ -88,6 +95,9 @@ export function createOrdersRouter(params: {
         return;
       }
 
+      const snapshot = await getAllProductStockSnapshotRepo();
+      const previousEntry = snapshot[productId] ?? null;
+
       const rawStock = req.body?.stock;
       const rawSizeStock = req.body?.sizeStock;
       const updated = await updateProductStockLevelRepo(productId, {
@@ -98,6 +108,14 @@ export function createOrdersRouter(params: {
             : undefined,
       });
 
+      const notifyResult = await notifyPendingRestockAlertsForStockChange({
+        productId,
+        previous: previousEntry,
+        next: updated,
+        originUrl: resolvePublicOrigin(req),
+        disableEmailSend,
+      }).catch(() => ({ claimedCount: 0, sentCount: 0, restockedSizes: [] }));
+
       await appendAuditRepo({
         action: 'STOCK_UPDATED',
         actorUid: caller.uid,
@@ -107,7 +125,18 @@ export function createOrdersRouter(params: {
         summary: `Updated inventory stock for ${productId} -> ${updated.stock} unit(s)`,
       });
 
-      res.json({ productId, entry: updated });
+      if (notifyResult.claimedCount > 0) {
+        await appendAuditRepo({
+          action: 'RESTOCK_ALERT_NOTIFIED',
+          actorUid: caller.uid,
+          actorLabel: caller.email || caller.uid,
+          targetId: productId,
+          branchId: caller.isRootAdmin ? undefined : getCallerBranchId(caller),
+          summary: `Triggered ${notifyResult.claimedCount} restock alert(s) (${notifyResult.sentCount} emailed) for ${productId}`,
+        }).catch(() => {});
+      }
+
+      res.json({ productId, entry: updated, restockAlertsTriggered: notifyResult.claimedCount });
     }
   );
 
@@ -319,6 +348,26 @@ export function createOrdersRouter(params: {
           ? 'CONFIRMED'
           : 'AWAITING_STAFF_CONFIRMATION';
 
+        const requestedPromoCode = normalizePromoCode(body.promoCode);
+        let appliedPromoCode: string | undefined;
+        let promoDiscountCents = 0;
+        let finalTotalCents = pricing.totalCents;
+        if (requestedPromoCode) {
+          const promoCheck = evaluatePromoCode(
+            await findPromoCode(requestedPromoCode),
+            pricing.totalCents
+          );
+          if (promoCheck.ok === false) {
+            res.status(400).json({ code: promoCheck.code, error: promoCheck.error });
+            return;
+          }
+          appliedPromoCode = promoCheck.quote.code;
+          promoDiscountCents = promoCheck.quote.discountCents;
+          finalTotalCents = promoCheck.quote.finalSubtotalCents;
+        }
+        const finalTotal = Math.round(finalTotalCents) / 100;
+        const promoDiscount = Math.round(promoDiscountCents) / 100;
+
         const record: ServerOrderRecord = {
           id: orderId,
           orderNumber,
@@ -340,15 +389,16 @@ export function createOrdersRouter(params: {
           itemCount: pricing.itemCount,
           subtotalCents: pricing.subtotalCents,
           bundleDiscountCents: pricing.bundleDiscountCents,
+          ...(appliedPromoCode ? { promoCode: appliedPromoCode, promoDiscountCents, promoDiscount } : {}),
           shippingCents: 0,
           driverDeliveryFeeCents: quote.driverDeliveryFeeCents,
-          totalCents: pricing.totalCents,
+          totalCents: finalTotalCents,
           subtotal: pricing.subtotal,
           bundleDiscount: pricing.bundleDiscount,
           shipping: 0,
           deliveryDistanceKm: quote.distanceKm,
           driverDeliveryFee: Math.round(quote.driverDeliveryFeeCents) / 100,
-          total: pricing.total,
+          total: finalTotal,
           currency: 'USD',
           ...(quote.deliveryCoordinates ? { deliveryCoordinates: quote.deliveryCoordinates } : {}),
           ...(exclusiveCheck.exclusiveClaim
@@ -430,6 +480,9 @@ export function createOrdersRouter(params: {
         }
 
         orderCommitted = true;
+        if (appliedPromoCode) {
+          await incrementPromoUsage(appliedPromoCode);
+        }
 
         void sendOrderConfirmationEmail({
           order: record,

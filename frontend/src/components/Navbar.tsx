@@ -3,6 +3,7 @@ import type { BernosAuthUser } from '../supabase';
 import { motion } from 'motion/react';
 import {
   ArrowUpRight,
+  Heart,
   Menu,
   PackageSearch,
   ShieldCheck,
@@ -22,6 +23,7 @@ import { getStudioTriggerLabel } from '../utils/rolePermissions';
 interface NavbarProps {
   onExploreClothes: () => void;
   onOpenTrackOrder?: () => void;
+  onOpenWishlist?: () => void;
   onOpenCart: () => void;
   onOpenAuth: () => void;
   onOpenAdmin: () => void;
@@ -29,6 +31,7 @@ interface NavbarProps {
   isAdmin?: boolean;
   isAdminManager?: boolean;
   isRootAdmin?: boolean;
+  wishlistCount?: number;
   bagCount?: number;
   bagPulseKey?: number;
   activeSection?: ActiveSection;
@@ -37,6 +40,7 @@ interface NavbarProps {
 export function Navbar({
   onExploreClothes,
   onOpenTrackOrder,
+  onOpenWishlist,
   onOpenCart,
   onOpenAuth,
   onOpenAdmin,
@@ -44,6 +48,7 @@ export function Navbar({
   isAdmin = false,
   isAdminManager = false,
   isRootAdmin = false,
+  wishlistCount = 0,
   bagCount = 0,
   bagPulseKey = 0,
   activeSection = 'top',
@@ -249,6 +254,25 @@ export function Navbar({
             <span>{accountLabel}</span>
           </button>
 
+          {onOpenWishlist && (
+            <button
+              type="button"
+              onClick={onOpenWishlist}
+              aria-label={`Open saved wishlist (${wishlistCount} items)`}
+              className={`hidden lg:inline-flex items-center justify-center gap-1.5 h-9 px-2.5 border font-body text-[11px] leading-none tracking-[0.04em] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#C1FF00] ${
+                wishlistCount > 0
+                  ? 'border-[#C1FF00]/65 text-[#C1FF00] hover:bg-[#C1FF00] hover:text-[#101010]'
+                  : 'border-white/25 text-[#F1F0EA] hover:border-[#C1FF00] hover:text-[#C1FF00]'
+              }`}
+            >
+              <Heart
+                className={`w-3.5 h-3.5 shrink-0 ${wishlistCount > 0 ? 'fill-current' : ''}`}
+                aria-hidden="true"
+              />
+              <span className="tabular-nums">{wishlistCount}</span>
+            </button>
+          )}
+
           <motion.button
             type="button"
             data-bag-target="navbar"
@@ -413,6 +437,27 @@ export function Navbar({
               <UserIcon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{user ? accountLabel : 'SIGN UP'}</span>
             </button>
+
+            {onOpenWishlist && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeMenuImmediately();
+                  onOpenWishlist();
+                }}
+                className={`col-span-2 min-h-[44px] inline-flex items-center justify-center gap-2 border px-3 py-2.5 font-body text-[11px] tracking-[0.04em] transition-colors cursor-pointer ${
+                  wishlistCount > 0
+                    ? 'border-[#C1FF00]/70 text-[#C1FF00] hover:bg-[#C1FF00] hover:text-[#101010]'
+                    : 'border-white/25 text-[#F1F0EA] hover:border-[#C1FF00] hover:text-[#C1FF00]'
+                }`}
+              >
+                <Heart
+                  className={`w-3.5 h-3.5 ${wishlistCount > 0 ? 'fill-current' : ''}`}
+                  aria-hidden="true"
+                />
+                <span className="tabular-nums">SAVED ({wishlistCount})</span>
+              </button>
+            )}
 
             {isAdmin && (
               <button

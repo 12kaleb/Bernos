@@ -98,6 +98,7 @@ import { AdminDispatchTab } from './AdminDispatchTab';
 import { AdminShopLocationsTab } from './AdminShopLocationsTab';
 import { AdminStyledFitsTab } from './AdminStyledFitsTab';
 import { OrderQrScannerModal } from './OrderQrScannerModal';
+import { AdminOpsToolsTab } from './admin/AdminOpsToolsTab';
 import { AdminRecordsTab } from './admin/AdminRecordsTab';
 import { AdminTeamTab, type IssuedTeamInvite } from './admin/AdminTeamTab';
 import { AdminWaitlistTab } from './admin/AdminWaitlistTab';
@@ -279,6 +280,7 @@ export function AdminClothModal({
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<BackendAuditEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [recordsViewMode, setRecordsViewMode] = useState<'RECORDS' | 'OPS'>('RECORDS');
 
   // Verification lookup & QR scanner state
   const [codeInput, setCodeInput] = useState('');
@@ -1644,6 +1646,52 @@ export function AdminClothModal({
             )}
 
             {activeTab === 'RECORDS' && (
+              <div className="flex flex-col gap-6">
+                <div
+                  role="group"
+                  aria-label="Records and operations view"
+                  className="flex flex-wrap items-center gap-2 border-b border-[#101010]/15 pb-4"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={recordsViewMode === 'RECORDS'}
+                    onClick={() => setRecordsViewMode('RECORDS')}
+                    className={`border px-3.5 py-2 font-body text-[11px] tracking-[0.04em] cursor-pointer transition-colors ${
+                      recordsViewMode === 'RECORDS'
+                        ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
+                        : 'border-[#101010]/25 bg-white text-[#101010] hover:border-[#101010]'
+                    }`}
+                  >
+                    ORDERS &amp; AUDIT
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={recordsViewMode === 'OPS'}
+                    onClick={() => setRecordsViewMode('OPS')}
+                    className={`border px-3.5 py-2 font-body text-[11px] tracking-[0.04em] cursor-pointer transition-colors ${
+                      recordsViewMode === 'OPS'
+                        ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
+                        : 'border-[#101010]/25 bg-white text-[#101010] hover:border-[#101010]'
+                    }`}
+                  >
+                    LOW STOCK, BULK &amp; PROMOS
+                  </button>
+                </div>
+
+                {recordsViewMode === 'OPS' ? (
+                  <AdminOpsToolsTab
+                    products={allProducts}
+                    statsMap={statsMap}
+                    waitlistEntries={waitlistEntries}
+                    isAdminManager={isAdminManager}
+                    isRootAdmin={resolvedIsRootAdmin}
+                    onUpdateStock={async (productId, nextStock) => {
+                      const target = allProducts.find((p) => p.id === productId);
+                      if (!target) return;
+                      await onUpdateStock(target, nextStock);
+                    }}
+                  />
+                ) : (
               <AdminRecordsTab
                 roleCaps={roleCaps}
                 shops={shops}
@@ -1694,6 +1742,8 @@ export function AdminClothModal({
                 auditLoading={auditLoading}
                 onRefreshAuditLogs={() => void loadAuditLogs()}
               />
+                )}
+              </div>
             )}
 
             {activeTab === 'WAITLIST' && roleCaps.canViewWaitlist && (
