@@ -1,10 +1,13 @@
-import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
+import { ALL_CLOTHES, type ProductColorVariant, type ProductItem } from '../../shared/catalog.ts';
 import type {
   ExclusiveOrderClaim,
   ProductStockEntry,
   PromoCodeRecord,
   PromoDiscountType,
   RestockAlertRecord,
+  ReturnRequestKind,
+  ReturnRequestRecord,
+  ReturnRequestStatus,
   StockReservationLine,
 } from '../../shared/types.ts';
 import {
@@ -61,6 +64,46 @@ export function parseClothRowToProductItem(row: Record<string, unknown>): Produc
         ? Object.values(sizeStock).reduce((sum, v) => sum + v, 0)
         : 0;
 
+  let colorVariants: ProductColorVariant[] | undefined;
+  const rawColorVariants = row.color_variants ?? row.colorVariants;
+  if (Array.isArray(rawColorVariants)) {
+    const parsedVariants: ProductColorVariant[] = [];
+    for (const rawVar of rawColorVariants.slice(0, 8)) {
+      if (!rawVar || typeof rawVar !== 'object') continue;
+      const v = rawVar as Record<string, unknown>;
+      const vid = typeof v.id === 'string' ? v.id.trim() : '';
+      const vname = typeof v.name === 'string' ? v.name.trim() : '';
+      const vhex = typeof v.hex === 'string' ? v.hex.trim() : '';
+      if (!vid || !vname || !/^#[0-9a-fA-F]{6}$/.test(vhex)) continue;
+      let vSizeStock: Record<string, number> | undefined;
+      if (v.sizeStock && typeof v.sizeStock === 'object' && !Array.isArray(v.sizeStock)) {
+        const cleanedVarSizes: Record<string, number> = {};
+        for (const [sk, sv] of Object.entries(v.sizeStock as Record<string, unknown>)) {
+          const sn = Number(sv);
+          if (Number.isFinite(sn)) cleanedVarSizes[sk.slice(0, 12)] = Math.max(0, Math.round(sn));
+        }
+        if (Object.keys(cleanedVarSizes).length > 0) vSizeStock = cleanedVarSizes;
+      }
+      const vStock =
+        typeof v.stock === 'number' && Number.isFinite(v.stock)
+          ? Math.max(0, Math.round(v.stock))
+          : vSizeStock
+            ? Object.values(vSizeStock).reduce((sum, n) => sum + n, 0)
+            : undefined;
+      const vImage =
+        typeof v.image === 'string' && v.image.trim().length > 0 ? v.image.trim() : undefined;
+      parsedVariants.push({
+        id: vid.slice(0, 64),
+        name: vname.slice(0, 60),
+        hex: vhex.toUpperCase(),
+        ...(vImage ? { image: vImage } : {}),
+        ...(typeof vStock === 'number' ? { stock: vStock } : {}),
+        ...(vSizeStock ? { sizeStock: vSizeStock } : {}),
+      });
+    }
+    if (parsedVariants.length > 0) colorVariants = parsedVariants;
+  }
+
   return {
     id,
     sku: typeof row.sku === 'string' && row.sku ? row.sku : '000',
@@ -85,6 +128,7 @@ export function parseClothRowToProductItem(row: Record<string, unknown>): Produc
     visualTone: { base: '#101010', shade: '#1F1F1F', accent: '#C1FF00' },
     stock: rawStock,
     ...(sizeStock ? { sizeStock } : {}),
+    ...(colorVariants ? { colorVariants } : {}),
     ...(row.is_exclusive === true ? { isExclusive: true } : {}),
   };
 }
@@ -640,7 +684,7 @@ export async function listProductStockFromSupabase(): Promise<Record<string, Pro
 
   const res = await admin
     .from('product_stock')
-    .select('product_id, stock, size_stock, updated_at_ms');
+    .select('product_id, stock, size_stock, variant_stock, updated_at_ms');
   assertSupabaseOk(res, 'LIST_PRODUCT_STOCK');
 
   const out: Record<string, ProductStockEntry> = {};
@@ -653,6 +697,9 @@ export async function listProductStockFromSupabase(): Promise<Record<string, Pro
         stock: Number(row.stock ?? 0),
         ...(row.size_stock && typeof row.size_stock === 'object'
           ? { sizeStock: row.size_stock as Record<string, number> }
+          : {}),
+        ...(row.variant_stock && typeof row.variant_stock === 'object' && !Array.isArray(row.variant_stock)
+          ? { variantStock: row.variant_stock as Record<string, Record<string, number>> }
           : {}),
         updatedAtMs: Number(row.updated_at_ms ?? 0),
       };
@@ -669,7 +716,7 @@ export async function findProductStockFromSupabase(
 
   const res = await admin
     .from('product_stock')
-    .select('product_id, stock, size_stock, updated_at_ms')
+    .select('product_id, stock, size_stock, variant_stock, updated_at_ms')
     .eq('product_id', productId)
     .maybeSingle();
   assertSupabaseOk(res, 'FIND_PRODUCT_STOCK');
@@ -680,6 +727,9 @@ export async function findProductStockFromSupabase(
     stock: Number(row.stock ?? 0),
     ...(row.size_stock && typeof row.size_stock === 'object'
       ? { sizeStock: row.size_stock as Record<string, number> }
+      : {}),
+    ...(row.variant_stock && typeof row.variant_stock === 'object' && !Array.isArray(row.variant_stock)
+      ? { variantStock: row.variant_stock as Record<string, Record<string, number>> }
       : {}),
     updatedAtMs: Number(row.updated_at_ms ?? 0),
   };
@@ -693,6 +743,7 @@ export async function upsertProductStockToSupabase(entry: ProductStockEntry): Pr
       product_id: entry.productId,
       stock: Math.max(0, Math.round(entry.stock)),
       size_stock: entry.sizeStock ?? null,
+      variant_stock: entry.variantStock ?? null,
       updated_at_ms: entry.updatedAtMs ?? Date.now(),
     },
     { onConflict: 'product_id' }
@@ -1668,4 +1719,213 @@ export async function deleteRestockAlertFromSupabase(id: string): Promise<boolea
   assertSupabaseOk(res, 'RESTOCK_ALERT_DELETE');
   return Array.isArray(res.data) && res.data.length > 0;
 }
+
+// ---------------------------------------------------------------------------
+// Return & Exchange Requests (public.return_requests)
+// ---------------------------------------------------------------------------
+
+function mapRowToReturnRequest(row: Record<string, unknown>): ReturnRequestRecord {
+  return {
+    id: String(row.id),
+    orderNumber: String(row.order_number),
+    branchId: String(row.branch_id),
+    customerEmail: String(row.customer_email),
+    customerName: String(row.customer_name),
+    kind: (row.kind === 'EXCHANGE' ? 'EXCHANGE' : 'RETURN') as ReturnRequestKind,
+    productId: String(row.product_id),
+    productName: String(row.product_name),
+    size: String(row.size),
+    ...(typeof row.color_variant_id === 'string' && row.color_variant_id
+      ? { colorVariantId: row.color_variant_id }
+      : {}),
+    ...(typeof row.color_name === 'string' && row.color_name
+      ? { colorName: row.color_name }
+      : {}),
+    ...(typeof row.requested_size === 'string' && row.requested_size
+      ? { requestedSize: row.requested_size }
+      : {}),
+    reason: String(row.reason),
+    status: (
+      row.status === 'APPROVED' || row.status === 'DECLINED' || row.status === 'COMPLETED'
+        ? row.status
+        : 'PENDING'
+    ) as ReturnRequestStatus,
+    ...(typeof row.staff_note === 'string' ? { staffNote: row.staff_note } : {}),
+    ...(row.stock_adjusted_at_ms !== null && row.stock_adjusted_at_ms !== undefined
+      ? { stockAdjustedAtMs: Number(row.stock_adjusted_at_ms) }
+      : {}),
+    createdAtMs: Number(row.created_at_ms) || Date.now(),
+    updatedAtMs: Number(row.updated_at_ms) || Date.now(),
+  };
+}
+
+export async function listReturnRequestsFromSupabase(
+  branchFilter?: string
+): Promise<ReturnRequestRecord[]> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return [];
+  let query = admin
+    .from('return_requests')
+    .select('*')
+    .order('created_at_ms', { ascending: false })
+    .limit(1000);
+  if (branchFilter) {
+    query = query.eq('branch_id', branchFilter);
+  }
+  const res = await query;
+  assertSupabaseOk(res, 'RETURN_REQUESTS_LIST');
+  return (Array.isArray(res.data) ? res.data : []).map((row) =>
+    mapRowToReturnRequest(row as Record<string, unknown>)
+  );
+}
+
+export async function findReturnRequestByIdFromSupabase(
+  id: string
+): Promise<ReturnRequestRecord | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+  const res = await admin
+    .from('return_requests')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  assertSupabaseOk(res, 'RETURN_REQUEST_FIND');
+  return res.data ? mapRowToReturnRequest(res.data as Record<string, unknown>) : null;
+}
+
+export async function insertReturnRequestToSupabase(
+  record: ReturnRequestRecord
+): Promise<{ ok: true; record: ReturnRequestRecord } | { ok: false; error: string }> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    throw new Error('SUPABASE_CLIENT_UNAVAILABLE');
+  }
+  const res = await admin
+    .from('return_requests')
+    .insert({
+      id: record.id,
+      order_number: record.orderNumber,
+      branch_id: record.branchId,
+      customer_email: record.customerEmail,
+      customer_name: record.customerName,
+      kind: record.kind,
+      product_id: record.productId,
+      product_name: record.productName,
+      size: record.size,
+      color_variant_id: record.colorVariantId ?? null,
+      color_name: record.colorName ?? null,
+      requested_size: record.requestedSize ?? null,
+      reason: record.reason,
+      status: record.status,
+      staff_note: record.staffNote ?? null,
+      stock_adjusted_at_ms: null,
+      created_at_ms: record.createdAtMs,
+      updated_at_ms: record.updatedAtMs,
+    })
+    .select('*')
+    .single();
+  if (res.error) {
+    if ((res.error as { code?: string }).code === '23505') {
+      return {
+        ok: false,
+        error: `An active ${record.kind.toLowerCase()} request already exists for ${record.productName} (${record.size}).`,
+      };
+    }
+    throw new Error(`SUPABASE_RETURN_REQUEST_INSERT_FAILED: ${res.error.message}`);
+  }
+  return { ok: true, record: mapRowToReturnRequest(res.data as Record<string, unknown>) };
+}
+
+export async function updateReturnRequestInSupabase(params: {
+  id: string;
+  status: ReturnRequestStatus;
+  staffNote?: string;
+  updatedAtMs: number;
+}): Promise<ReturnRequestRecord> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    throw new Error('SUPABASE_CLIENT_UNAVAILABLE');
+  }
+  const patch: Record<string, unknown> = {
+    status: params.status,
+    updated_at_ms: params.updatedAtMs,
+  };
+  if (params.staffNote !== undefined) {
+    patch.staff_note = params.staffNote;
+  }
+  const res = await admin
+    .from('return_requests')
+    .update(patch)
+    .eq('id', params.id)
+    .select('*')
+    .single();
+  assertSupabaseOk(res, 'RETURN_REQUEST_UPDATE');
+  return mapRowToReturnRequest(res.data as Record<string, unknown>);
+}
+
+export async function completeReturnWithStockAdjustInSupabase(params: {
+  id: string;
+  staffNote?: string;
+  allowedBranchId?: string;
+  nowMs?: number;
+}): Promise<
+  | {
+      ok: true;
+      record: ReturnRequestRecord;
+      previousStock: ProductStockEntry | null;
+      nextStock: ProductStockEntry | null;
+      restoredSize?: string;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    throw new Error('SUPABASE_CLIENT_UNAVAILABLE');
+  }
+  const before = await findReturnRequestByIdFromSupabase(params.id);
+  const previousStock = before
+    ? await findProductStockFromSupabase(before.productId)
+    : null;
+
+  const res = await admin.rpc('complete_return_request_with_stock_adjust', {
+    p_return_id: params.id,
+    p_staff_note: params.staffNote ?? null,
+    p_allowed_branch_id: params.allowedBranchId ?? null,
+    p_now_ms: params.nowMs ?? Date.now(),
+  });
+  assertSupabaseOk(res, 'RETURN_REQUEST_COMPLETE_RPC');
+  const payload = (res.data ?? {}) as Record<string, unknown>;
+  if (payload.ok !== true) {
+    const code = typeof payload.code === 'string' ? payload.code : 'COMPLETE_FAILED';
+    const message =
+      typeof payload.message === 'string'
+        ? payload.message
+        : 'Unable to complete return request.';
+    const status =
+      code === 'NOT_FOUND'
+        ? 404
+        : code === 'FORBIDDEN_BRANCH'
+          ? 403
+          : code === 'INSUFFICIENT_STOCK' ||
+              code === 'INVALID_TRANSITION' ||
+              code === 'ALREADY_COMPLETED'
+            ? 409
+            : 400;
+    return { ok: false, status, code, error: message };
+  }
+
+  const record = await findReturnRequestByIdFromSupabase(params.id);
+  if (!record) {
+    return { ok: false, status: 404, code: 'NOT_FOUND', error: 'Return request not found.' };
+  }
+  const nextStock = await findProductStockFromSupabase(record.productId);
+  return {
+    ok: true,
+    record,
+    previousStock,
+    nextStock,
+    restoredSize: record.size,
+  };
+}
+
 

@@ -1,4 +1,5 @@
 import { getServerEnv } from '../config/env.ts';
+import type { ReturnRequestRecord } from '../../shared/types.ts';
 import type { ServerOrderRecord } from '../store.ts';
 
 function escapeHtmlText(value: string): string {
@@ -110,7 +111,7 @@ export async function sendOrderConfirmationEmail(params: {
   const itemsLines = params.order.items
     .map(
       (item) =>
-        `• ${item.name} (${item.size}) × ${item.quantity} — $${(item.lineTotalCents / 100).toFixed(2)}`
+        `• ${item.name} (${item.size}${item.colorName ? `, ${item.colorName}` : ''}) × ${item.quantity} — $${(item.lineTotalCents / 100).toFixed(2)}`
     )
     .join('\n');
 
@@ -215,3 +216,159 @@ export async function sendRestockAlertEmail(params: {
   }
 }
 
+export async function sendOrderStatusUpdateEmail(params: {
+  order: ServerOrderRecord;
+  originUrl?: string;
+  disableEmailSend?: boolean;
+}): Promise<{ sent: boolean }> {
+  const { order } = params;
+  if (params.disableEmailSend || !order.email) {
+    return { sent: false };
+  }
+  const statusCopyMap: Partial<Record<ServerOrderRecord['status'], { heading: string; body: string }>> = {
+    READY_FOR_PICKUP: {
+      heading: 'READY FOR STUDIO PICKUP',
+      body: `Your order ${order.orderNumber} is packed and waiting at ${order.branchName || order.branchId}. Bring your verification code ${order.verificationCode} when picking up.`,
+    },
+    OUT_FOR_DELIVERY: {
+      heading: 'OUT FOR DELIVERY',
+      body: `Your order ${order.orderNumber} has left ${order.branchName || order.branchId} with our courier. Keep verification code ${order.verificationCode} ready for handoff.`,
+    },
+    SHIPPED: {
+      heading: 'ORDER SHIPPED',
+      body: `Your order ${order.orderNumber} is on the way from ${order.branchName || order.branchId}.`,
+    },
+    COMPLETED: {
+      heading: 'ORDER DELIVERED & COMPLETED',
+      body: `Your order ${order.orderNumber} is complete. Need a different fit? You can request a return or size exchange directly from Track Order.`,
+    },
+    CANCELLED: {
+      heading: 'ORDER CANCELLED',
+      body: `Your order ${order.orderNumber} has been cancelled${order.cancelReason ? ` (${order.cancelReason})` : ''}.`,
+    },
+  };
+  const copy = statusCopyMap[order.status];
+  if (!copy) {
+    return { sent: false };
+  }
+
+  const env = getServerEnv();
+  const resendApiKey = env.RESEND_API_KEY ?? '';
+  if (!resendApiKey) {
+    return { sent: false };
+  }
+  const fromAddress = env.EMAIL_FROM || 'Bernos Studio <onboarding@resend.dev>';
+  const baseUrl = (params.originUrl || env.APP_URL || 'https://bernos.studio').replace(/\/+$/, '');
+  const trackUrl = `${baseUrl}/?track=${encodeURIComponent(order.orderNumber)}`;
+
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [order.email],
+        subject: `${copy.heading} · ${order.orderNumber} · BERNOS`,
+        text: [
+          `Hi ${order.customerName},`,
+          '',
+          copy.body,
+          '',
+          `Track order & request return/exchange: ${trackUrl}`,
+        ].join('\n'),
+        html: `
+          <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#F1F0EA;color:#101010;border:2px solid #101010;">
+            <p style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 8px;">BERNOS STUDIO · ORDER UPDATE</p>
+            <h1 style="font-size:22px;margin:0 0 12px;">${escapeHtmlText(copy.heading)}</h1>
+            <p style="font-size:14px;line-height:1.5;margin:0 0 16px;">${escapeHtmlText(copy.body)}</p>
+            <p style="margin:20px 0;"><a href="${escapeHtmlText(trackUrl)}" style="display:inline-block;background:#101010;color:#C1FF00;padding:12px 22px;text-decoration:none;font-weight:700;font-size:12px;letter-spacing:0.06em;">VIEW ORDER STATUS</a></p>
+          </div>
+        `,
+      }),
+    });
+    return { sent: resp.ok };
+  } catch {
+    return { sent: false };
+  }
+}
+export async function sendReturnStatusUpdateEmail(params: {
+  request: ReturnRequestRecord;
+  originUrl?: string;
+  disableEmailSend?: boolean;
+}): Promise<{ sent: boolean }> {
+  const { request } = params;
+  if (params.disableEmailSend || !request.customerEmail) {
+    return { sent: false };
+  }
+  const kindLabel = request.kind === 'EXCHANGE' ? 'size exchange' : 'return';
+  const itemSummary = `${request.productName} (${request.size}${request.colorName ? `, ${request.colorName}` : ''})`;
+  const swapSuffix =
+    request.kind === 'EXCHANGE' && request.requestedSize
+      ? ` into size ${request.requestedSize}`
+      : '';
+  const noteSuffix = request.staffNote ? ` Studio note: ${request.staffNote}` : '';
+
+  const statusCopyMap: Partial<Record<ReturnRequestRecord['status'], { heading: string; body: string }>> = {
+    APPROVED: {
+      heading: request.kind === 'EXCHANGE' ? 'EXCHANGE APPROVED' : 'RETURN APPROVED',
+      body: `Your ${kindLabel} request for ${itemSummary}${swapSuffix} on order ${request.orderNumber} has been approved. Please bring or send the garment back to your branch studio.${noteSuffix}`,
+    },
+    DECLINED: {
+      heading: request.kind === 'EXCHANGE' ? 'EXCHANGE DECLINED' : 'RETURN DECLINED',
+      body: `We could not approve your ${kindLabel} request for ${itemSummary}${swapSuffix} on order ${request.orderNumber}.${noteSuffix}`,
+    },
+    COMPLETED: {
+      heading: request.kind === 'EXCHANGE' ? 'EXCHANGE COMPLETED' : 'RETURN COMPLETED',
+      body: `Your ${kindLabel} request for ${itemSummary}${swapSuffix} on order ${request.orderNumber} is now complete and inventory has been updated.${noteSuffix}`,
+    },
+  };
+  const copy = statusCopyMap[request.status];
+  if (!copy) {
+    return { sent: false };
+  }
+
+  const env = getServerEnv();
+  const resendApiKey = env.RESEND_API_KEY ?? '';
+  if (!resendApiKey) {
+    return { sent: false };
+  }
+  const fromAddress = env.EMAIL_FROM || 'Bernos Studio <onboarding@resend.dev>';
+  const baseUrl = (params.originUrl || env.APP_URL || 'https://bernos.studio').replace(/\/+$/, '');
+  const trackUrl = `${baseUrl}/?track=${encodeURIComponent(request.orderNumber)}`;
+
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [request.customerEmail],
+        subject: `${copy.heading} · ${request.orderNumber} · BERNOS`,
+        text: [
+          `Hi ${request.customerName},`,
+          '',
+          copy.body,
+          '',
+          `View order details: ${trackUrl}`,
+        ].join('\n'),
+        html: `
+          <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#F1F0EA;color:#101010;border:2px solid #101010;">
+            <p style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;margin:0 0 8px;">BERNOS STUDIO · RETURN &amp; EXCHANGE UPDATE</p>
+            <h1 style="font-size:22px;margin:0 0 12px;">${escapeHtmlText(copy.heading)}</h1>
+            <p style="font-size:14px;line-height:1.5;margin:0 0 16px;">${escapeHtmlText(copy.body)}</p>
+            <p style="margin:20px 0;"><a href="${escapeHtmlText(trackUrl)}" style="display:inline-block;background:#101010;color:#C1FF00;padding:12px 22px;text-decoration:none;font-weight:700;font-size:12px;letter-spacing:0.06em;">VIEW ORDER STATUS</a></p>
+          </div>
+        `,
+      }),
+    });
+    return { sent: resp.ok };
+  } catch {
+    return { sent: false };
+  }
+}

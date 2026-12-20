@@ -1,7 +1,12 @@
 import { Router, type RequestHandler } from 'express';
+import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import { computeAuthoritativeCartPricing } from '../payments.ts';
-import { sendOrderConfirmationEmail } from '../services/email.ts';
+import { computeAdminAnalytics, normalizeAnalyticsDays } from '../services/analytics.ts';
+import {
+  sendOrderConfirmationEmail,
+  sendOrderStatusUpdateEmail,
+} from '../services/email.ts';
 import {
   checkExclusiveOrderAccess,
   findExclusiveProductsInOrder,
@@ -10,6 +15,7 @@ import {
   evaluatePromoCode,
   findPromoCode,
   incrementPromoUsage,
+  listReturnRequests,
   normalizePromoCode,
   notifyPendingRestockAlertsForStockChange,
 } from '../services/commerce.ts';
@@ -40,6 +46,7 @@ import {
   findWaitlistByUserIdRepo,
   getAllProductStockSnapshotRepo,
   listAuditLogsRepo,
+  listClothesRepo,
   listOpenCodOrdersRepo,
   listOrdersRepo,
   resolveBranchInfoRepo,
@@ -47,6 +54,7 @@ import {
   upsertIdempotencyRepo,
   upsertOrderRepo,
 } from '../services/repo.ts';
+import { parseClothRowToProductItem } from '../services/supabaseStore.ts';
 import { getCallerBranchId, orderBelongsToBranch, sanitizeBranchId } from '../services/shops.ts';
 import {
   resolveExtraCatalogProducts,
@@ -337,6 +345,7 @@ export function createOrdersRouter(params: {
         const reservationLines = pricing.items.map((item) => ({
           productId: item.productId,
           size: item.size,
+          ...(item.colorVariantId ? { colorVariantId: item.colorVariantId } : {}),
           quantity: item.quantity,
         }));
 
@@ -701,6 +710,21 @@ export function createOrdersRouter(params: {
           res.status(outcome.status).json({ code: outcome.code, error: outcome.error });
           return;
         }
+        const emailOutcome = await sendOrderStatusUpdateEmail({
+          order: outcome.order,
+          originUrl: resolvePublicOrigin(req),
+          disableEmailSend,
+        }).catch(() => ({ sent: false }));
+        if (emailOutcome.sent) {
+          await appendAuditRepo({
+            action: 'ORDER_STATUS_EMAIL_SENT',
+            actorUid: caller.uid,
+            actorLabel: caller.email || caller.uid,
+            targetId: outcome.order.orderNumber,
+            branchId: outcome.order.branchId || DEFAULT_BACKEND_SHOP_ID,
+            summary: `Sent CANCELLED email to ${outcome.order.email}`,
+          }).catch(() => {});
+        }
         res.json({ order: outcome.order, restoredUnits: outcome.restoredUnits });
         return;
       }
@@ -719,7 +743,22 @@ export function createOrdersRouter(params: {
         branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
         summary: `${updated.orderNumber} moved ${prev.status} -> ${nextStatus}`,
       });
-      res.json({ order: updated });
+      const emailOutcome = await sendOrderStatusUpdateEmail({
+        order: updated,
+        originUrl: resolvePublicOrigin(req),
+        disableEmailSend,
+      }).catch(() => ({ sent: false }));
+      if (emailOutcome.sent) {
+        await appendAuditRepo({
+          action: 'ORDER_STATUS_EMAIL_SENT',
+          actorUid: caller.uid,
+          actorLabel: caller.email || caller.uid,
+          targetId: updated.orderNumber,
+          branchId: updated.branchId || DEFAULT_BACKEND_SHOP_ID,
+          summary: `Sent ${nextStatus} email to ${updated.email}`,
+        }).catch(() => {});
+      }
+      res.json({ order: updated, statusEmailSent: emailOutcome.sent });
     }
   );
 
@@ -907,6 +946,38 @@ export function createOrdersRouter(params: {
       `attachment; filename="bernos-orders-${new Date().toISOString().slice(0, 10)}.csv"`
     );
     res.send(csv);
+  });
+
+  router.get('/admin/analytics', auth.requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+    const caller = req.caller!;
+    const requestedBranch = sanitizeBranchId(req.query.branchId);
+    const targetBranch = caller.isRootAdmin
+      ? requestedBranch && requestedBranch !== 'all'
+        ? requestedBranch
+        : ''
+      : getCallerBranchId(caller);
+    const days = normalizeAnalyticsDays(req.query.days);
+
+    const [orders, stockSnapshot, clothRows, returns] = await Promise.all([
+      listOrdersRepo(targetBranch ? { branchId: targetBranch } : undefined),
+      getAllProductStockSnapshotRepo(),
+      listClothesRepo(),
+      listReturnRequests(targetBranch || undefined),
+    ]);
+
+    const extraProducts = clothRows
+      .map(parseClothRowToProductItem)
+      .filter((p): p is ProductItem => p !== null);
+    const products = [...ALL_CLOTHES, ...extraProducts];
+    const summary = computeAdminAnalytics({
+      orders,
+      stockSnapshot,
+      products,
+      returns,
+      branchFilter: targetBranch || undefined,
+      days,
+    });
+    res.json({ analytics: summary });
   });
 
   router.post(

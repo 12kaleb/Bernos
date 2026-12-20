@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALL_CLOTHES,
   FIT_PRESETS,
@@ -453,7 +453,7 @@ export function useStorefrontSync() {
     }
   };
 
-  const refreshProductStats = async () => {
+  const refreshProductStats = useCallback(async () => {
     try {
       const fetchStatsFn =
         authReady && authUser?.emailVerified && isAdminManager
@@ -468,7 +468,7 @@ export function useStorefrontSync() {
     } catch (err) {
       console.warn('Product stats refresh deferred:', err instanceof Error ? err.message : err);
     }
-  };
+  }, [authReady, authUser?.emailVerified, isAdminManager]);
 
   const refreshTeamMembers = async () => {
     if (!authReady || !authUser || !authUser.emailVerified || !isAdminManager) {
@@ -691,7 +691,7 @@ export function useStorefrontSync() {
       }
     });
     return () => unsubscribe();
-  }, [authReady, authUser, isVerifiedMember]);
+  }, [authReady, authUser, isVerifiedMember, refreshProductStats]);
 
   useEffect(() => {
     if (

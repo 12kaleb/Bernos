@@ -39,7 +39,8 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
   const migration0001 = readRepoFile('supabase/migrations/202612170001_hardened_storefront_schema.sql');
   const migration0002 = readRepoFile('supabase/migrations/202612170002_api_catalog_drop_allocation_staff_reviews.sql');
   const migration0003 = readRepoFile('supabase/migrations/202612180001_atomic_two_phase_order_reservation.sql');
-  const combinedMigrations = `${migration0001}\n${migration0002}\n${migration0003}`;
+  const migration0004 = readRepoFile('supabase/migrations/202612200001_return_requests_and_color_variants.sql');
+  const combinedMigrations = `${migration0001}\n${migration0002}\n${migration0003}\n${migration0004}`;
   const migrationText = schemaText;
   const pgTapText = readRepoFile('supabase/tests/rls_security.test.sql');
   const ciText = readRepoFile('.github/workflows/ci.yml');
@@ -212,11 +213,19 @@ describe('Supabase PostgreSQL schema RLS policy, migrations & constraints', () =
       assert.match(combinedMigrations, new RegExp(`create\\s+index\\s+if\\s+not\\s+exists\\s+${indexName}`, 'i'));
     }
 
-    assert.match(pgTapText, /select\s+plan\(41\)/i);
+    assert.match(pgTapText, /select\s+plan\(48\)/i);
     assert.match(pgTapText, /promo_codes/i);
     assert.match(pgTapText, /restock_alerts/i);
     assert.match(pgTapText, /increment_promo_usage/i);
     assert.match(pgTapText, /claim_restock_alerts_for_notify/i);
+    assert.match(pgTapText, /return_requests/i);
+    assert.match(pgTapText, /complete_return_request_with_stock_adjust/i);
+    assert.match(pgTapText, /color_variants/i);
+    assert.match(migration0004, /alter\s+table\s+public\.return_requests\s+enable\s+row\s+level\s+security/i);
+    assert.match(migration0004, /return_requests_service_role_only/i);
+    assert.match(migration0004, /revoke\s+all\s+on\s+function\s+public\.complete_return_request_with_stock_adjust/i);
+    assert.match(migration0004, /clothes_color_variants_array_chk/i);
+    assert.match(migration0004, /add\s+column\s+if\s+not\s+exists\s+variant_stock\s+jsonb/i);
     assert.match(pgTapText, /reserve_stock_and_insert_order/i);
     assert.match(pgTapText, /EXCLUSIVE_ALLOCATION_EXHAUSTED/i);
     assert.match(pgTapText, /restore_stock_and_cancel_order/i);

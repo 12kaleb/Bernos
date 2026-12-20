@@ -1272,3 +1272,74 @@ export async function bulkEditCatalogOnBackend(
   return parseJsonOrThrow(res);
 }
 
+export async function submitReturnRequestOnBackend(input: {
+  orderNumber: string;
+  verificationCode?: string;
+  kind: 'RETURN' | 'EXCHANGE';
+  productId: string;
+  size: string;
+  requestedSize?: string;
+  reason: string;
+}): Promise<import('../../../shared/types').ReturnRequestRecord> {
+  const headers = await getBearerHeaders(true, undefined, false);
+  const res = await fetchWithTimeout(
+    `/api/orders/${encodeURIComponent(input.orderNumber)}/returns`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(input),
+    }
+  );
+  const data = await parseJsonOrThrow<{
+    request: import('../../../shared/types').ReturnRequestRecord;
+  }>(res);
+  return data.request;
+}
+
+export async function fetchAdminReturnRequestsOnBackend(): Promise<
+  import('../../../shared/types').ReturnRequestRecord[]
+> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const res = await fetchWithTimeout('/api/admin/returns', { headers });
+  const data = await parseJsonOrThrow<{
+    returns: import('../../../shared/types').ReturnRequestRecord[];
+  }>(res);
+  return data.returns;
+}
+
+export async function updateAdminReturnRequestOnBackend(
+  id: string,
+  input: {
+    status: import('../../../shared/types').ReturnRequestStatus;
+    staffNote?: string;
+  }
+): Promise<import('../../../shared/types').ReturnRequestRecord> {
+  const headers = await getBearerHeaders(true, undefined, true);
+  const res = await fetchWithTimeout(`/api/admin/returns/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(input),
+  });
+  const data = await parseJsonOrThrow<{
+    request: import('../../../shared/types').ReturnRequestRecord;
+  }>(res);
+  return data.request;
+}
+export async function fetchAdminAnalyticsFromBackend(
+  branchFilter?: string,
+  days = 30
+): Promise<import('../../../shared/types').AdminAnalyticsSummary> {
+  const headers = await getBearerHeaders(false, undefined, true);
+  const params = new URLSearchParams();
+  params.set('days', String(days));
+  if (branchFilter && branchFilter !== 'ALL') {
+    params.set('branchId', branchFilter);
+  }
+  const res = await fetchWithTimeout(`/api/admin/analytics?${params.toString()}`, {
+    headers,
+  });
+  const data = await parseJsonOrThrow<{
+    analytics: import('../../../shared/types').AdminAnalyticsSummary;
+  }>(res);
+  return data.analytics;
+}

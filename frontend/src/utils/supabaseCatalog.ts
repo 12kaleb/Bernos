@@ -64,6 +64,7 @@ function mapClothRowToDocData(row: Record<string, unknown>): Record<string, unkn
     silhouette: row.silhouette,
     stock: row.stock,
     sizeStock: row.size_stock ?? row.sizeStock,
+    colorVariants: row.color_variants ?? row.colorVariants,
     isExclusive: row.is_exclusive ?? row.isExclusive,
     visualTone: row.visual_tone ?? row.visualTone,
     status: row.status,
@@ -95,20 +96,36 @@ function mapStyledFitRowToDocData(row: Record<string, unknown>): Record<string, 
 }
 
 export async function fetchRemoteClothesOnce(): Promise<RemoteProductItem[]> {
-  if (!supabase) return [];
-  const { data, error } = await supabase
-    .from('clothes')
-    .select('*')
-    .eq('status', 'PUBLISHED')
-    .order('created_at', { ascending: true })
-    .limit(200);
-  if (error) {
-    throw new Error(error.message);
+  let rawRows: Record<string, unknown>[] = [];
+  if (!supabase) {
+    try {
+      const res = await fetch('/api/catalog/clothes');
+      if (!res.ok) return [];
+      const json = (await res.json()) as { items?: unknown };
+      if (Array.isArray(json.items)) {
+        rawRows = json.items.filter(
+          (r): r is Record<string, unknown> => Boolean(r && typeof r === 'object')
+        );
+      }
+    } catch {
+      return [];
+    }
+  } else {
+    const { data, error } = await supabase
+      .from('clothes')
+      .select('*')
+      .eq('status', 'PUBLISHED')
+      .order('created_at', { ascending: true })
+      .limit(200);
+    if (error) {
+      throw new Error(error.message);
+    }
+    rawRows = (data ?? []) as Record<string, unknown>[];
   }
   const parsed: RemoteProductItem[] = [];
-  for (const row of data ?? []) {
+  for (const row of rawRows) {
     const id = typeof row.id === 'string' ? row.id : '';
-    const item = id ? parseRemoteClothDoc(id, mapClothRowToDocData(row as Record<string, unknown>)) : null;
+    const item = id ? parseRemoteClothDoc(id, mapClothRowToDocData(row)) : null;
     if (item) parsed.push(item);
   }
   parsed.sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
@@ -120,8 +137,17 @@ export function subscribeToRemoteClothes(
   onError?: (err: unknown) => void
 ): () => void {
   if (!supabase) {
-    onData([]);
-    return () => undefined;
+    let active = true;
+    void fetchRemoteClothesOnce()
+      .then((items) => {
+        if (active) onData(items);
+      })
+      .catch(() => {
+        if (active) onData([]);
+      });
+    return () => {
+      active = false;
+    };
   }
 
   let active = true;
@@ -174,6 +200,9 @@ export async function createRemoteCloth(payload: ClothDocumentWritePayload): Pro
     silhouette: payload.silhouette,
     stock: payload.stock,
     sizeStock: payload.sizeStock ?? null,
+    ...(payload.colorVariants !== undefined
+      ? { colorVariants: payload.colorVariants }
+      : {}),
     isExclusive: payload.isExclusive,
     visualTone: payload.visualTone,
     status: payload.status,
@@ -210,6 +239,9 @@ export async function updateRemoteCloth(
       : patch.sizeStock !== undefined
         ? { sizeStock: patch.sizeStock }
         : {}),
+    ...(patch.colorVariants !== undefined
+      ? { colorVariants: patch.colorVariants }
+      : {}),
     isExclusive: patch.isExclusive,
     visualTone: patch.visualTone,
     status: patch.status,

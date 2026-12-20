@@ -8,6 +8,7 @@ import {
   type GarmentSilhouette,
   type GarmentVisualTone,
   type ModelGender,
+  type ProductColorVariant,
   type ProductItem,
 } from '../../../shared/catalog';
 
@@ -21,6 +22,7 @@ export {
   type GarmentSilhouette,
   type GarmentVisualTone,
   type ModelGender,
+  type ProductColorVariant,
   type ProductItem,
 };
 

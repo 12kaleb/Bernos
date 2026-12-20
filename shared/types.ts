@@ -33,6 +33,8 @@ export interface OrderLineItem {
   name: string;
   sku: string;
   size: string;
+  colorVariantId?: string;
+  colorName?: string;
   quantity: number;
   unitPriceCents: number;
   lineTotalCents: number;
@@ -156,6 +158,7 @@ export interface SharedTeamMember {
 export interface StockReservationLine {
   productId: string;
   size: string;
+  colorVariantId?: string;
   quantity: number;
 }
 
@@ -163,6 +166,8 @@ export interface ProductStockEntry {
   productId: string;
   stock: number;
   sizeStock?: Record<string, number>;
+  /** Optional per-color-variant stock map: colorVariantId -> size -> count. */
+  variantStock?: Record<string, Record<string, number>>;
   updatedAtMs: number;
 }
 
@@ -205,4 +210,100 @@ export interface RestockAlertRecord {
   createdAtMs: number;
   notifiedAtMs?: number;
 }
+
+export type ReturnRequestKind = 'RETURN' | 'EXCHANGE';
+export type ReturnRequestStatus = 'PENDING' | 'APPROVED' | 'DECLINED' | 'COMPLETED';
+
+export interface ReturnRequestRecord {
+  id: string;
+  orderNumber: string;
+  branchId: string;
+  customerEmail: string;
+  customerName: string;
+  kind: ReturnRequestKind;
+  productId: string;
+  productName: string;
+  size: string;
+  colorVariantId?: string;
+  colorName?: string;
+  requestedSize?: string;
+  reason: string;
+  status: ReturnRequestStatus;
+  staffNote?: string;
+  stockAdjustedAtMs?: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface AnalyticsTrendPoint {
+  date: string;
+  label: string;
+  revenueCents: number;
+  revenue: number;
+  orders: number;
+  units: number;
+}
+
+export interface AnalyticsBranchRow {
+  branchId: string;
+  branchName: string;
+  revenueCents: number;
+  revenue: number;
+  orderCount: number;
+  aovCents: number;
+  aov: number;
+  pendingCount: number;
+}
+
+export interface AnalyticsBreakdownRow {
+  label: string;
+  units: number;
+  revenueCents: number;
+  revenue: number;
+}
+
+export interface AnalyticsTopProductRow {
+  productId: string;
+  name: string;
+  sku: string;
+  units: number;
+  revenueCents: number;
+  revenue: number;
+}
+
+export type StockUrgencyLevel = 'OUT' | 'CRITICAL' | 'LOW' | 'HEALTHY';
+
+export interface AnalyticsLowStockVelocityRow {
+  productId: string;
+  name: string;
+  sku: string;
+  size: string;
+  currentStock: number;
+  soldInWindow: number;
+  dailyVelocity: number;
+  daysOfCover: number | null;
+  urgency: StockUrgencyLevel;
+}
+
+export interface AdminAnalyticsSummary {
+  windowDays: number;
+  generatedAtMs: number;
+  totals: {
+    revenueCents: number;
+    revenue: number;
+    orderCount: number;
+    unitsSold: number;
+    aovCents: number;
+    aov: number;
+    cancelledCount: number;
+    returnedCount: number;
+  };
+  dailyTrend: AnalyticsTrendPoint[];
+  branchBreakdown: AnalyticsBranchRow[];
+  topProducts: AnalyticsTopProductRow[];
+  topSizes: AnalyticsBreakdownRow[];
+  topColors: AnalyticsBreakdownRow[];
+  lowStockVelocity: AnalyticsLowStockVelocityRow[];
+}
+
 

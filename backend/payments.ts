@@ -208,11 +208,21 @@ export function computeAuthoritativeCartPricing(
         ? rec.bundleId.trim().slice(0, 64)
         : undefined;
 
-    normalizedEntries.push(
-      bundleId
-        ? { productId, size, quantity: rawQty, bundleId }
-        : { productId, size, quantity: rawQty }
-    );
+    const rawColorVariantId =
+      typeof rec.colorVariantId === 'string' && rec.colorVariantId.trim()
+        ? rec.colorVariantId.trim().slice(0, 64)
+        : undefined;
+    const matchedVariant = rawColorVariantId
+      ? product.colorVariants?.find((v) => v.id === rawColorVariantId)
+      : undefined;
+
+    normalizedEntries.push({
+      productId,
+      size,
+      quantity: rawQty,
+      ...(bundleId ? { bundleId } : {}),
+      ...(matchedVariant ? { colorVariantId: matchedVariant.id, colorName: matchedVariant.name } : {}),
+    });
   }
 
   if (normalizedEntries.length === 0) {
@@ -251,6 +261,8 @@ export function computeAuthoritativeCartPricing(
       name: product.name,
       sku: product.sku,
       size: entry.size,
+      ...(entry.colorVariantId ? { colorVariantId: entry.colorVariantId } : {}),
+      ...(entry.colorName ? { colorName: entry.colorName } : {}),
       quantity: entry.quantity,
       unitPriceCents,
       lineTotalCents,

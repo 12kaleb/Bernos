@@ -615,7 +615,9 @@ export function OrderQrScannerModal({
                         className="px-3 py-2 flex items-center justify-between gap-2 font-body text-[12px]"
                       >
                         <span>
-                          {item.name} · SIZE {item.size} × {item.quantity}
+                          {item.name} · SIZE {item.size}
+                          {item.colorName ? ` · ${item.colorName.toUpperCase()}` : ''} ×{' '}
+                          {item.quantity}
                         </span>
                         <span className="font-semibold tabular-nums">
                           {formatCurrency(item.lineTotal)}

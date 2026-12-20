@@ -66,9 +66,15 @@ interface CartItemListProps {
     productId: string,
     size: string,
     delta: number,
-    bundleId?: string
+    bundleId?: string,
+    colorVariantId?: string
   ) => void;
-  onRemoveItem: (productId: string, size: string, bundleId?: string) => void;
+  onRemoveItem: (
+    productId: string,
+    size: string,
+    bundleId?: string,
+    colorVariantId?: string
+  ) => void;
   onClearBag: () => void;
   onRemoveBlockedItems: () => void;
   onProceedToCheckout: () => void;
@@ -461,16 +467,17 @@ export function CartItemList({
                               product.id,
                               entry.size,
                               -1,
-                              entry.bundleId
+                              entry.bundleId,
+                              entry.colorVariantId
                             )
                           }
-                          aria-label={`Decrease quantity of ${product.name} size ${entry.size}`}
+                          aria-label={`Decrease quantity of ${product.name} size ${entry.size}${displayColor ? ` ${displayColor}` : ''}`}
                           className="w-8 h-8 flex items-center justify-center text-[#101010] hover:bg-[#101010] hover:text-[#C1FF00] transition-colors cursor-pointer"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
                         <span
-                          aria-label={`Quantity of ${product.name} size ${entry.size}`}
+                          aria-label={`Quantity of ${product.name} size ${entry.size}${displayColor ? ` ${displayColor}` : ''}`}
                           className="min-w-[32px] text-center font-body text-[13px] tabular-nums text-[#101010]"
                         >
                           {entry.quantity}
@@ -483,10 +490,11 @@ export function CartItemList({
                               product.id,
                               entry.size,
                               1,
-                              entry.bundleId
+                              entry.bundleId,
+                              entry.colorVariantId
                             )
                           }
-                          aria-label={`Increase quantity of ${product.name} size ${entry.size}`}
+                          aria-label={`Increase quantity of ${product.name} size ${entry.size}${displayColor ? ` ${displayColor}` : ''}`}
                           className="w-8 h-8 flex items-center justify-center text-[#101010] hover:bg-[#101010] hover:text-[#C1FF00] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-[#101010] transition-colors cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -499,10 +507,11 @@ export function CartItemList({
                           onRemoveItem(
                             product.id,
                             entry.size,
-                            entry.bundleId
+                            entry.bundleId,
+                            entry.colorVariantId
                           )
                         }
-                        aria-label={`Remove ${product.name} size ${entry.size} from bag`}
+                        aria-label={`Remove ${product.name} size ${entry.size}${displayColor ? ` ${displayColor}` : ''} from bag`}
                         className="inline-flex items-center gap-1 font-body text-[11px] tracking-[0.03em] text-[#101010]/65 hover:text-[#101010] transition-colors cursor-pointer py-1"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

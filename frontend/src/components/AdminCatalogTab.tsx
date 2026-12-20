@@ -20,6 +20,7 @@ import {
   type FitProfile,
   type FitSlotCategory,
   type GarmentSilhouette,
+  type ProductColorVariant,
   type ProductItem,
 } from '../data/collection';
 import {
@@ -138,11 +139,14 @@ export function AdminCatalogTab({
   const [galleryUrlDraft, setGalleryUrlDraft] = useState('');
   const [galleryError, setGalleryError] = useState<string | null>(null);
   const [previewPhotoIndex, setPreviewPhotoIndex] = useState(0);
+  const [previewVariantId, setPreviewVariantId] = useState<string | null>(null);
+  const [variantError, setVariantError] = useState<string | null>(null);
+  const [uploadingVariantId, setUploadingVariantId] = useState<string | null>(null);
 
   useEffect(() => {
     setPreviewImageError(false);
     setPreviewPhotoIndex(0);
-  }, [form.image, form.galleryImages?.length]);
+  }, [form.image, form.galleryImages?.length, previewVariantId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -172,12 +176,53 @@ export function AdminCatalogTab({
     });
   };
 
+  const syncTotalsFromVariants = (
+    variants: ProductColorVariant[],
+    sizes: string[]
+  ): { sizeStock?: Record<string, number>; stockAmount: string } => {
+    if (variants.length === 0) {
+      return { stockAmount: form.stockAmount ?? '0' };
+    }
+    const agg: Record<string, number> = {};
+    for (const s of sizes) agg[s] = 0;
+    for (const v of variants) {
+      for (const s of sizes) {
+        agg[s] = (agg[s] ?? 0) + Math.max(0, Math.round(v.sizeStock?.[s] ?? 0));
+      }
+    }
+    return {
+      sizeStock: agg,
+      stockAmount: String(sumSizeStockMap(agg)),
+    };
+  };
+
   const handleToggleSize = (size: string) => {
     setForm((prev) => {
       const exists = prev.sizes.includes(size);
       const nextSizes = exists
         ? prev.sizes.filter((item) => item !== size)
         : [...prev.sizes, size].slice(0, 6);
+
+      const nextVariants = (prev.colorVariants ?? []).map((variant) => {
+        const nextVarSizes: Record<string, number> = {};
+        for (const s of nextSizes) {
+          nextVarSizes[s] = variant.sizeStock?.[s] ?? 0;
+        }
+        const vTotal = sumSizeStockMap(nextVarSizes);
+        return { ...variant, sizeStock: nextVarSizes, stock: vTotal };
+      });
+
+      if (nextVariants.length > 0) {
+        const synced = syncTotalsFromVariants(nextVariants, nextSizes);
+        return {
+          ...prev,
+          sizes: nextSizes,
+          colorVariants: nextVariants,
+          sizeStock: synced.sizeStock,
+          stockAmount: synced.stockAmount,
+        };
+      }
+
       if (!useSizeStock) {
         return { ...prev, sizes: nextSizes };
       }
@@ -194,6 +239,139 @@ export function AdminCatalogTab({
     });
     if (errors.sizes) {
       setErrors((prev) => ({ ...prev, sizes: undefined }));
+    }
+  };
+
+  const handleAddColorVariant = () => {
+    setVariantError(null);
+    const current = form.colorVariants ?? [];
+    if (current.length >= 8) {
+      setVariantError('Maximum of 8 color variants per garment.');
+      return;
+    }
+    const seededSizes: Record<string, number> = {};
+    for (const s of form.sizes) {
+      seededSizes[s] = 0;
+    }
+    const idx = current.length + 1;
+    const newVariant: ProductColorVariant = {
+      id: `color-${Date.now().toString(36)}-${idx}`,
+      name: `Color ${idx}`,
+      hex: idx === 1 ? '#101010' : idx === 2 ? '#C1FF00' : '#6B7280',
+      sizeStock: seededSizes,
+      stock: 0,
+    };
+    setUseSizeStock(true);
+    setForm((prev) => {
+      const nextVariants = [...(prev.colorVariants ?? []), newVariant];
+      const synced = syncTotalsFromVariants(nextVariants, prev.sizes);
+      return {
+        ...prev,
+        colorVariants: nextVariants,
+        sizeStock: synced.sizeStock,
+        stockAmount: synced.stockAmount,
+      };
+    });
+    setPreviewVariantId(newVariant.id);
+  };
+
+  const handleUpdateColorVariant = (
+    variantId: string,
+    patch: Partial<ProductColorVariant>
+  ) => {
+    setVariantError(null);
+    setForm((prev) => {
+      const nextVariants = (prev.colorVariants ?? []).map((v) =>
+        v.id === variantId ? { ...v, ...patch } : v
+      );
+      return { ...prev, colorVariants: nextVariants };
+    });
+  };
+
+  const handleVariantSizeStockChange = (
+    variantId: string,
+    size: string,
+    rawValue: string
+  ) => {
+    const parsed = rawValue.trim() === '' ? 0 : Math.round(Number(rawValue));
+    const bounded = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(100000, parsed))
+      : 0;
+    setForm((prev) => {
+      const nextVariants = (prev.colorVariants ?? []).map((v) => {
+        if (v.id !== variantId) return v;
+        const nextVarSizes: Record<string, number> = { ...(v.sizeStock ?? {}) };
+        for (const s of prev.sizes) {
+          if (nextVarSizes[s] === undefined) nextVarSizes[s] = 0;
+        }
+        nextVarSizes[size] = bounded;
+        return {
+          ...v,
+          sizeStock: nextVarSizes,
+          stock: sumSizeStockMap(nextVarSizes),
+        };
+      });
+      const synced = syncTotalsFromVariants(nextVariants, prev.sizes);
+      return {
+        ...prev,
+        colorVariants: nextVariants,
+        sizeStock: synced.sizeStock,
+        stockAmount: synced.stockAmount,
+      };
+    });
+  };
+
+  const handleRemoveColorVariant = (variantId: string) => {
+    setVariantError(null);
+    setForm((prev) => {
+      const nextVariants = (prev.colorVariants ?? []).filter(
+        (v) => v.id !== variantId
+      );
+      if (nextVariants.length === 0) {
+        return { ...prev, colorVariants: [] };
+      }
+      const synced = syncTotalsFromVariants(nextVariants, prev.sizes);
+      return {
+        ...prev,
+        colorVariants: nextVariants,
+        sizeStock: synced.sizeStock,
+        stockAmount: synced.stockAmount,
+      };
+    });
+    if (previewVariantId === variantId) {
+      setPreviewVariantId(null);
+    }
+  };
+
+  const handleVariantImageFileUpload = async (
+    variantId: string,
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setUploadingVariantId(variantId);
+    setVariantError(null);
+    try {
+      const dataUrl = await readImportedImageFileAsDataUrl(file, {
+        maxDimension: MAX_CATALOG_IMAGE_DIMENSION,
+        maxLength: MAX_CATALOG_IMAGE_DATA_LENGTH,
+      });
+      let resolvedUrl = dataUrl;
+      try {
+        const uploaded = await uploadImageToBackend(dataUrl);
+        resolvedUrl = uploaded.url;
+      } catch {
+        resolvedUrl = dataUrl;
+      }
+      handleUpdateColorVariant(variantId, { image: resolvedUrl });
+      setPreviewVariantId(variantId);
+    } catch (err) {
+      setVariantError(
+        err instanceof Error ? err.message : 'Unable to load variant image.'
+      );
+    } finally {
+      setUploadingVariantId(null);
     }
   };
 
@@ -269,6 +447,8 @@ export function AdminCatalogTab({
     setGalleryError(null);
     setGalleryUrlDraft('');
     setPreviewPhotoIndex(0);
+    setPreviewVariantId(item.colorVariants?.[0]?.id ?? null);
+    setVariantError(null);
   };
 
   const handleCancelEditCloth = () => {
@@ -282,6 +462,8 @@ export function AdminCatalogTab({
     setGalleryError(null);
     setGalleryUrlDraft('');
     setPreviewPhotoIndex(0);
+    setPreviewVariantId(null);
+    setVariantError(null);
   };
 
   const handleFieldChange = <K extends keyof NewClothFormInput>(
@@ -595,6 +777,10 @@ export function AdminCatalogTab({
     (form.colorway.trim() || form.fabric.trim()
       ? `${form.colorway.trim() || 'Colorway'} / ${form.fabric.trim() || 'Fabric'}`
       : 'Washed heavyweight / Specs');
+  const previewVariants = form.colorVariants ?? [];
+  const activePreviewVariant = previewVariantId
+    ? previewVariants.find((v) => v.id === previewVariantId) ?? null
+    : null;
   const previewPhotos = getProductGalleryPhotos(
     { image: form.image, galleryImages: form.galleryImages },
     MAX_CLOTH_TOTAL_IMAGES
@@ -603,7 +789,8 @@ export function AdminCatalogTab({
     previewPhotos.length > 0
       ? Math.min(previewPhotoIndex, previewPhotos.length - 1)
       : 0;
-  const activePreviewPhoto = previewPhotos[safePreviewIndex] ?? '';
+  const activePreviewPhoto =
+    activePreviewVariant?.image || previewPhotos[safePreviewIndex] || '';
   const extraGalleryCount = form.galleryImages?.length ?? 0;
   const totalPhotosCount =
     (form.image.trim() ? 1 : 0) + extraGalleryCount;
@@ -931,6 +1118,173 @@ export function AdminCatalogTab({
               </p>
             )}
           </div>
+        </div>
+
+        {/* Per-Color Variants (Optional) */}
+        <div className="bg-white border border-[#101010]/20 p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-body text-[11px] font-semibold tracking-[0.04em] text-[#101010]">
+                COLOR VARIANTS (OPTIONAL · {previewVariants.length}/8)
+              </span>
+              <p className="font-body text-[11px] text-[#101010]/65">
+                Configure separate swatches, photos, and per-size stock counts per color. Totals update automatically.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAddColorVariant}
+              disabled={previewVariants.length >= 8}
+              className="inline-flex items-center gap-1 border border-[#101010] bg-[#101010] text-[#C1FF00] hover:bg-[#262626] px-3 py-1.5 font-body text-[10px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" aria-hidden="true" />
+              <span>ADD COLOR</span>
+            </button>
+          </div>
+
+          {variantError && (
+            <p role="alert" className="font-body text-[11px] text-[#B91C1C]">
+              {variantError}
+            </p>
+          )}
+
+          {previewVariants.length === 0 ? (
+            <p className="font-body text-[11.5px] text-[#101010]/60">
+              Single colorway mode active. Add colors to track per-color images and size inventory.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {previewVariants.map((variant) => (
+                <div
+                  key={variant.id}
+                  className="bg-[#F8F7F3] border border-[#101010]/20 p-3 flex flex-col gap-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="color"
+                      aria-label={`Color swatch for ${variant.name}`}
+                      value={/^#[0-9a-fA-F]{6}$/.test(variant.hex) ? variant.hex : '#101010'}
+                      onChange={(e) =>
+                        handleUpdateColorVariant(variant.id, {
+                          hex: e.target.value.toUpperCase(),
+                        })
+                      }
+                      className="w-9 h-9 border border-[#101010]/25 bg-white cursor-pointer p-0.5 shrink-0"
+                    />
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={variant.name}
+                      onChange={(e) =>
+                        handleUpdateColorVariant(variant.id, { name: e.target.value })
+                      }
+                      placeholder="Color name (e.g. Obsidian)"
+                      aria-label="Color variant name"
+                      className="flex-1 min-w-[140px] bg-white border border-[#101010]/25 px-2.5 py-2 font-body text-[12px] text-[#101010] focus:border-[#101010] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      maxLength={7}
+                      value={variant.hex}
+                      onChange={(e) =>
+                        handleUpdateColorVariant(variant.id, {
+                          hex: e.target.value.toUpperCase(),
+                        })
+                      }
+                      aria-label="Color variant hex code"
+                      className="w-24 bg-white border border-[#101010]/25 px-2 py-2 font-body text-[12px] text-[#101010] tabular-nums focus:border-[#101010] focus:outline-none"
+                    />
+                    <span className="font-body text-[10.5px] text-[#101010]/65 tabular-nums">
+                      {variant.stock ?? 0} PCS
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveColorVariant(variant.id)}
+                      aria-label={`Remove color variant ${variant.name}`}
+                      className="p-1.5 border border-[#101010]/20 hover:border-[#991b1b] hover:text-[#991b1b] text-[#101010]/65 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 border border-[#101010]/30 bg-white hover:border-[#101010] px-2.5 py-1.5 font-body text-[10px] font-semibold tracking-[0.04em] text-[#101010] cursor-pointer">
+                      <Upload className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {uploadingVariantId === variant.id
+                          ? 'UPLOADING...'
+                          : variant.image
+                            ? 'REPLACE PHOTO'
+                            : 'UPLOAD PHOTO'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                        className="sr-only"
+                        onChange={(e) => void handleVariantImageFileUpload(variant.id, e)}
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={MAX_CLOTH_IMAGE_URL_LENGTH}
+                      value={variant.image?.startsWith('data:image/') ? '' : variant.image ?? ''}
+                      onChange={(e) =>
+                        handleUpdateColorVariant(variant.id, {
+                          image: e.target.value.trim() || undefined,
+                        })
+                      }
+                      placeholder="Or paste variant photo URL (https://...)"
+                      aria-label={`Image URL for ${variant.name}`}
+                      className="flex-1 min-w-[180px] bg-white border border-[#101010]/25 px-2.5 py-1.5 font-body text-[11.5px] text-[#101010] focus:border-[#101010] focus:outline-none"
+                    />
+                    {variant.image && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateColorVariant(variant.id, { image: undefined })
+                        }
+                        aria-label={`Clear image for ${variant.name}`}
+                        className="text-[10px] font-body text-[#991b1b] hover:underline cursor-pointer"
+                      >
+                        CLEAR
+                      </button>
+                    )}
+                  </div>
+
+                  {form.sizes.length > 0 && (
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                      {form.sizes.map((size) => (
+                        <div key={size} className="flex flex-col gap-0.5">
+                          <label
+                            htmlFor={`var-${variant.id}-size-${size}`}
+                            className="font-body text-[9.5px] font-semibold tracking-[0.04em] text-[#101010]/70"
+                          >
+                            {size}
+                          </label>
+                          <input
+                            id={`var-${variant.id}-size-${size}`}
+                            type="number"
+                            min={0}
+                            max={100000}
+                            step={1}
+                            value={variant.sizeStock?.[size] ?? 0}
+                            onChange={(e) =>
+                              handleVariantSizeStockChange(
+                                variant.id,
+                                size,
+                                e.target.value
+                              )
+                            }
+                            className="w-full bg-white border border-[#101010]/25 focus:border-[#101010] px-2 py-1 font-body text-[11.5px] text-[#101010] tabular-nums focus:outline-none"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1457,6 +1811,32 @@ export function AdminCatalogTab({
             <p className="mt-1.5 font-body text-[12px] text-[#101010]/70">
               {previewSpecs} · {form.category}
             </p>
+            {previewVariants.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {previewVariants.map((variant) => {
+                  const selected = activePreviewVariant?.id === variant.id;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setPreviewVariantId(variant.id)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-1 border font-body text-[10px] tracking-[0.03em] cursor-pointer ${
+                        selected
+                          ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
+                          : 'border-[#101010]/25 bg-[#F1F0EA] text-[#101010]'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 border border-black/30 shrink-0"
+                        style={{ backgroundColor: /^#[0-9a-fA-F]{6}$/.test(variant.hex) ? variant.hex : '#101010' }}
+                      />
+                      <span>{variant.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div className="mt-3 flex flex-wrap gap-1">
               {form.sizes.map((size) => (
                 <span

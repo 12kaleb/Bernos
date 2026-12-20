@@ -361,6 +361,10 @@ export function DeliveryMapboxPicker({
       source: 'MAPBOX_PIN',
     });
   };
+  const resolveRouteToPointRef = useRef(resolveRouteToPoint);
+  resolveRouteToPointRef.current = resolveRouteToPoint;
+  const selectedCoordinatesRef = useRef(selectedCoordinates);
+  selectedCoordinatesRef.current = selectedCoordinates;
 
   // Initialize Mapbox GL map only when a valid pk.* token is present
   useEffect(() => {
@@ -401,8 +405,8 @@ export function DeliveryMapboxPicker({
         if (!cancelled) {
           setMapReady(true);
           setMapRuntimeError(null);
-          if (selectedCoordinates) {
-            void resolveRouteToPoint(selectedCoordinates);
+          if (selectedCoordinatesRef.current) {
+            void resolveRouteToPointRef.current(selectedCoordinatesRef.current);
           }
         }
       });
@@ -416,7 +420,7 @@ export function DeliveryMapboxPicker({
       });
 
       mapInstance.on('click', (event) => {
-        void resolveRouteToPoint({
+        void resolveRouteToPointRef.current({
           lng: event.lngLat.lng,
           lat: event.lngLat.lat,
         });
@@ -490,7 +494,7 @@ export function DeliveryMapboxPicker({
           buildMapboxForwardGeocodeUrl(
             trimmed,
             mapboxToken,
-            activeShop.coordinates
+            activeShopRef.current.coordinates
           ),
           { signal: controller.signal }
         );
@@ -564,8 +568,11 @@ export function DeliveryMapboxPicker({
     );
   };
 
+  const handleUseMyLocationRef = useRef(handleUseMyLocation);
+  handleUseMyLocationRef.current = handleUseMyLocation;
+
   useEffect(() => {
-    if (selectedCoordinates) {
+    if (selectedCoordinatesRef.current) {
       setPermissionPromptState('dismissed');
       return;
     }
@@ -590,9 +597,9 @@ export function DeliveryMapboxPicker({
           if (cancelled) return;
           if (state === 'granted') {
             setPermissionPromptState('granted');
-            if (!autoLocatedRef.current && !selectedCoordinates) {
+            if (!autoLocatedRef.current && !selectedCoordinatesRef.current) {
               autoLocatedRef.current = true;
-              handleUseMyLocation();
+              handleUseMyLocationRef.current();
             }
           } else if (state === 'denied') {
             setPermissionPromptState('denied');

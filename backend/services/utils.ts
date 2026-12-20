@@ -1,6 +1,6 @@
 import type { Request } from 'express';
 import { getServerEnv } from '../config/env.ts';
-import { type ProductItem } from '../../shared/catalog.ts';
+import { ALL_CLOTHES, type ProductItem } from '../../shared/catalog.ts';
 import { loadBackendState } from '../store.ts';
 import { isSupabaseBackendConfigured } from './supabase.ts';
 import {
@@ -91,7 +91,14 @@ export async function resolveExtraCatalogProducts(
     for (const row of local) {
       if (typeof row.id === 'string' && requestedIds.has(row.id)) {
         const parsed = parseClothRowToProductItem(row);
-        if (parsed) out.push(parsed);
+        if (parsed) {
+          const baseItem = ALL_CLOTHES.find((p) => p.id === parsed.id);
+          out.push(
+            !parsed.colorVariants && baseItem?.colorVariants
+              ? { ...parsed, colorVariants: baseItem.colorVariants }
+              : parsed
+          );
+        }
       }
     }
     return out;
@@ -115,7 +122,12 @@ export async function resolveExtraCatalogProducts(
 
   const fetchedMap = await fetchExtraPublishedClothesFromSupabase(toFetch);
   for (const id of toFetch) {
-    const product = fetchedMap.get(id) ?? null;
+    const rawProduct = fetchedMap.get(id) ?? null;
+    const baseItem = rawProduct ? ALL_CLOTHES.find((p) => p.id === rawProduct.id) : undefined;
+    const product =
+      rawProduct && !rawProduct.colorVariants && baseItem?.colorVariants
+        ? { ...rawProduct, colorVariants: baseItem.colorVariants }
+        : rawProduct;
     extraCatalogCache.set(id, {
       expiresAtMs: Date.now() + EXTRA_CATALOG_CACHE_TTL_MS,
       product,

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -115,7 +116,7 @@ export function AdminDispatchTab({
   const [lookNotice, setLookNotice] = useState<string | null>(null);
   const lookFileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadDispatch = async (targetBranch = branchFilter) => {
+  const loadDispatch = useCallback(async (targetBranch = branchFilter) => {
     setDispatchLoading(true);
     setDispatchError(null);
     try {
@@ -130,11 +131,11 @@ export function AdminDispatchTab({
     } finally {
       setDispatchLoading(false);
     }
-  };
+  }, [branchFilter]);
 
   useEffect(() => {
     void loadDispatch(branchFilter);
-  }, [branchFilter]);
+  }, [branchFilter, loadDispatch]);
 
   const handleMarkOutForDelivery = async (orderId: string, orderNumber: string) => {
     if (!onUpdateOrderStatus) return;

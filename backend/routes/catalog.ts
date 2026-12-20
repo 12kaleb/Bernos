@@ -53,6 +53,121 @@ function sanitizeSizeStock(raw: unknown): Record<string, number> | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const VALID_VARIANT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const VALID_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function sanitizeColorVariants(
+  raw: unknown,
+  allowedSizes: string[]
+): { ok: true; variants: Array<Record<string, unknown>> | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, variants: null };
+  }
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: 'Color variants must be an array.' };
+  }
+  if (raw.length === 0) {
+    return { ok: true, variants: [] };
+  }
+  if (raw.length > 8) {
+    return { ok: false, error: 'A garment can have at most 8 color variants.' };
+  }
+
+  const seenIds = new Set<string>();
+  const cleaned: Array<Record<string, unknown>> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: 'Each color variant must be a valid object.' };
+    }
+    const v = item as Record<string, unknown>;
+    const rawName = sanitizeShortText(v.name, 60);
+    if (!rawName) {
+      return { ok: false, error: 'Each color variant requires a name.' };
+    }
+    const rawId = sanitizeShortText(v.id, 64)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const id =
+      rawId ||
+      rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+    if (!id || !VALID_VARIANT_ID_RE.test(id)) {
+      return { ok: false, error: `Invalid variant ID for "${rawName}".` };
+    }
+    if (seenIds.has(id)) {
+      return { ok: false, error: `Duplicate color variant ID "${id}".` };
+    }
+    seenIds.add(id);
+
+    const rawHex = typeof v.hex === 'string' ? v.hex.trim() : '';
+    if (!VALID_HEX_COLOR_RE.test(rawHex)) {
+      return { ok: false, error: `Color variant "${rawName}" requires a valid #RRGGBB hex code.` };
+    }
+
+    let image: string | undefined;
+    if (typeof v.image === 'string' && v.image.trim().length > 0) {
+      const candidateImg = v.image.trim();
+      if (!isValidSafeCatalogImageUrl(candidateImg)) {
+        return {
+          ok: false,
+          error: `Color variant "${rawName}" image must be a valid HTTPS, uploaded (/api/uploads/), or base64 image.`,
+        };
+      }
+      image = candidateImg;
+    }
+
+    const vSizeStock = sanitizeSizeStock(v.sizeStock);
+    const filteredSizeStock: Record<string, number> = {};
+    if (vSizeStock) {
+      for (const size of allowedSizes) {
+        if (vSizeStock[size] !== undefined) {
+          filteredSizeStock[size] = vSizeStock[size]!;
+        }
+      }
+      // Keep any extra keys if they didn't intersect
+      if (Object.keys(filteredSizeStock).length === 0) {
+        Object.assign(filteredSizeStock, vSizeStock);
+      }
+    }
+    const hasSizeStock = Object.keys(filteredSizeStock).length > 0;
+    const stock = hasSizeStock
+      ? Object.values(filteredSizeStock).reduce((sum, n) => sum + n, 0)
+      : Number.isFinite(Number(v.stock))
+        ? Math.max(0, Math.min(100_000, Math.round(Number(v.stock))))
+        : 0;
+
+    cleaned.push({
+      id,
+      name: rawName,
+      hex: rawHex.toUpperCase(),
+      ...(image ? { image } : {}),
+      stock,
+      ...(hasSizeStock ? { sizeStock: filteredSizeStock } : {}),
+    });
+  }
+
+  return { ok: true, variants: cleaned };
+}
+
+function deriveVariantStockMap(
+  variants: Array<Record<string, unknown>> | null
+): Record<string, Record<string, number>> | undefined {
+  if (!variants || variants.length === 0) return undefined;
+  const map: Record<string, Record<string, number>> = {};
+  for (const v of variants) {
+    const id = typeof v.id === 'string' ? v.id : '';
+    const ss = v.sizeStock as Record<string, number> | undefined;
+    if (id && ss && Object.keys(ss).length > 0) {
+      map[id] = { ...ss };
+    }
+  }
+  return Object.keys(map).length > 0 ? map : undefined;
+}
+
 function validateAndBuildClothRow(params: {
   id: string;
   body: Record<string, unknown>;
@@ -134,16 +249,46 @@ function validateAndBuildClothRow(params: {
     return { ok: false, error: 'Status must be PUBLISHED, DRAFT, or ARCHIVED.' };
   }
 
+  const variantsRaw =
+    body.colorVariants !== undefined || body.color_variants !== undefined
+      ? (body.colorVariants ?? body.color_variants)
+      : (existing?.color_variants ?? existing?.colorVariants);
+  const variantValidation = sanitizeColorVariants(variantsRaw, sizes);
+  if (variantValidation.ok === false) {
+    return { ok: false, error: variantValidation.error };
+  }
+  const colorVariants = variantValidation.variants;
+
   const clearSizeStock = body.clearSizeStock === true;
-  const sizeStock = clearSizeStock
+  let sizeStock = clearSizeStock
     ? null
     : body.sizeStock !== undefined || body.size_stock !== undefined
       ? sanitizeSizeStock(body.sizeStock ?? body.size_stock)
       : sanitizeSizeStock(existing?.size_stock);
 
+  // When color variants define per-size stock, keep aggregate sizeStock & total stock in sync.
+  if (colorVariants && colorVariants.length > 0) {
+    const aggregated: Record<string, number> = {};
+    let hasVariantSizes = false;
+    for (const v of colorVariants) {
+      const ss = v.sizeStock as Record<string, number> | undefined;
+      if (ss) {
+        for (const [sk, sv] of Object.entries(ss)) {
+          aggregated[sk] = (aggregated[sk] ?? 0) + sv;
+          hasVariantSizes = true;
+        }
+      }
+    }
+    if (hasVariantSizes) {
+      sizeStock = aggregated;
+    }
+  }
+
   let stock = 0;
   if (sizeStock && Object.keys(sizeStock).length > 0) {
     stock = Object.values(sizeStock).reduce((sum, n) => sum + n, 0);
+  } else if (colorVariants && colorVariants.length > 0) {
+    stock = colorVariants.reduce((sum, v) => sum + (Number(v.stock) || 0), 0);
   } else {
     const rawStock = Number(body.stock ?? existing?.stock ?? 0);
     stock = Number.isFinite(rawStock) ? Math.max(0, Math.min(100_000, Math.round(rawStock))) : 0;
@@ -188,6 +333,7 @@ function validateAndBuildClothRow(params: {
       silhouette: sanitizeShortText(body.silhouette ?? existing?.silhouette, 40) || 'tee',
       stock,
       size_stock: sizeStock,
+      color_variants: colorVariants ?? null,
       is_exclusive: Boolean(body.isExclusive ?? body.is_exclusive ?? existing?.is_exclusive ?? false),
       visual_tone: visualTone,
       status: rawStatus,
@@ -297,6 +443,15 @@ export function createCatalogRouter(
 ) {
   const router = Router();
 
+  // Public published catalog read (enables immediate price refresh without Supabase)
+  router.get('/catalog/clothes', async (_req, res) => {
+    const items = await listClothesRepo();
+    const published = items.filter(
+      (row) => String(row.status ?? 'PUBLISHED').toUpperCase() === 'PUBLISHED'
+    );
+    res.json({ items: published });
+  });
+
   // Root-Admin-only read (includes DRAFT/ARCHIVED)
   router.get('/admin/clothes', requireRootAdminAuth, async (_req, res) => {
     const items = await listClothesRepo();
@@ -332,11 +487,15 @@ export function createCatalogRouter(
     }
 
     const saved = await saveClothRepo(validated.row, true);
+    const syncedVariantStock = deriveVariantStockMap(
+      (validated.row.color_variants as Array<Record<string, unknown>> | null) ?? null
+    );
     await updateProductStockLevelRepo(id, {
       stock: Number(validated.row.stock ?? 0),
       ...(validated.row.size_stock
         ? { sizeStock: validated.row.size_stock as Record<string, number> }
         : {}),
+      ...(syncedVariantStock ? { variantStock: syncedVariantStock } : {}),
     });
     resetExtraCatalogCacheForTests();
 
@@ -378,11 +537,15 @@ export function createCatalogRouter(
     }
 
     const saved = await saveClothRepo(validated.row, false);
+    const syncedVariantStock = deriveVariantStockMap(
+      (validated.row.color_variants as Array<Record<string, unknown>> | null) ?? null
+    );
     await updateProductStockLevelRepo(id, {
       stock: Number(validated.row.stock ?? 0),
       ...(validated.row.size_stock
         ? { sizeStock: validated.row.size_stock as Record<string, number> }
         : {}),
+      ...(syncedVariantStock ? { variantStock: syncedVariantStock } : {}),
     });
     resetExtraCatalogCacheForTests();
 

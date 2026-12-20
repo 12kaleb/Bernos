@@ -148,6 +148,8 @@ export interface OrderLineItemPayload {
   name: string;
   sku: string;
   size: string;
+  colorVariantId?: string;
+  colorName?: string;
   quantity: number;
   lineTotal: number;
 }

@@ -324,13 +324,15 @@ export function updateBagItemQuantity(
   productId: string,
   size: string,
   delta: number,
-  bundleId?: string
+  bundleId?: string,
+  colorVariantId?: string
 ): BagEntry[] {
   return bag.flatMap((entry) => {
     if (
       entry.productId !== productId ||
       entry.size !== size ||
-      entry.bundleId !== bundleId
+      entry.bundleId !== bundleId ||
+      entry.colorVariantId !== colorVariantId
     ) {
       return [entry];
     }
@@ -343,14 +345,16 @@ export function removeBagItem(
   bag: BagEntry[],
   productId: string,
   size: string,
-  bundleId?: string
+  bundleId?: string,
+  colorVariantId?: string
 ): BagEntry[] {
   return bag.filter(
     (entry) =>
       !(
         entry.productId === productId &&
         entry.size === size &&
-        entry.bundleId === bundleId
+        entry.bundleId === bundleId &&
+        entry.colorVariantId === colorVariantId
       )
   );
 }
@@ -733,11 +737,13 @@ export function queryCatalogProducts(
   const searched = normalizedQuery
     ? byExclusive.filter((item) => {
         const haystack = [
+          item.sku,
           item.name,
           item.specs,
           item.colorway,
           item.category,
           item.fabric,
+          ...(item.colorVariants?.map((v) => v.name) ?? []),
         ]
           .join(' ')
           .toLowerCase();

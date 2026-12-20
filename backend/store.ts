@@ -9,6 +9,7 @@ import type {
   ProductStockEntry,
   PromoCodeRecord,
   RestockAlertRecord,
+  ReturnRequestRecord,
   SharedOrderRecord,
 } from '../shared/types.ts';
 
@@ -75,7 +76,10 @@ export type ServerAuditAction =
   | 'RESTOCK_ALERT_REMOVED'
   | 'RESTOCK_ALERT_NOTIFIED'
   | 'BULK_STOCK_UPDATED'
-  | 'BULK_CATALOG_UPDATED';
+  | 'BULK_CATALOG_UPDATED'
+  | 'ORDER_STATUS_EMAIL_SENT'
+  | 'RETURN_REQUEST_CREATED'
+  | 'RETURN_REQUEST_UPDATED';
 
 export interface ServerAuditEntry {
   id: string;
@@ -189,6 +193,7 @@ export interface BackendDatabaseState {
   waitlist: ServerWaitlistEntry[];
   promoCodes?: PromoCodeRecord[];
   restockAlerts?: RestockAlertRecord[];
+  returnRequests?: ReturnRequestRecord[];
   localClothes?: Array<Record<string, unknown>>;
   localStyledFits?: Array<Record<string, unknown>>;
 }
@@ -241,6 +246,7 @@ function createEmptyState(): BackendDatabaseState {
     waitlist: [],
     promoCodes: [],
     restockAlerts: [],
+    returnRequests: [],
   };
 }
 

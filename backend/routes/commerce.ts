@@ -1,24 +1,33 @@
 import { Router } from 'express';
 import { ALL_CLOTHES } from '../../shared/catalog.ts';
-import type { PromoDiscountType } from '../../shared/types.ts';
+import type {
+  PromoDiscountType,
+  ReturnRequestKind,
+  ReturnRequestStatus,
+} from '../../shared/types.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import { computeAuthoritativeCartPricing } from '../payments.ts';
 import {
+  createReturnRequest,
   deletePromoCode,
   deleteRestockAlert,
   evaluatePromoCode,
   findPromoCode,
   listPromoCodes,
   listRestockAlerts,
+  listReturnRequests,
   normalizePromoCode,
   notifyPendingRestockAlertsForStockChange,
   PROMO_CODE_RE,
   savePromoCode,
+  updateReturnRequestStatus,
   upsertRestockAlert,
 } from '../services/commerce.ts';
+import { sendReturnStatusUpdateEmail } from '../services/email.ts';
 import {
   appendAuditRepo,
   findClothByIdRepo,
+  findOrderByNumberCaseInsensitiveRepo,
   getAllProductStockSnapshotRepo,
   saveClothRepo,
   updateProductStockLevelRepo,
@@ -578,6 +587,179 @@ export function createCommerceRouter(params: {
         count: results.length,
         priceUpdatedCount,
         restockAlertsTriggered,
+      });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Customer self-serve return & size exchange requests
+  // ---------------------------------------------------------------------------
+
+  const ALLOWED_RETURN_STATUSES = new Set<ReturnRequestStatus>([
+    'PENDING',
+    'APPROVED',
+    'DECLINED',
+    'COMPLETED',
+  ]);
+
+  router.post(
+    '/orders/:orderNumber/returns',
+    auth.attachOptionalAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const orderNumber = sanitizeShortText(req.params.orderNumber, 40).toUpperCase();
+      const order = await findOrderByNumberCaseInsensitiveRepo(orderNumber);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const providedCode = sanitizeShortText(body.verificationCode, 32).toUpperCase();
+      const callerEmail = req.caller?.isVerified ? req.caller.email?.toLowerCase() : '';
+      const isOwnerByEmail = Boolean(callerEmail && order.email.toLowerCase() === callerEmail);
+      const isOwnerByCode = Boolean(
+        providedCode && order.verificationCode.toUpperCase() === providedCode
+      );
+      if (!isOwnerByEmail && !isOwnerByCode) {
+        res.status(403).json({
+          error: 'Verify ownership with your order verification code or signed-in account email.',
+        });
+        return;
+      }
+
+      if (order.status !== 'COMPLETED') {
+        res.status(400).json({
+          error: 'Returns and exchanges can only be requested for completed orders.',
+        });
+        return;
+      }
+
+      const kind: ReturnRequestKind = body.kind === 'EXCHANGE' ? 'EXCHANGE' : 'RETURN';
+      const productId = sanitizeShortText(body.productId, 128);
+      const size = sanitizeShortText(body.size, 12).toUpperCase();
+      const requestedSize = sanitizeShortText(body.requestedSize, 12).toUpperCase();
+      const reason = sanitizeShortText(body.reason, 280);
+
+      const lineItem = order.items.find(
+        (item) => item.productId === productId && item.size.toUpperCase() === size
+      );
+      if (!lineItem) {
+        res.status(400).json({ error: 'Selected garment and size were not found on this order.' });
+        return;
+      }
+      if (kind === 'EXCHANGE' && (!requestedSize || requestedSize === size)) {
+        res.status(400).json({ error: 'Choose a different target size for your exchange.' });
+        return;
+      }
+      if (reason.length < 5) {
+        res.status(400).json({ error: 'Enter a short reason (at least 5 characters).' });
+        return;
+      }
+
+      const created = await createReturnRequest({
+        orderNumber: order.orderNumber,
+        branchId: order.branchId,
+        customerEmail: order.email,
+        customerName: order.customerName,
+        kind,
+        productId: lineItem.productId,
+        productName: lineItem.name,
+        size: lineItem.size,
+        colorVariantId: lineItem.colorVariantId,
+        colorName: lineItem.colorName,
+        requestedSize: kind === 'EXCHANGE' ? requestedSize : undefined,
+        reason,
+      });
+      if (created.ok === false) {
+        res.status(409).json({ error: created.error });
+        return;
+      }
+
+      await appendAuditRepo({
+        action: 'RETURN_REQUEST_CREATED',
+        actorUid: req.caller?.uid || 'guest-web',
+        actorLabel: callerEmail || order.email,
+        targetId: `${order.orderNumber}:${created.record.id}`,
+        branchId: order.branchId,
+        summary: `${kind} request opened for ${order.orderNumber} (${lineItem.name} ${lineItem.size}${kind === 'EXCHANGE' ? ` -> ${requestedSize}` : ''})`,
+      }).catch(() => {});
+
+      res.status(201).json({ request: created.record });
+    }
+  );
+
+  router.get(
+    '/admin/returns',
+    auth.requireTeamAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const caller = req.caller!;
+      const branchFilter = caller.isRootAdmin ? undefined : getCallerBranchId(caller);
+      const returns = await listReturnRequests(branchFilter);
+      res.json({ returns });
+    }
+  );
+
+  router.patch(
+    '/admin/returns/:id',
+    auth.requireTeamAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const caller = req.caller!;
+      const id = sanitizeShortText(req.params.id, 128);
+      const rawStatus = sanitizeShortText(req.body?.status, 24).toUpperCase() as ReturnRequestStatus;
+      if (!VALID_PRODUCT_ID_RE.test(id) || !ALLOWED_RETURN_STATUSES.has(rawStatus)) {
+        res.status(400).json({ error: 'Provide a valid return request ID and status.' });
+        return;
+      }
+      const staffNote =
+        req.body?.staffNote !== undefined ? sanitizeShortText(req.body.staffNote, 240) : undefined;
+      const result = await updateReturnRequestStatus({
+        id,
+        status: rawStatus,
+        staffNote,
+        allowedBranchId: caller.isRootAdmin ? undefined : getCallerBranchId(caller),
+      });
+      if (result.ok === false) {
+        res.status(result.status).json({ error: result.error, code: result.code });
+        return;
+      }
+
+      const originUrl = resolvePublicOrigin(req);
+
+      let restockAlertsClaimed = 0;
+      if (result.stockAdjusted && result.nextStock) {
+        const alertOutcome = await notifyPendingRestockAlertsForStockChange({
+          productId: result.record.productId,
+          previous: result.previousStock ?? null,
+          next: result.nextStock,
+          originUrl,
+          disableEmailSend: process.env.DISABLE_EMAIL_SEND === 'true',
+        }).catch(() => ({ claimedCount: 0, sentCount: 0, restockedSizes: [] as string[] }));
+        restockAlertsClaimed = alertOutcome.claimedCount;
+      }
+
+      const emailOutcome =
+        rawStatus === 'APPROVED' || rawStatus === 'DECLINED' || rawStatus === 'COMPLETED'
+          ? await sendReturnStatusUpdateEmail({
+              request: result.record,
+              originUrl,
+              disableEmailSend: process.env.DISABLE_EMAIL_SEND === 'true',
+            }).catch(() => ({ sent: false }))
+          : { sent: false };
+
+      await appendAuditRepo({
+        action: 'RETURN_REQUEST_UPDATED',
+        actorUid: caller.uid,
+        actorLabel: caller.email || caller.uid,
+        targetId: `${result.record.orderNumber}:${id}`,
+        branchId: result.record.branchId,
+        summary: `Updated ${result.record.kind} request ${id} -> ${rawStatus}${result.stockAdjusted ? ' (stock adjusted)' : ''}${restockAlertsClaimed > 0 ? ` (${restockAlertsClaimed} restock alert(s) triggered)` : ''}`,
+      }).catch(() => {});
+
+      res.json({
+        request: result.record,
+        stockAdjusted: result.stockAdjusted,
+        emailSent: emailOutcome.sent,
+        restockAlertsClaimed,
       });
     }
   );

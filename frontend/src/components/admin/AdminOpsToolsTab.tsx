@@ -4,6 +4,7 @@ import {
   Bell,
   Download,
   PackagePlus,
+  RotateCcw,
   Tag,
   Trash2,
 } from 'lucide-react';
@@ -11,6 +12,8 @@ import type {
   PromoCodeRecord,
   PromoDiscountType,
   RestockAlertRecord,
+  ReturnRequestRecord,
+  ReturnRequestStatus,
 } from '../../../../shared/types';
 import type { ProductItem } from '../../data/collection';
 import {
@@ -24,9 +27,11 @@ import {
   deleteAdminPromoOnBackend,
   deleteRestockAlertOnBackend,
   fetchAdminPromosFromBackend,
+  fetchAdminReturnRequestsOnBackend,
   fetchRestockAlertsFromBackend,
   saveAdminPromoOnBackend,
   updateAdminPromoOnBackend,
+  updateAdminReturnRequestOnBackend,
 } from '../../utils/backendApi';
 import { formatCurrency, parsePrice } from '../../utils/catalog';
 import {
@@ -44,6 +49,7 @@ export interface AdminOpsToolsTabProps {
   isRootAdmin: boolean;
   onUpdateStock: (productId: string, nextStock: number) => Promise<void> | void;
   onRefreshStats?: () => Promise<void> | void;
+  onCatalogUpdated?: () => Promise<void> | void;
 }
 
 const LOW_STOCK_THRESHOLD = 5;
@@ -56,6 +62,7 @@ export function AdminOpsToolsTab({
   isRootAdmin,
   onUpdateStock,
   onRefreshStats,
+  onCatalogUpdated,
 }: AdminOpsToolsTabProps) {
   const [bulkDrafts, setBulkDrafts] = useState<Record<string, string>>({});
   const [bulkPriceDrafts, setBulkPriceDrafts] = useState<Record<string, string>>({});
@@ -68,6 +75,8 @@ export function AdminOpsToolsTab({
   const [opsError, setOpsError] = useState<string | null>(null);
 
   const [alerts, setAlerts] = useState<RestockAlertRecord[]>([]);
+  const [returnRequests, setReturnRequests] = useState<ReturnRequestRecord[]>([]);
+  const [updatingReturnId, setUpdatingReturnId] = useState<string | null>(null);
   const [demand, setDemand] = useState<
     Array<{ productId: string; productName: string; size: string; count: number }>
   >([]);
@@ -85,6 +94,12 @@ export function AdminOpsToolsTab({
       const alertRes = await fetchRestockAlertsFromBackend();
       setAlerts(alertRes.alerts);
       setDemand(alertRes.demand);
+    } catch {
+      // Keep UI usable if offline
+    }
+    try {
+      const list = await fetchAdminReturnRequestsOnBackend();
+      setReturnRequests(list);
     } catch {
       // Keep UI usable if offline
     }
@@ -236,6 +251,9 @@ export function AdminOpsToolsTab({
       if (onRefreshStats) {
         await onRefreshStats();
       }
+      if (hasPriceEdits && onCatalogUpdated) {
+        await onCatalogUpdated();
+      }
     } catch (err) {
       setOpsError(err instanceof Error ? err.message : 'Bulk catalog update failed.');
     } finally {
@@ -316,6 +334,33 @@ export function AdminOpsToolsTab({
       setAlerts((prev) => prev.filter((a) => a.id !== alertId));
     } catch (err) {
       setOpsError(err instanceof Error ? err.message : 'Could not remove alert.');
+    }
+  };
+
+  const handleUpdateReturnStatus = async (
+    requestId: string,
+    status: ReturnRequestStatus
+  ) => {
+    setUpdatingReturnId(requestId);
+    setOpsError(null);
+    setOpsNotice(null);
+    try {
+      const updated = await updateAdminReturnRequestOnBackend(requestId, { status });
+      setReturnRequests((prev) =>
+        prev.map((req) => (req.id === updated.id ? updated : req))
+      );
+      if (status === 'COMPLETED' && onRefreshStats) {
+        await onRefreshStats();
+      }
+      setOpsNotice(
+        `Updated ${updated.kind.toLowerCase()} request for #${updated.orderNumber} → ${updated.status}${status === 'COMPLETED' ? ' (inventory updated)' : ''}.`
+      );
+    } catch (err) {
+      setOpsError(
+        err instanceof Error ? err.message : 'Could not update return request.'
+      );
+    } finally {
+      setUpdatingReturnId(null);
     }
   };
 
@@ -725,6 +770,107 @@ export function AdminOpsToolsTab({
           )}
         </section>
       </div>
+
+      {/* Return & Size Exchange Queue */}
+      <section className="bg-[#F8F7F3] border border-[#101010]/20 p-5 sm:p-6 flex flex-col gap-4">
+        <div className="border-b border-[#101010]/15 pb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="w-4 h-4 text-[#101010]" aria-hidden="true" />
+            <h3 className="font-display font-black text-[22px] tracking-[-0.03em] text-[#101010]">
+              RETURN &amp; EXCHANGE QUEUE ({returnRequests.length})
+            </h3>
+          </div>
+          <span className="font-body text-[10.5px] tracking-[0.04em] text-[#101010]/65 tabular-nums">
+            {returnRequests.filter((r) => r.status === 'PENDING').length} PENDING
+          </span>
+        </div>
+
+        {returnRequests.length === 0 ? (
+          <p className="font-body text-[12.5px] text-[#101010]/65">
+            No customer return or size exchange requests yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-[#101010]/15">
+            {returnRequests.map((req) => {
+              const busy = updatingReturnId === req.id;
+              return (
+                <li
+                  key={req.id}
+                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-body text-[12px] font-semibold text-[#101010] tabular-nums">
+                        #{req.orderNumber}
+                      </span>
+                      <span className="bg-[#101010] text-[#C1FF00] px-2 py-0.5 font-body text-[9.5px] tracking-[0.04em]">
+                        {req.kind}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 font-body text-[9.5px] tracking-[0.04em] border ${
+                          req.status === 'APPROVED' || req.status === 'COMPLETED'
+                            ? 'bg-[#C1FF00] border-[#101010] text-[#101010] font-semibold'
+                            : req.status === 'DECLINED'
+                              ? 'bg-[#fee2e2] border-[#991b1b]/40 text-[#991b1b]'
+                              : 'bg-white border-[#101010]/25 text-[#101010]'
+                        }`}
+                      >
+                        {req.status}
+                      </span>
+                      {req.stockAdjustedAtMs ? (
+                        <span className="px-2 py-0.5 font-body text-[9.5px] tracking-[0.04em] bg-[#101010]/8 text-[#101010]/75 border border-[#101010]/20">
+                          STOCK ADJUSTED
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 font-body text-[12px] text-[#101010]">
+                      {req.productName} · SIZE {req.size}
+                      {req.colorName ? ` · ${req.colorName.toUpperCase()}` : ''}
+                      {req.requestedSize ? ` → ${req.requestedSize}` : ''}
+                    </p>
+                    <p className="font-body text-[11px] text-[#101010]/65">
+                      {req.customerName} ({req.customerEmail}) · “{req.reason}”
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {req.status === 'PENDING' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUpdateReturnStatus(req.id, 'APPROVED')}
+                          className="bg-[#C1FF00] hover:bg-[#d2ff47] border border-[#101010] text-[#101010] px-2.5 py-1 font-body text-[10px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-40"
+                        >
+                          APPROVE
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUpdateReturnStatus(req.id, 'DECLINED')}
+                          className="border border-[#991b1b]/40 hover:bg-[#fee2e2] text-[#991b1b] px-2.5 py-1 font-body text-[10px] tracking-[0.04em] cursor-pointer disabled:opacity-40"
+                        >
+                          DECLINE
+                        </button>
+                      </>
+                    )}
+                    {req.status === 'APPROVED' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleUpdateReturnStatus(req.id, 'COMPLETED')}
+                        className="bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-2.5 py-1 font-body text-[10px] font-semibold tracking-[0.04em] cursor-pointer disabled:opacity-40"
+                      >
+                        COMPLETE
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

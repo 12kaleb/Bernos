@@ -3,6 +3,7 @@ import type {
   FitSlotCategory,
   GarmentSilhouette,
   GarmentVisualTone,
+  ProductColorVariant,
   ProductItem,
 } from '../data/collection';
 import {
@@ -135,6 +136,7 @@ export interface NewClothFormInput {
   silhouette?: GarmentSilhouette;
   stockAmount?: string;
   sizeStock?: Record<string, number>;
+  colorVariants?: ProductColorVariant[];
   isExclusive?: boolean;
 }
 
@@ -188,6 +190,7 @@ export interface ClothDocumentWritePayload {
   silhouette: GarmentSilhouette;
   stock: number;
   sizeStock?: Record<string, number>;
+  colorVariants?: ProductColorVariant[];
   isExclusive: boolean;
   visualTone: GarmentVisualTone;
   status: 'PUBLISHED';
@@ -604,12 +607,34 @@ export function buildClothDocumentPayload(
     180
   );
 
-  const sanitizedSizeStock = sanitizeSizeStockMap(input.sizeStock, sizes);
+  const sanitizedVariants = sanitizeColorVariants(input.colorVariants, sizes);
   let normalizedSizeStock: Record<string, number> | undefined;
-  if (sanitizedSizeStock) {
-    normalizedSizeStock = {};
-    for (const s of sizes) {
-      normalizedSizeStock[s] = sanitizedSizeStock[s] ?? 0;
+  if (sanitizedVariants && sanitizedVariants.length > 0) {
+    const agg: Record<string, number> = {};
+    let hasVariantSizes = false;
+    for (const variant of sanitizedVariants) {
+      if (variant.sizeStock) {
+        for (const [sz, count] of Object.entries(variant.sizeStock)) {
+          agg[sz] = (agg[sz] ?? 0) + Math.max(0, Math.round(Number(count) || 0));
+          hasVariantSizes = true;
+        }
+      }
+    }
+    if (hasVariantSizes) {
+      normalizedSizeStock = {};
+      for (const s of sizes) {
+        normalizedSizeStock[s] = agg[s] ?? 0;
+      }
+    }
+  }
+
+  if (!normalizedSizeStock) {
+    const sanitizedSizeStock = sanitizeSizeStockMap(input.sizeStock, sizes);
+    if (sanitizedSizeStock) {
+      normalizedSizeStock = {};
+      for (const s of sizes) {
+        normalizedSizeStock[s] = sanitizedSizeStock[s] ?? 0;
+      }
     }
   }
 
@@ -619,9 +644,11 @@ export function buildClothDocumentPayload(
       : 0;
   const stock = normalizedSizeStock
     ? sumSizeStockMap(normalizedSizeStock)
-    : Number.isInteger(parsedStock)
-      ? Math.max(0, Math.min(100000, parsedStock))
-      : 0;
+    : sanitizedVariants && sanitizedVariants.length > 0
+      ? sanitizedVariants.reduce((sum, v) => sum + (v.stock ?? 0), 0)
+      : Number.isInteger(parsedStock)
+        ? Math.max(0, Math.min(100000, parsedStock))
+        : 0;
 
   const galleryImages = sanitizeGalleryImages(input.galleryImages, image);
 
@@ -647,6 +674,7 @@ export function buildClothDocumentPayload(
     silhouette,
     stock,
     ...(normalizedSizeStock ? { sizeStock: normalizedSizeStock } : {}),
+    ...(sanitizedVariants ? { colorVariants: sanitizedVariants } : {}),
     isExclusive: Boolean(input.isExclusive),
     visualTone,
     status: 'PUBLISHED',
@@ -680,6 +708,7 @@ export function buildClothUpdatePayload(
     silhouette: created.silhouette,
     stock: created.stock,
     ...(created.sizeStock ? { sizeStock: created.sizeStock } : {}),
+    ...(created.colorVariants ? { colorVariants: created.colorVariants } : {}),
     isExclusive: created.isExclusive,
     visualTone: created.visualTone,
     status: 'PUBLISHED',
@@ -699,6 +728,18 @@ export function productToClothFormInput(
         ? product.stock
         : 0;
   const activeSizeStock = overrideSizeStock ?? product.sizeStock;
+  let shouldCopyVariants = Boolean(product.colorVariants && product.colorVariants.length > 0);
+  if (shouldCopyVariants && overrideSizeStock && product.colorVariants) {
+    const overrideTotal = sumSizeStockMap(overrideSizeStock);
+    const variantTotal = product.colorVariants.reduce(
+      (sum, v) =>
+        sum + (v.sizeStock ? sumSizeStockMap(v.sizeStock) : Math.max(0, v.stock ?? 0)),
+      0
+    );
+    if (overrideTotal !== variantTotal) {
+      shouldCopyVariants = false;
+    }
+  }
   return {
     name: product.name,
     sku: product.sku,
@@ -720,6 +761,14 @@ export function productToClothFormInput(
     silhouette: product.silhouette,
     stockAmount: String(effectiveStock),
     sizeStock: activeSizeStock ? { ...activeSizeStock } : undefined,
+    ...(shouldCopyVariants && product.colorVariants
+      ? {
+          colorVariants: product.colorVariants.map((v) => ({
+            ...v,
+            ...(v.sizeStock ? { sizeStock: { ...v.sizeStock } } : {}),
+          })),
+        }
+      : {}),
     isExclusive: Boolean(product.isExclusive),
   };
 }
@@ -824,6 +873,7 @@ export function parseRemoteClothDoc(
         : 0;
 
   const galleryImages = sanitizeGalleryImages(data.galleryImages, data.image.trim());
+  const colorVariants = sanitizeColorVariants(data.colorVariants, sizes);
 
   return {
     id: typeof data.id === 'string' && data.id ? data.id : docId,
@@ -874,6 +924,7 @@ export function parseRemoteClothDoc(
     silhouette,
     stock: resolvedStock,
     ...(sizeStock ? { sizeStock } : {}),
+    ...(colorVariants && colorVariants.length > 0 ? { colorVariants } : {}),
     isExclusive: data.isExclusive === true,
     visualTone,
     isRemote: true,
@@ -892,7 +943,15 @@ export function mergeCatalogProducts(
 
   for (const base of baseProducts) {
     const override = remoteById.get(base.id);
-    merged.push(override ?? base);
+    if (override) {
+      merged.push(
+        !override.colorVariants && base.colorVariants
+          ? { ...override, colorVariants: base.colorVariants }
+          : override
+      );
+    } else {
+      merged.push(base);
+    }
     seen.add(base.id);
   }
 
@@ -905,3 +964,56 @@ export function mergeCatalogProducts(
 
   return merged;
 }
+
+export function sanitizeColorVariants(
+  raw: unknown,
+  sizes: string[]
+): ProductColorVariant[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: ProductColorVariant[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.slice(0, 8)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const v = entry as Record<string, unknown>;
+    const name = typeof v.name === 'string' ? v.name.trim().slice(0, 60) : '';
+    if (!name) continue;
+    const rawId = typeof v.id === 'string' ? v.id.trim().toLowerCase() : '';
+    const id =
+      rawId.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) ||
+      name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const rawHex = typeof v.hex === 'string' ? v.hex.trim() : '';
+    const hex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex.toUpperCase() : '#101010';
+    const rawImg = typeof v.image === 'string' ? v.image.trim() : '';
+    const image = rawImg && isValidImageSource(rawImg) ? rawImg : undefined;
+
+    let sizeStock: Record<string, number> | undefined;
+    if (v.sizeStock && typeof v.sizeStock === 'object' && !Array.isArray(v.sizeStock)) {
+      const map: Record<string, number> = {};
+      for (const s of sizes) {
+        const num = Number((v.sizeStock as Record<string, unknown>)[s]);
+        map[s] = Number.isFinite(num) ? Math.max(0, Math.min(100000, Math.round(num))) : 0;
+      }
+      if (Object.keys(map).length > 0) sizeStock = map;
+    }
+
+    const stock = sizeStock
+      ? Object.values(sizeStock).reduce((sum, n) => sum + n, 0)
+      : Number.isFinite(Number(v.stock))
+        ? Math.max(0, Math.min(100000, Math.round(Number(v.stock))))
+        : 0;
+
+    cleaned.push({
+      id,
+      name,
+      hex,
+      ...(image ? { image } : {}),
+      stock,
+      ...(sizeStock ? { sizeStock } : {}),
+    });
+  }
+  return cleaned;
+}
+

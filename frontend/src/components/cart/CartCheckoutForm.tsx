@@ -1,13 +1,16 @@
-import { lazy, Suspense, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import type { BernosAuthUser } from '../../supabase';
 import type { BraintreeDropinInstance } from 'braintree-web-drop-in';
 import {
   ArrowLeft,
+  Bookmark,
+  Check,
   CreditCard,
   MapPin,
   ShieldCheck,
   Store,
   Truck,
+  X,
 } from 'lucide-react';
 import type { ShopLocation } from '../../data/shops';
 import type { BagStockValidationResult } from '../../utils/adminOperations';
@@ -25,6 +28,14 @@ import {
   type FulfillmentType,
 } from '../../utils/catalog';
 import type { LngLatPoint } from '../../utils/mapboxDelivery';
+import {
+  loadPreferredBranchId,
+  loadSavedAddresses,
+  removeSavedAddress,
+  saveDeliveryAddress,
+  savePreferredBranchId,
+  type SavedDeliveryAddress,
+} from '../../utils/savedPreferences';
 import type { SelectedDeliveryLocation } from '../DeliveryMapboxPicker';
 import { PromoCodeBox } from './PromoCodeBox';
 
@@ -131,6 +142,57 @@ export function CartCheckoutForm({
   onApplyPromo,
 }: CartCheckoutFormProps) {
   const fmt = (amountUsd: number) => formatCurrency(amountUsd);
+  const prefScope = authUser?.uid || authUser?.email || 'guest';
+  const [savedAddresses, setSavedAddresses] = useState<SavedDeliveryAddress[]>(
+    () => loadSavedAddresses(prefScope)
+  );
+  const [preferredBranchId, setPreferredBranchId] = useState<string | null>(() =>
+    loadPreferredBranchId(prefScope)
+  );
+  const [addressSavedFlash, setAddressSavedFlash] = useState(false);
+
+  useEffect(() => {
+    setSavedAddresses(loadSavedAddresses(prefScope));
+    setPreferredBranchId(loadPreferredBranchId(prefScope));
+  }, [prefScope]);
+
+  const handleApplySavedAddress = (saved: SavedDeliveryAddress) => {
+    onFieldChange('address', saved.address);
+    onFieldChange('city', saved.city);
+    onFieldChange('postalCode', saved.postalCode);
+    if (saved.phone) onFieldChange('phone', saved.phone);
+    if (saved.deliveryNote) onFieldChange('deliveryNote', saved.deliveryNote);
+  };
+
+  const handleSaveCurrentAddress = () => {
+    if (form.address.trim().length < 5 || !form.city.trim() || form.postalCode.trim().length < 3) {
+      return;
+    }
+    const next = saveDeliveryAddress(prefScope, {
+      label: form.city.trim().toUpperCase(),
+      address: form.address,
+      city: form.city,
+      postalCode: form.postalCode,
+      phone: form.phone,
+      deliveryNote: form.deliveryNote,
+      ...(typeof parsedDistanceKm === 'number' && Number.isFinite(parsedDistanceKm)
+        ? { distanceKm: parsedDistanceKm }
+        : {}),
+      ...(selectedMapPoint ? { coordinates: selectedMapPoint } : {}),
+    });
+    setSavedAddresses(next);
+    setAddressSavedFlash(true);
+    window.setTimeout(() => setAddressSavedFlash(false), 1800);
+  };
+
+  const handleRemoveSavedAddress = (id: string) => {
+    setSavedAddresses(removeSavedAddress(prefScope, id));
+  };
+
+  const handleSavePreferredBranch = () => {
+    savePreferredBranchId(prefScope, activeShop.id);
+    setPreferredBranchId(activeShop.id);
+  };
 
   const onlineConfigured = Boolean(paymentConfig?.braintreeConfigured);
   const isOnlineSelected = paymentChoice === 'PAYPAL_BRAINTREE';
@@ -516,6 +578,27 @@ export function CartCheckoutForm({
                   Braintree now, then show your generated verification code at
                   the {activeShop.city} studio counter to collect your garments.
                 </p>
+                <button
+                  type="button"
+                  onClick={handleSavePreferredBranch}
+                  className={`mt-1 self-start inline-flex items-center gap-1 border px-2 py-1 font-body text-[9.5px] tracking-[0.04em] cursor-pointer ${
+                    preferredBranchId === activeShop.id
+                      ? 'bg-[#101010] border-[#101010] text-[#C1FF00]'
+                      : 'bg-white border-[#101010]/25 text-[#101010] hover:border-[#101010]'
+                  }`}
+                >
+                  {preferredBranchId === activeShop.id ? (
+                    <>
+                      <Check className="w-3 h-3" aria-hidden="true" />
+                      <span>PREFERRED PICKUP BRANCH</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bookmark className="w-3 h-3" aria-hidden="true" />
+                      <span>SAVE AS PREFERRED BRANCH</span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           ) : (
@@ -536,13 +619,68 @@ export function CartCheckoutForm({
                 />
               </Suspense>
 
+              {savedAddresses.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="font-body text-[10px] tracking-[0.04em] text-[#101010]/65">
+                    SAVED ADDRESSES
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {savedAddresses.map((saved) => (
+                      <div
+                        key={saved.id}
+                        className="inline-flex items-center border border-[#101010]/25 bg-white"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleApplySavedAddress(saved)}
+                          className="px-2.5 py-1 font-body text-[10.5px] text-[#101010] hover:bg-[#101010] hover:text-[#C1FF00] transition-colors cursor-pointer"
+                        >
+                          {saved.label}: {saved.address.slice(0, 22)}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove saved address ${saved.address}`}
+                          onClick={() => handleRemoveSavedAddress(saved.id)}
+                          className="px-1.5 py-1 border-l border-[#101010]/15 text-[#101010]/60 hover:text-[#991b1b] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label
-                  htmlFor="checkout-address"
-                  className="block font-body text-[12px] tracking-[0.03em] text-[#101010] mb-1.5"
-                >
-                  DELIVERY STREET ADDRESS
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="checkout-address"
+                    className="font-body text-[12px] tracking-[0.03em] text-[#101010]"
+                  >
+                    DELIVERY STREET ADDRESS
+                  </label>
+                  {form.address.trim().length >= 5 &&
+                    form.city.trim().length > 0 &&
+                    form.postalCode.trim().length >= 3 && (
+                      <button
+                        type="button"
+                        onClick={handleSaveCurrentAddress}
+                        className="inline-flex items-center gap-1 font-body text-[10px] tracking-[0.04em] text-[#101010]/75 hover:text-[#101010] underline underline-offset-2 cursor-pointer"
+                      >
+                        {addressSavedFlash ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#15803d]" aria-hidden="true" />
+                            <span>SAVED</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bookmark className="w-3 h-3" aria-hidden="true" />
+                            <span>SAVE ADDRESS</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                </div>
                 <input
                   id="checkout-address"
                   type="text"

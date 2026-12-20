@@ -663,6 +663,7 @@ export function createPaymentsRouter(params: {
         const reservationLines = pricing.items.map((item) => ({
           productId: item.productId,
           size: item.size,
+          ...(item.colorVariantId ? { colorVariantId: item.colorVariantId } : {}),
           quantity: item.quantity,
         }));
 

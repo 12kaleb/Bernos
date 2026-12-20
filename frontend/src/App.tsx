@@ -702,7 +702,9 @@ export default function App() {
           )}
 
           <BestSellersSection
+            products={sync.allClothes}
             onSelectProduct={setSelectedProduct}
+            onAddToBag={bagManager.handleAddToBag}
             onExploreClothes={() => setIsExploreOpen(true)}
             statsMap={sync.statsMap}
             likedProductIds={sync.likedProductIds}
@@ -842,6 +844,8 @@ export default function App() {
               onUpdateOrderStatus={handleUpdateOrderStatus}
               onCancelOrder={handleAdminCancelOrder}
               onRefreshLookbook={sync.refreshLookbookFrames}
+              onRefreshStats={sync.refreshProductStats}
+              onCatalogUpdated={sync.refreshRemoteCatalog}
               onUpdateWaitlistStatus={handleUpdateWaitlistStatus}
               onInviteAllWaiting={handleInviteAllWaiting}
               onLookupOrderByCode={handleLookupOrderByCode}
@@ -954,6 +958,7 @@ export default function App() {
               }}
               initialOrderNumber={trackOrderPrefill.orderNumber}
               initialVerificationCode={trackOrderPrefill.verificationCode}
+              products={sync.allClothes}
             />
           )}
 

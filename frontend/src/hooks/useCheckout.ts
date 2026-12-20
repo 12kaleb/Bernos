@@ -164,6 +164,8 @@ function mergeBackendOrderIntoDetailedItems(
         productId: line.productId,
         size: line.size,
         quantity: line.quantity,
+        ...(line.colorVariantId ? { colorVariantId: line.colorVariantId } : {}),
+        ...(line.colorName ? { colorName: line.colorName } : {}),
       },
       product,
       unitPrice: line.lineTotal / Math.max(1, line.quantity),
@@ -511,7 +513,12 @@ export interface UseCheckoutParams {
   onOrderRecorded?: (
     order: BackendOrderRecord
   ) => Promise<OrderRecordedResult | void> | OrderRecordedResult | void;
-  onRemoveItem: (productId: string, size: string, bundleId?: string) => void;
+  onRemoveItem: (
+    productId: string,
+    size: string,
+    bundleId?: string,
+    colorVariantId?: string
+  ) => void;
   onClearBag: () => void;
   promoCode?: string;
   services?: CheckoutServiceDeps;
@@ -572,7 +579,7 @@ export function useCheckout({
   // Keep idempotency key stable for the same cart/shop/fulfillment/payment intent;
   // only rotate when checkout payload parameters actually change.
   const checkoutIntentSignature = `${activeShop.id}|${state.fulfillmentType}|${state.paymentChoice}|${bag
-    .map((b) => `${b.productId}:${b.size}:${b.quantity}:${b.bundleId ?? ''}`)
+    .map((b) => `${b.productId}:${b.size}:${b.colorVariantId ?? ''}:${b.quantity}:${b.bundleId ?? ''}`)
     .join(',')}`;
   useEffect(() => {
     if (
@@ -767,7 +774,8 @@ export function useCheckout({
         onRemoveItem(
           issue.entry.productId,
           issue.entry.size,
-          issue.entry.bundleId
+          issue.entry.bundleId,
+          issue.entry.colorVariantId
         );
       }
     }
@@ -999,6 +1007,8 @@ export function useCheckout({
           size: item.entry.size,
           quantity: item.entry.quantity,
           ...(item.entry.bundleId ? { bundleId: item.entry.bundleId } : {}),
+          ...(item.entry.colorVariantId ? { colorVariantId: item.entry.colorVariantId } : {}),
+          ...(item.entry.colorName ? { colorName: item.entry.colorName } : {}),
         })),
       };
 

@@ -182,15 +182,19 @@ export function ProductDetailsModal({
       ? reviews.find((item) => item.userId === user?.uid)
       : undefined;
 
+  const hasOwnReview = Boolean(ownReview);
+  const ownReviewRating = ownReview?.rating ?? 5;
+  const ownReviewComment = ownReview?.comment ?? '';
+
   useEffect(() => {
-    if (ownReview) {
-      setRating(ownReview.rating);
-      setComment(ownReview.comment);
+    if (hasOwnReview) {
+      setRating(ownReviewRating);
+      setComment(ownReviewComment);
     } else {
       setRating(5);
       setComment('');
     }
-  }, [ownReview?.id, ownReview?.rating, ownReview?.comment, product?.id]);
+  }, [hasOwnReview, ownReviewRating, ownReviewComment, product?.id]);
 
   useEffect(() => {
     if (!product) return;

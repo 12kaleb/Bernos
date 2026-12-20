@@ -18,6 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AdminAnalyticsTab } from './admin/AdminAnalyticsTab';
 import type { FitPreset, LookbookEntry, ProductItem } from '../data/collection';
 import {
   DEFAULT_SHOP_LOCATION,
@@ -158,6 +159,8 @@ interface AdminClothModalProps {
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
   onCancelOrder?: (order: OrderRecordSummary) => Promise<void>;
   onRefreshLookbook?: () => Promise<void>;
+  onRefreshStats?: () => Promise<void>;
+  onCatalogUpdated?: () => Promise<void>;
   onUpdateWaitlistStatus: (
     userId: string,
     status: WaitlistStatus,
@@ -233,6 +236,8 @@ export function AdminClothModal({
   onUpdateOrderStatus,
   onCancelOrder,
   onRefreshLookbook,
+  onRefreshStats,
+  onCatalogUpdated,
   onUpdateWaitlistStatus,
   onInviteAllWaiting,
   onLookupOrderByCode,
@@ -280,7 +285,7 @@ export function AdminClothModal({
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<BackendAuditEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
-  const [recordsViewMode, setRecordsViewMode] = useState<'RECORDS' | 'OPS'>('RECORDS');
+  const [recordsViewMode, setRecordsViewMode] = useState<'RECORDS' | 'ANALYTICS' | 'OPS'>('RECORDS');
 
   // Verification lookup & QR scanner state
   const [codeInput, setCodeInput] = useState('');
@@ -1676,9 +1681,25 @@ export function AdminClothModal({
                   >
                     LOW STOCK, BULK &amp; PROMOS
                   </button>
+                  {roleCaps.canViewFinancialMetrics && (
+                    <button
+                      type="button"
+                      aria-pressed={recordsViewMode === 'ANALYTICS'}
+                      onClick={() => setRecordsViewMode('ANALYTICS')}
+                      className={`border px-3.5 py-2 font-body text-[11px] tracking-[0.04em] cursor-pointer transition-colors ${
+                        recordsViewMode === 'ANALYTICS'
+                          ? 'border-[#101010] bg-[#101010] text-[#C1FF00]'
+                          : 'border-[#101010]/25 bg-white text-[#101010] hover:border-[#101010]'
+                      }`}
+                    >
+                      ANALYTICS
+                    </button>
+                  )}
                 </div>
 
-                {recordsViewMode === 'OPS' ? (
+                {recordsViewMode === 'ANALYTICS' && roleCaps.canViewFinancialMetrics ? (
+                  <AdminAnalyticsTab branchFilter={activeBranchFilter} />
+                ) : recordsViewMode === 'OPS' ? (
                   <AdminOpsToolsTab
                     products={allProducts}
                     statsMap={statsMap}
@@ -1690,6 +1711,8 @@ export function AdminClothModal({
                       if (!target) return;
                       await onUpdateStock(target, nextStock);
                     }}
+                    onRefreshStats={onRefreshStats}
+                    onCatalogUpdated={onCatalogUpdated}
                   />
                 ) : (
               <AdminRecordsTab

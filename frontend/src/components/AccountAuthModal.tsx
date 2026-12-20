@@ -1267,7 +1267,8 @@ export function AccountAuthModal({
                                     </p>
                                   )}
                                   <p className="font-body text-[11px] text-[#101010]/60 tabular-nums">
-                                    {item.sku} · SIZE {item.size} · QTY{' '}
+                                    {item.sku} · SIZE {item.size}
+                                    {item.colorName ? ` · ${item.colorName.toUpperCase()}` : ''} · QTY{' '}
                                     {item.quantity} ·{' '}
                                     {formatCurrency(item.lineTotal)}
                                   </p>

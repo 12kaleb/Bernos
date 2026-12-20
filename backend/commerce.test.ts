@@ -8,7 +8,9 @@ import {
   formatStockInventoryCsv,
   formatWaitlistRosterCsv,
 } from '../frontend/src/utils/csvExport.ts';
+import { sanitizeColorVariants } from '../frontend/src/utils/adminCatalog.ts';
 import { createBernosBackendApp } from './server.ts';
+import { computeAdminAnalytics } from './services/analytics.ts';
 import {
   detectRestockedTransition,
   evaluatePromoCode,
@@ -568,6 +570,490 @@ describe('commerce API routes (restock alerts, promos, bulk stock, COD promo enf
       };
       assert.equal(validateAfterBody.promo.discountCents, 1200);
       assert.equal(validateAfterBody.promo.finalSubtotalCents, 10800);
+
+      // 8. Per-color variant stock tracking, server-resolved colorName, rollback & cancel restore
+      const variantOrderRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'idem-variant-stock-test-1',
+        },
+        body: JSON.stringify({
+          customerName: 'Variant Buyer',
+          email: 'variant@example.com',
+          customerPhone: '+44 7700 900088',
+          shippingAddress: '12 Concrete Ave, Bole',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.7892, lat: 9.0394 },
+          deliveryDistanceKm: 2,
+          items: [
+            {
+              productId: 'signature-hoodie',
+              size: 'L',
+              quantity: 2,
+              colorVariantId: 'charcoal-wash',
+              colorName: 'SPOOFED GOLD',
+            },
+          ],
+        }),
+      });
+      const variantOrderRaw = await variantOrderRes.text();
+      assert.equal(variantOrderRes.status, 201, `Unexpected variant order: ${variantOrderRaw}`);
+      const variantOrderBody = JSON.parse(variantOrderRaw) as {
+        order: {
+          orderNumber: string;
+          verificationCode: string;
+          items: Array<{ colorVariantId?: string; colorName?: string }>;
+        };
+      };
+      assert.equal(variantOrderBody.order.items[0]?.colorVariantId, 'charcoal-wash');
+      assert.equal(variantOrderBody.order.items[0]?.colorName, 'Charcoal Wash');
+
+      const stockAfterVariantOrder = loadBackendState().productStock['signature-hoodie'];
+      const charcoalRemaining = stockAfterVariantOrder?.variantStock?.['charcoal-wash']?.L;
+      const washedBlackRemaining = stockAfterVariantOrder?.variantStock?.['washed-black']?.L;
+      assert.equal(charcoalRemaining, 1);
+      assert.equal(washedBlackRemaining, 4);
+
+      // Exceeding charcoal-wash L (only 1 left) must reject without decrementing washed-black
+      const overVariantRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'idem-variant-over-test-1',
+        },
+        body: JSON.stringify({
+          customerName: 'Over Buyer',
+          email: 'over@example.com',
+          customerPhone: '+44 7700 900089',
+          shippingAddress: '14 Concrete Ave, Bole',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.7892, lat: 9.0394 },
+          deliveryDistanceKm: 2,
+          items: [
+            {
+              productId: 'signature-hoodie',
+              size: 'L',
+              quantity: 2,
+              colorVariantId: 'charcoal-wash',
+            },
+          ],
+        }),
+      });
+      assert.equal(overVariantRes.status, 409);
+      assert.equal(
+        loadBackendState().productStock['signature-hoodie']?.variantStock?.['charcoal-wash']?.L,
+        1
+      );
+
+      // Cancel order restores charcoal-wash L back to 3
+      const cancelVariantRes = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(variantOrderBody.order.orderNumber)}/cancel`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ reason: 'Test restore' }),
+        }
+      );
+      assert.equal(cancelVariantRes.status, 200);
+      assert.equal(
+        loadBackendState().productStock['signature-hoodie']?.variantStock?.['charcoal-wash']?.L,
+        3
+      );
+
+      // 9. Public catalog endpoint reflects bulk price edit without Supabase
+      const pubCatalogRes = await fetch(`${baseUrl}/api/catalog/clothes`);
+      assert.equal(pubCatalogRes.status, 200);
+      const pubCatalogBody = (await pubCatalogRes.json()) as {
+        items: Array<{ id: string; price_cents: number }>;
+      };
+      assert.equal(
+        pubCatalogBody.items.find((r) => r.id === 'signature-hoodie')?.price_cents,
+        12000
+      );
+
+      // 10. Return & size exchange flow: ownership, COMPLETED status gate, dedupe, branch RBAC
+      const retOrderRes = await fetch(`${baseUrl}/api/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': 'idem-return-test-1',
+        },
+        body: JSON.stringify({
+          customerName: 'Return Buyer',
+          email: 'buyer@bernos.test',
+          customerPhone: '+44 7700 900090',
+          shippingAddress: '20 Concrete Ave, Bole',
+          fulfillmentType: 'DELIVERY',
+          deliveryCoordinates: { lng: 38.7892, lat: 9.0394 },
+          deliveryDistanceKm: 2,
+          items: [{ productId: 'signature-hoodie', size: 'M', quantity: 1 }],
+        }),
+      });
+      assert.equal(retOrderRes.status, 201);
+      const retOrder = ((await retOrderRes.json()) as {
+        order: { orderNumber: string; verificationCode: string };
+      }).order;
+
+      // Wrong verification code / unauthenticated -> 403
+      const retForbidden = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(retOrder.orderNumber)}/returns`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verificationCode: 'WRONG-CODE',
+            kind: 'EXCHANGE',
+            productId: 'signature-hoodie',
+            size: 'M',
+            requestedSize: 'L',
+            reason: 'Need a larger size',
+          }),
+        }
+      );
+      assert.equal(retForbidden.status, 403);
+
+      // Not COMPLETED yet -> 400
+      const retNotComplete = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(retOrder.orderNumber)}/returns`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verificationCode: retOrder.verificationCode,
+            kind: 'EXCHANGE',
+            productId: 'signature-hoodie',
+            size: 'M',
+            requestedSize: 'L',
+            reason: 'Need a larger size',
+          }),
+        }
+      );
+      assert.equal(retNotComplete.status, 400);
+
+      // Walk the real fulfillment state machine: CONFIRMED -> OUT_FOR_DELIVERY -> driver handoff (COMPLETED)
+      const confirmRes = await fetch(
+        `${baseUrl}/api/admin/orders/${encodeURIComponent(retOrder.orderNumber)}/status`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'CONFIRMED' }),
+        }
+      );
+      assert.equal(confirmRes.status, 200);
+
+      const dispatchRes = await fetch(
+        `${baseUrl}/api/admin/orders/${encodeURIComponent(retOrder.orderNumber)}/status`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'OUT_FOR_DELIVERY' }),
+        }
+      );
+      assert.equal(dispatchRes.status, 200);
+
+      const completeRes = await fetch(
+        `${baseUrl}/api/admin/driver-dispatch/${encodeURIComponent(retOrder.orderNumber)}/handoff`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ verificationCode: retOrder.verificationCode }),
+        }
+      );
+      assert.equal(completeRes.status, 200);
+
+      // Valid exchange request -> 201
+      const retCreate = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(retOrder.orderNumber)}/returns`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verificationCode: retOrder.verificationCode,
+            kind: 'EXCHANGE',
+            productId: 'signature-hoodie',
+            size: 'M',
+            requestedSize: 'L',
+            reason: 'Need a roomier fit',
+          }),
+        }
+      );
+      assert.equal(retCreate.status, 201);
+      const retRecord = ((await retCreate.json()) as {
+        request: { id: string; status: string };
+      }).request;
+      assert.equal(retRecord.status, 'PENDING');
+
+      // Duplicate open request -> 409
+      const retDup = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(retOrder.orderNumber)}/returns`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verificationCode: retOrder.verificationCode,
+            kind: 'EXCHANGE',
+            productId: 'signature-hoodie',
+            size: 'M',
+            requestedSize: 'XL',
+            reason: 'Duplicate request check',
+          }),
+        }
+      );
+      assert.equal(retDup.status, 409);
+
+      // Buyer cannot list admin returns -> 403
+      const retListBuyer = await fetch(`${baseUrl}/api/admin/returns`, {
+        headers: { Authorization: 'Bearer tok-buyer' },
+      });
+      assert.equal(retListBuyer.status, 403);
+
+      // Root admin can list and approve -> 200
+      const retListRoot = await fetch(`${baseUrl}/api/admin/returns`, {
+        headers: { Authorization: 'Bearer tok-root' },
+      });
+      assert.equal(retListRoot.status, 200);
+      const retListBody = (await retListRoot.json()) as {
+        returns: Array<{ id: string }>;
+      };
+      assert.equal(retListBody.returns.length, 1);
+
+      const retApprove = await fetch(
+        `${baseUrl}/api/admin/returns/${encodeURIComponent(retRecord.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'APPROVED' }),
+        }
+      );
+      assert.equal(retApprove.status, 200);
+      const retApproved = ((await retApprove.json()) as {
+        request: { status: string };
+      }).request;
+      assert.equal(retApproved.status, 'APPROVED');
+
+      // Completing the APPROVED exchange atomically restores M (+1) and deducts L (-1)
+      const stockBeforeSwap = { ...(loadBackendState().productStock['signature-hoodie']?.sizeStock ?? {}) };
+      const retComplete = await fetch(
+        `${baseUrl}/api/admin/returns/${encodeURIComponent(retRecord.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'COMPLETED', staffNote: 'Swapped at counter' }),
+        }
+      );
+      assert.equal(retComplete.status, 200);
+      const retCompletedBody = (await retComplete.json()) as {
+        request: { status: string; stockAdjustedAtMs?: number };
+        stockAdjusted: boolean;
+      };
+      assert.equal(retCompletedBody.request.status, 'COMPLETED');
+      assert.equal(retCompletedBody.stockAdjusted, true);
+      assert.ok(typeof retCompletedBody.request.stockAdjustedAtMs === 'number');
+
+      const stockAfterSwap = loadBackendState().productStock['signature-hoodie']?.sizeStock ?? {};
+      assert.equal(stockAfterSwap.M, (stockBeforeSwap.M ?? 0) + 1);
+      assert.equal(stockAfterSwap.L, (stockBeforeSwap.L ?? 0) - 1);
+
+      // Re-completing or reopening a COMPLETED return must fail with 409
+      const retRecomplete = await fetch(
+        `${baseUrl}/api/admin/returns/${encodeURIComponent(retRecord.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'COMPLETED' }),
+        }
+      );
+      assert.equal(retRecomplete.status, 409);
+
+      // Exchange into an out-of-stock size returns 409 INSUFFICIENT_STOCK and preserves APPROVED status
+      await fetch(`${baseUrl}/api/catalog/stock/signature-hoodie`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-root',
+        },
+        body: JSON.stringify({ stock: 2, sizeStock: { S: 0, M: 2, L: 0, XL: 0 } }),
+      });
+
+      const oosRetCreate = await fetch(
+        `${baseUrl}/api/orders/${encodeURIComponent(retOrder.orderNumber)}/returns`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verificationCode: retOrder.verificationCode,
+            kind: 'EXCHANGE',
+            productId: 'signature-hoodie',
+            size: 'M',
+            requestedSize: 'L',
+            reason: 'Trying out of stock L',
+          }),
+        }
+      );
+      assert.equal(oosRetCreate.status, 201);
+      const oosRetId = ((await oosRetCreate.json()) as { request: { id: string } }).request.id;
+
+      // Skipping PENDING -> COMPLETED must fail with 409
+      const skipRes = await fetch(
+        `${baseUrl}/api/admin/returns/${encodeURIComponent(oosRetId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'COMPLETED' }),
+        }
+      );
+      assert.equal(skipRes.status, 409);
+
+      await fetch(
+        `${baseUrl}/api/admin/returns/${encodeURIComponent(oosRetId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'APPROVED' }),
+        }
+      );
+      const oosCompleteRes = await fetch(
+        `${baseUrl}/api/admin/returns/${encodeURIComponent(oosRetId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer tok-root',
+          },
+          body: JSON.stringify({ status: 'COMPLETED' }),
+        }
+      );
+      assert.equal(oosCompleteRes.status, 409);
+      const oosBody = (await oosCompleteRes.json()) as { code: string };
+      assert.equal(oosBody.code, 'INSUFFICIENT_STOCK');
+
+      // 10. Admin analytics RBAC & payload verification
+      const analyticsBuyer = await fetch(`${baseUrl}/api/admin/analytics?days=30`, {
+        headers: { Authorization: 'Bearer tok-buyer' },
+      });
+      assert.equal(analyticsBuyer.status, 403);
+
+      const analyticsTeam = await fetch(`${baseUrl}/api/admin/analytics?days=30`, {
+        headers: { Authorization: 'Bearer tok-team' },
+      });
+      assert.equal(analyticsTeam.status, 403);
+
+      const analyticsRoot = await fetch(`${baseUrl}/api/admin/analytics?days=7`, {
+        headers: { Authorization: 'Bearer tok-root' },
+      });
+      assert.equal(analyticsRoot.status, 200);
+      const analyticsData = (await analyticsRoot.json()) as {
+        analytics: {
+          windowDays: number;
+          totals: { revenueCents: number; orderCount: number; aovCents: number; returnedCount: number };
+          dailyTrend: Array<{ date: string }>;
+          branchBreakdown: Array<{ branchId: string }>;
+          lowStockVelocity: Array<{ productId: string; urgency: string }>;
+        };
+      };
+      assert.equal(analyticsData.analytics.windowDays, 7);
+      assert.equal(analyticsData.analytics.dailyTrend.length, 7);
+      assert.ok(analyticsData.analytics.totals.orderCount >= 1);
+      assert.ok(analyticsData.analytics.totals.revenueCents > 0);
+      assert.ok(analyticsData.analytics.lowStockVelocity.length > 0);
+      assert.ok(analyticsData.analytics.totals.returnedCount >= 1);
+
+      // 11. Admin Studio per-color variants create + safe image validation
+      const badVariantRes = await fetch(`${baseUrl}/api/admin/clothes`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-root',
+        },
+        body: JSON.stringify({
+          id: 'bad-variant-hoodie',
+          sku: '991',
+          name: 'BAD VARIANT HOODIE',
+          price: '$110',
+          category: 'OUTERWEAR',
+          image: 'https://cdn.example.com/hoodie.jpg',
+          sizes: ['S', 'M', 'L'],
+          colorVariants: [
+            {
+              id: 'xss',
+              name: 'Bad',
+              hex: '#101010',
+              image: 'javascript:alert(1)',
+              sizeStock: { S: 1, M: 2, L: 3 },
+            },
+          ],
+        }),
+      });
+      assert.equal(badVariantRes.status, 400);
+
+      const goodVariantRes = await fetch(`${baseUrl}/api/admin/clothes`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok-root',
+        },
+        body: JSON.stringify({
+          id: 'studio-variant-hoodie',
+          sku: '992',
+          name: 'STUDIO VARIANT HOODIE',
+          price: '$130',
+          category: 'OUTERWEAR',
+          image: 'https://cdn.example.com/hoodie-main.jpg',
+          sizes: ['S', 'M', 'L'],
+          colorVariants: [
+            {
+              id: 'obsidian',
+              name: 'Obsidian',
+              hex: '#101010',
+              image: 'https://cdn.example.com/hoodie-obsidian.jpg',
+              sizeStock: { S: 1, M: 2, L: 3 },
+            },
+            {
+              id: 'ash',
+              name: 'Ash Grey',
+              hex: '#9CA3AF',
+              sizeStock: { S: 2, M: 1, L: 0 },
+            },
+          ],
+        }),
+      });
+      const goodVariantRaw = await goodVariantRes.text();
+      assert.equal(goodVariantRes.status, 201, `Unexpected variant create: ${goodVariantRaw}`);
+      const createdCloth = JSON.parse(goodVariantRaw) as {
+        item: { stock: number; color_variants: Array<{ id: string; stock: number }> };
+      };
+      assert.equal(createdCloth.item.stock, 9);
+      assert.equal(createdCloth.item.color_variants.length, 2);
+      assert.equal(loadBackendState().productStock['studio-variant-hoodie']?.variantStock?.obsidian?.L, 3);
+      assert.equal(loadBackendState().productStock['studio-variant-hoodie']?.variantStock?.ash?.M, 1);
     } finally {
       await new Promise<void>((resolve) => {
         if (!server) {
@@ -582,3 +1068,136 @@ describe('commerce API routes (restock alerts, promos, bulk stock, COD promo enf
     }
   });
 });
+
+describe('Analytics computation and color variant sanitization', () => {
+  it('computes revenue, AOV, branch breakdown, sizes, colors, and urgency velocity accurately', () => {
+    const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const summary = computeAdminAnalytics({
+      nowMs,
+      days: 7,
+      products: ALL_CLOTHES.slice(0, 2),
+      stockSnapshot: {
+        [ALL_CLOTHES[0]!.id]: { productId: ALL_CLOTHES[0]!.id, stock: 2, updatedAtMs: nowMs },
+        [ALL_CLOTHES[1]!.id]: { productId: ALL_CLOTHES[1]!.id, stock: 0, updatedAtMs: nowMs },
+      },
+      orders: [
+        {
+          id: 'ord-1',
+          orderNumber: 'BRN-1',
+          buyerUid: 'u1',
+          buyerAuthProvider: 'email',
+          customerName: 'A',
+          email: 'a@test.com',
+          customerPhone: '123',
+          shippingAddress: 'Addis',
+          fulfillmentType: 'DELIVERY',
+          branchId: 'addis-bole',
+          branchName: 'Bole',
+          status: 'COMPLETED',
+          paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
+          paymentStatus: 'PAID',
+          verificationCode: '1111',
+          items: [
+            {
+              productId: ALL_CLOTHES[0]!.id,
+              sku: ALL_CLOTHES[0]!.sku,
+              name: ALL_CLOTHES[0]!.name,
+              size: 'L',
+              colorName: 'Obsidian',
+              quantity: 2,
+              unitPriceCents: 10000,
+              lineTotalCents: 20000,
+              lineTotal: 200,
+            },
+          ],
+          subtotalCents: 20000,
+          subtotal: 200,
+          itemCount: 2,
+          bundleDiscountCents: 0,
+          bundleDiscount: 0,
+          shippingCents: 0,
+          shipping: 0,
+          deliveryDistanceKm: 1,
+          driverDeliveryFeeCents: 0,
+          driverDeliveryFee: 0,
+          totalCents: 20000,
+          total: 200,
+          currency: 'USD',
+          isGuestOrder: false,
+          createdAtMs: nowMs - 86_400_000,
+          updatedAtMs: nowMs - 86_400_000,
+        },
+        {
+          id: 'ord-cancelled',
+          orderNumber: 'BRN-2',
+          buyerUid: 'u2',
+          buyerAuthProvider: 'email',
+          customerName: 'B',
+          email: 'b@test.com',
+          customerPhone: '123',
+          shippingAddress: 'Addis',
+          fulfillmentType: 'DELIVERY',
+          branchId: 'addis-bole',
+          branchName: 'Bole',
+          status: 'CANCELLED',
+          paymentMethod: 'PAY_CARRIER_AT_ARRIVAL',
+          paymentStatus: 'CANCELLED',
+          verificationCode: '2222',
+          items: [],
+          subtotalCents: 50000,
+          subtotal: 500,
+          itemCount: 0,
+          bundleDiscountCents: 0,
+          bundleDiscount: 0,
+          shippingCents: 0,
+          shipping: 0,
+          deliveryDistanceKm: 1,
+          driverDeliveryFeeCents: 0,
+          driverDeliveryFee: 0,
+          totalCents: 50000,
+          total: 500,
+          currency: 'USD',
+          isGuestOrder: false,
+          createdAtMs: nowMs - 86_400_000,
+          updatedAtMs: nowMs - 86_400_000,
+        },
+      ],
+    });
+
+    assert.equal(summary.totals.revenueCents, 20000);
+    assert.equal(summary.totals.orderCount, 1);
+    assert.equal(summary.totals.cancelledCount, 1);
+    assert.equal(summary.totals.aovCents, 20000);
+    assert.equal(summary.topSizes[0]?.label, 'L');
+    assert.equal(summary.topColors[0]?.label, 'Obsidian');
+    assert.equal(summary.lowStockVelocity[0]?.urgency, 'OUT');
+    assert.equal(summary.lowStockVelocity[1]?.urgency, 'CRITICAL');
+  });
+
+  it('sanitizes color variants, drops unsafe image URLs, and sums per-size stock', () => {
+    const result = sanitizeColorVariants(
+      [
+        {
+          id: 'Obsidian Wash',
+          name: 'Obsidian Wash',
+          hex: '#1a1a1a',
+          image: 'javascript:alert(1)',
+          sizeStock: { S: 2, M: -5, L: 3 },
+        },
+        {
+          id: 'obsidian-wash',
+          name: 'Duplicate',
+          hex: '#ffffff',
+        },
+      ],
+      ['S', 'M', 'L']
+    );
+    assert.equal(result?.length, 1);
+    assert.equal(result?.[0]?.id, 'obsidian-wash');
+    assert.equal(result?.[0]?.hex, '#1A1A1A');
+    assert.equal(result?.[0]?.image, undefined);
+    assert.equal(result?.[0]?.stock, 5);
+    assert.deepEqual(result?.[0]?.sizeStock, { S: 2, M: 0, L: 3 });
+  });
+});
+

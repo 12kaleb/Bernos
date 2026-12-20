@@ -295,7 +295,7 @@ export function CartReceiptView({
           <ul className="divide-y divide-[#101010]/10">
             {receipt.items.map((item) => (
               <li
-                key={`${item.product.id}-${item.entry.size}-${item.entry.bundleId ?? 'single'}`}
+                key={`${item.product.id}-${item.entry.size}-${item.entry.colorVariantId ?? 'default'}-${item.entry.bundleId ?? 'single'}`}
                 className="py-3 flex items-baseline justify-between gap-4 text-[14px]"
               >
                 <div className="min-w-0">
@@ -303,7 +303,9 @@ export function CartReceiptView({
                     {item.product.name}
                   </p>
                   <p className="font-body text-[12px] text-[#101010]/65">
-                    SIZE {item.entry.size} · QTY {item.entry.quantity}
+                    SIZE {item.entry.size}
+                    {item.entry.colorName ? ` · ${item.entry.colorName.toUpperCase()}` : ''} · QTY{' '}
+                    {item.entry.quantity}
                     {item.bundleDiscountRate > 0
                       ? ` · FIT BUNDLE (${Math.round(item.bundleDiscountRate * 100)}% OFF)`
                       : ''}

@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap;
 
-select plan(41);
+select plan(48);
 
 -- Seed verified buyers, unverified user, confusable-name buyer, and branch admin
 do $$
@@ -541,5 +541,95 @@ select is(
   'claim_restock_alerts_for_notify claims matching alerts exactly once'
 );
 
+-- 42-48: return_requests RLS isolation, atomic stock restore/swap RPC, and color_variants constraint
+reset role;
+insert into public.product_stock (product_id, stock, size_stock, updated_at_ms)
+values ('box-fit-longsleeve', 4, '{"S": 1, "M": 3, "L": 0}'::jsonb, 1700000000000)
+on conflict (product_id) do update
+  set stock = 4, size_stock = '{"S": 1, "M": 3, "L": 0}'::jsonb;
+
+insert into public.return_requests (
+  id, order_number, branch_id, customer_email, customer_name, kind,
+  product_id, product_name, size, reason, status, created_at_ms, updated_at_ms
+) values
+  ('ret-pgtap-1', 'BRN-PGTAP1', 'addis-bole', 'alice@bernos.test', 'Alice', 'RETURN',
+   'box-fit-longsleeve', 'BOX FIT LONGSLEEVE', 'S', 'Too boxy', 'APPROVED', 1700000000000, 1700000000000),
+  ('ret-pgtap-2', 'BRN-PGTAP2', 'addis-bole', 'alice@bernos.test', 'Alice', 'EXCHANGE',
+   'box-fit-longsleeve', 'BOX FIT LONGSLEEVE', 'S', 'Need medium', 'APPROVED', 1700000000001, 1700000000001),
+  ('ret-pgtap-3', 'BRN-PGTAP3', 'addis-bole', 'alice@bernos.test', 'Alice', 'EXCHANGE',
+   'box-fit-longsleeve', 'BOX FIT LONGSLEEVE', 'S', 'Need large', 'APPROVED', 1700000000002, 1700000000002)
+on conflict (id) do nothing;
+
+update public.return_requests set requested_size = 'M' where id = 'ret-pgtap-2';
+update public.return_requests set requested_size = 'L' where id = 'ret-pgtap-3';
+
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '11111111-1111-1111-1111-111111111111',
+  'email', 'alice@bernos.test'
+)::text, true);
+
+select throws_ok(
+  $$select * from public.return_requests$$,
+  '42501',
+  null,
+  'Authenticated shoppers cannot directly read return_requests table'
+);
+
+select throws_ok(
+  $$select public.complete_return_request_with_stock_adjust('ret-pgtap-1')$$,
+  '42501',
+  null,
+  'Authenticated shoppers cannot invoke complete_return_request_with_stock_adjust RPC'
+);
+
+reset role;
+select is(
+  (select
+    (public.complete_return_request_with_stock_adjust('ret-pgtap-1', 'Received at counter', null, 1700000001000) ->> 'ok')::boolean
+    and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
+    and (select stock from public.product_stock where product_id = 'box-fit-longsleeve') = 5
+  ),
+  true,
+  'Completing an APPROVED return restores 1 unit to size_stock and total stock'
+);
+
+select is(
+  (select
+    (public.complete_return_request_with_stock_adjust('ret-pgtap-1', 'Retry', null, 1700000001001) ->> 'code') = 'ALREADY_COMPLETED'
+    and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
+  ),
+  true,
+  'Completing the same return request twice refuses double-restock'
+);
+
+select is(
+  (select
+    (public.complete_return_request_with_stock_adjust('ret-pgtap-2', 'Swapped', null, 1700000001002) ->> 'ok')::boolean
+    and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 3
+    and (select (size_stock ->> 'M')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
+  ),
+  true,
+  'Completing an APPROVED exchange atomically restores from_size and deducts requested_size'
+);
+
+select is(
+  (select
+    (public.complete_return_request_with_stock_adjust('ret-pgtap-3', 'No L left', null, 1700000001003) ->> 'code') = 'INSUFFICIENT_STOCK'
+    and (select status from public.return_requests where id = 'ret-pgtap-3') = 'APPROVED'
+    and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 3
+  ),
+  true,
+  'Exchange into out-of-stock size fails with INSUFFICIENT_STOCK and leaves request APPROVED and stock untouched'
+);
+
+select throws_ok(
+  $$update public.clothes set color_variants = '{"bad":true}'::jsonb where id = 'signature-hoodie'$$,
+  '23514',
+  null,
+  'clothes.color_variants check constraint rejects non-array payloads'
+);
+
 select * from finish();
 rollback;
+

@@ -41,9 +41,15 @@ export interface CartDrawerProps {
     productId: string,
     size: string,
     delta: number,
-    bundleId?: string
+    bundleId?: string,
+    colorVariantId?: string
   ) => void;
-  onRemoveItem: (productId: string, size: string, bundleId?: string) => void;
+  onRemoveItem: (
+    productId: string,
+    size: string,
+    bundleId?: string,
+    colorVariantId?: string
+  ) => void;
   onClearBag: () => void;
   onExploreClothes: () => void;
   onSelectProduct: (product: ProductItem) => void;
@@ -74,7 +80,9 @@ export function CartDrawer({
   services,
 }: CartDrawerProps) {
   const [appliedPromo, setAppliedPromo] = useState<PromoValidationQuote | null>(null);
-  const bagSignature = bag.map((e) => `${e.productId}:${e.size}:${e.quantity}:${e.bundleId ?? ''}`).join('|');
+  const bagSignature = bag
+    .map((e) => `${e.productId}:${e.size}:${e.colorVariantId ?? ''}:${e.quantity}:${e.bundleId ?? ''}`)
+    .join('|');
 
   useEffect(() => {
     setAppliedPromo(null);
@@ -214,6 +222,9 @@ export function CartDrawer({
                   size: item.entry.size,
                   quantity: item.entry.quantity,
                   ...(item.entry.bundleId ? { bundleId: item.entry.bundleId } : {}),
+                  ...(item.entry.colorVariantId
+                    ? { colorVariantId: item.entry.colorVariantId }
+                    : {}),
                 }))}
                 appliedPromo={appliedPromo}
                 onApplyPromo={setAppliedPromo}

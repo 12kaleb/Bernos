@@ -6,10 +6,13 @@ import {
   Copy,
   MapPin,
   PackageSearch,
+  RotateCcw,
   Search,
   Truck,
   X,
 } from 'lucide-react';
+import type { ReturnRequestKind } from '../../../shared/types';
+import type { ProductItem } from '../data/collection';
 import {
   formatOrderStatusLabel,
   getLocalGuestOrders,
@@ -17,6 +20,7 @@ import {
   type OrderRecordSummary,
 } from '../utils/adminOperations';
 import {
+  submitReturnRequestOnBackend,
   trackOrderOnBackend,
   type BackendOrderStatus,
   type BackendPublicOrderTrackResult,
@@ -44,6 +48,7 @@ interface OrderTrackingModalProps {
   onOpenAuth?: () => void;
   initialOrderNumber?: string;
   initialVerificationCode?: string;
+  products?: ProductItem[];
   disableEscape?: boolean;
 }
 
@@ -89,6 +94,7 @@ export function OrderTrackingModal({
   onOpenAuth,
   initialOrderNumber = '',
   initialVerificationCode = '',
+  products = [],
   disableEscape = false,
 }: OrderTrackingModalProps) {
   const [orderNumber, setOrderNumber] = useState(initialOrderNumber);
@@ -106,6 +112,13 @@ export function OrderTrackingModal({
     []
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [returnKind, setReturnKind] = useState<ReturnRequestKind>('EXCHANGE');
+  const [returnItemIndex, setReturnItemIndex] = useState(0);
+  const [returnTargetSize, setReturnTargetSize] = useState('');
+  const [returnReason, setReturnReason] = useState('');
+  const [returnSubmitting, setReturnSubmitting] = useState(false);
+  const [returnNotice, setReturnNotice] = useState<string | null>(null);
+  const [returnError, setReturnError] = useState<string | null>(null);
 
   const handleCopyValue = async (key: string, value: string) => {
     try {
@@ -132,6 +145,11 @@ export function OrderTrackingModal({
     try {
       const tracked = await trackOrderOnBackend(cleanOrder, cleanCode);
       setResult(tracked);
+      setReturnItemIndex(0);
+      setReturnTargetSize('');
+      setReturnReason('');
+      setReturnNotice(null);
+      setReturnError(null);
     } catch (err) {
       setResult(null);
       setError(
@@ -162,6 +180,9 @@ export function OrderTrackingModal({
       setHistorySearchQuery('');
       setHistoryDateFilter('');
       setCopiedKey(null);
+      setReturnNotice(null);
+      setReturnError(null);
+      setReturnReason('');
       return;
     }
     setLocalGuestOrders(getLocalGuestOrders());
@@ -478,11 +499,12 @@ export function OrderTrackingModal({
               <ul className="divide-y divide-[#101010]/10 border-t border-[#101010]/15">
                 {result.items.map((item, idx) => (
                   <li
-                    key={`${result.id}-${item.productId}-${item.size}-${idx}`}
+                    key={`${result.id}-${item.productId}-${item.size}-${item.colorVariantId ?? ''}-${idx}`}
                     className="py-2 flex items-center justify-between gap-3 text-[12.5px]"
                   >
                     <span className="font-body text-[#101010]">
-                      {item.name} · SIZE {item.size} × {item.quantity}
+                      {item.name} · SIZE {item.size}
+                      {item.colorName ? ` · ${item.colorName.toUpperCase()}` : ''} × {item.quantity}
                     </span>
                     <span className="font-body text-[#101010] tabular-nums shrink-0">
                       {formatCurrency(item.lineTotal)}
@@ -490,6 +512,166 @@ export function OrderTrackingModal({
                   </li>
                 ))}
               </ul>
+
+              {result.status === 'COMPLETED' && result.items.length > 0 && (() => {
+                const selectedLine =
+                  result.items[returnItemIndex] ?? result.items[0];
+                const catalogMatch = products.find(
+                  (p) => p.id === selectedLine?.productId
+                );
+                const sizeOptions = (
+                  catalogMatch?.sizes?.length
+                    ? catalogMatch.sizes
+                    : ['S', 'M', 'L', 'XL', 'XXL']
+                ).filter(
+                  (s) => s.toUpperCase() !== selectedLine?.size.toUpperCase()
+                );
+                const activeTargetSize =
+                  returnTargetSize && sizeOptions.includes(returnTargetSize)
+                    ? returnTargetSize
+                    : sizeOptions[0] ?? '';
+
+                const handleReturnSubmit = async (e: FormEvent<HTMLFormElement>) => {
+                  e.preventDefault();
+                  if (!selectedLine) return;
+                  if (returnReason.trim().length < 5) {
+                    setReturnError('Please add a brief reason (at least 5 characters).');
+                    return;
+                  }
+                  setReturnSubmitting(true);
+                  setReturnError(null);
+                  setReturnNotice(null);
+                  try {
+                    const created = await submitReturnRequestOnBackend({
+                      orderNumber: result.orderNumber,
+                      verificationCode: result.verificationCode,
+                      kind: returnKind,
+                      productId: selectedLine.productId,
+                      size: selectedLine.size,
+                      ...(returnKind === 'EXCHANGE'
+                        ? { requestedSize: activeTargetSize }
+                        : {}),
+                      reason: returnReason.trim(),
+                    });
+                    setReturnNotice(
+                      `${created.kind === 'EXCHANGE' ? 'Size exchange' : 'Return'} request submitted (${created.status}) for ${created.productName} · SIZE ${created.size}${created.requestedSize ? ` → ${created.requestedSize}` : ''}.`
+                    );
+                    setReturnReason('');
+                  } catch (err) {
+                    setReturnError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Could not submit return or exchange request.'
+                    );
+                  } finally {
+                    setReturnSubmitting(false);
+                  }
+                };
+
+                return (
+                  <form
+                    onSubmit={(e) => void handleReturnSubmit(e)}
+                    className="bg-[#E8E7E0] border border-[#101010]/25 p-3.5 flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-body text-[11px] font-semibold tracking-[0.04em] text-[#101010]">
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>REQUEST RETURN OR SIZE EXCHANGE</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {(['EXCHANGE', 'RETURN'] as const).map((kind) => (
+                          <button
+                            key={kind}
+                            type="button"
+                            onClick={() => {
+                              setReturnKind(kind);
+                              setReturnError(null);
+                            }}
+                            className={`px-2 py-1 font-body text-[10px] tracking-[0.04em] border cursor-pointer ${
+                              returnKind === kind
+                                ? 'bg-[#101010] border-[#101010] text-[#C1FF00]'
+                                : 'bg-white border-[#101010]/25 text-[#101010]'
+                            }`}
+                          >
+                            {kind}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        aria-label="Select garment for return or exchange"
+                        value={returnItemIndex}
+                        onChange={(e) => {
+                          setReturnItemIndex(Number(e.target.value));
+                          setReturnTargetSize('');
+                          setReturnError(null);
+                        }}
+                        className="bg-white border border-[#101010]/25 px-2.5 py-2 font-body text-[11.5px] text-[#101010] outline-none"
+                      >
+                        {result.items.map((item, idx) => (
+                          <option key={`${item.productId}-${item.size}-${idx}`} value={idx}>
+                            {item.name} · SIZE {item.size}
+                            {item.colorName ? ` (${item.colorName})` : ''}
+                          </option>
+                        ))}
+                      </select>
+
+                      {returnKind === 'EXCHANGE' && (
+                        <select
+                          aria-label="Select replacement size"
+                          value={activeTargetSize}
+                          onChange={(e) => setReturnTargetSize(e.target.value)}
+                          className="bg-white border border-[#101010]/25 px-2.5 py-2 font-body text-[11.5px] text-[#101010] outline-none"
+                        >
+                          {sizeOptions.map((sz) => (
+                            <option key={sz} value={sz}>
+                              EXCHANGE FOR SIZE {sz}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      maxLength={280}
+                      value={returnReason}
+                      onChange={(e) => setReturnReason(e.target.value)}
+                      placeholder={
+                        returnKind === 'EXCHANGE'
+                          ? 'Reason (e.g. Need a roomier fit in shoulders)'
+                          : 'Reason for return'
+                      }
+                      className="w-full bg-white border border-[#101010]/25 px-2.5 py-2 font-body text-[12px] text-[#101010] outline-none focus:border-[#101010]"
+                    />
+
+                    {returnError && (
+                      <p role="alert" className="font-body text-[11px] text-[#991b1b]">
+                        {returnError}
+                      </p>
+                    )}
+                    {returnNotice && (
+                      <p role="status" className="font-body text-[11px] font-semibold text-[#15803d]">
+                        {returnNotice}
+                      </p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={returnSubmitting}
+                      className="self-start bg-[#101010] hover:bg-[#262626] text-[#C1FF00] px-3.5 py-2 font-body text-[10.5px] tracking-[0.04em] cursor-pointer disabled:opacity-50"
+                    >
+                      {returnSubmitting
+                        ? 'SUBMITTING...'
+                        : returnKind === 'EXCHANGE'
+                          ? 'SUBMIT SIZE EXCHANGE'
+                          : 'SUBMIT RETURN REQUEST'}
+                    </button>
+                  </form>
+                );
+              })()}
 
               {result.verificationCode && (
                 <OrderQrPassCard
@@ -712,11 +894,12 @@ export function OrderTrackingModal({
                     <ul className="divide-y divide-[#101010]/10 border-t border-[#101010]/10 pt-1.5">
                       {order.items.map((item, idx) => (
                         <li
-                          key={`${order.id}-hist-${item.productId}-${item.size}-${idx}`}
+                          key={`${order.id}-hist-${item.productId}-${item.size}-${item.colorVariantId ?? ''}-${idx}`}
                           className="py-1 flex items-center justify-between gap-2 font-body text-[11.5px] text-[#101010]/85"
                         >
                           <span className="truncate">
-                            {item.name} · SIZE {item.size} × {item.quantity}
+                            {item.name} · SIZE {item.size}
+                            {item.colorName ? ` · ${item.colorName.toUpperCase()}` : ''} × {item.quantity}
                           </span>
                           <span className="tabular-nums shrink-0">
                             {formatCurrency(item.lineTotal)}

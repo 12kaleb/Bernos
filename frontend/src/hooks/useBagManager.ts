@@ -44,20 +44,18 @@ function loadInitialBag(): BagEntry[] {
           entry.quantity > 0 &&
           (entry.bundleId === undefined || typeof entry.bundleId === 'string')
       )
-      .map((entry) =>
-        entry.bundleId
-          ? {
-              productId: entry.productId,
-              size: entry.size,
-              quantity: entry.quantity,
-              bundleId: entry.bundleId,
-            }
-          : {
-              productId: entry.productId,
-              size: entry.size,
-              quantity: entry.quantity,
-            }
-      );
+      .map((entry) => ({
+        productId: entry.productId,
+        size: entry.size,
+        quantity: entry.quantity,
+        ...(entry.bundleId ? { bundleId: entry.bundleId } : {}),
+        ...(typeof entry.colorVariantId === 'string' && entry.colorVariantId
+          ? { colorVariantId: entry.colorVariantId }
+          : {}),
+        ...(typeof entry.colorName === 'string' && entry.colorName
+          ? { colorName: entry.colorName }
+          : {}),
+      }));
   } catch {
     return [];
   }
@@ -276,7 +274,8 @@ export function useBagManager(params: {
     productId: string,
     size: string,
     delta: number,
-    bundleId?: string
+    bundleId?: string,
+    colorVariantId?: string
   ) => {
     setBag((prev) => {
       if (delta > 0) {
@@ -294,16 +293,17 @@ export function useBagManager(params: {
         });
         if (!eligibility.allowed) return prev;
       }
-      return updateBagItemQuantity(prev, productId, size, delta, bundleId);
+      return updateBagItemQuantity(prev, productId, size, delta, bundleId, colorVariantId);
     });
   };
 
   const handleRemoveItem = (
     productId: string,
     size: string,
-    bundleId?: string
+    bundleId?: string,
+    colorVariantId?: string
   ) => {
-    setBag((prev) => removeBagItem(prev, productId, size, bundleId));
+    setBag((prev) => removeBagItem(prev, productId, size, bundleId, colorVariantId));
   };
 
   const handleClearBag = () => {

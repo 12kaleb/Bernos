@@ -486,7 +486,9 @@ export function AdminRecordsTab({
                         {item.name}
                       </p>
                       <p className="font-body text-[11px] text-[#101010]/65 tabular-nums">
-                        SKU {item.sku} · SIZE {item.size} · QTY {item.quantity}
+                        SKU {item.sku} · SIZE {item.size}
+                        {item.colorName ? ` · ${item.colorName.toUpperCase()}` : ''} · QTY{' '}
+                        {item.quantity}
                       </p>
                     </div>
                     <span className="font-body text-[13px] font-semibold text-[#101010] tabular-nums shrink-0">

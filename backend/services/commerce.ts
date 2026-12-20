@@ -6,21 +6,32 @@ import type {
   PromoDiscountType,
   PromoValidationQuote,
   RestockAlertRecord,
+  ReturnRequestKind,
+  ReturnRequestRecord,
+  ReturnRequestStatus,
 } from '../../shared/types.ts';
 import { loadBackendState, saveBackendStateLocally } from '../store.ts';
 import { sendRestockAlertEmail } from './email.ts';
 import { isSupabaseBackendConfigured } from './supabase.ts';
 import {
   claimRestockAlertsInSupabase,
+  completeReturnWithStockAdjustInSupabase,
   deletePromoCodeFromSupabase,
   deleteRestockAlertFromSupabase,
   findPromoCodeFromSupabase,
+  findReturnRequestByIdFromSupabase,
   incrementPromoUsageInSupabase,
+  insertReturnRequestToSupabase,
   listPromoCodesFromSupabase,
   listRestockAlertsFromSupabase,
+  listReturnRequestsFromSupabase,
+  parseClothRowToProductItem,
+  updateReturnRequestInSupabase,
   upsertPromoCodeToSupabase,
   upsertRestockAlertInSupabase,
 } from './supabaseStore.ts';
+import { applyReturnStockAdjustmentLocal } from './stock.ts';
+import type { ProductItem } from '../../shared/catalog.ts';
 
 export const PROMO_CODE_RE = /^[A-Z0-9_-]{3,24}$/;
 
@@ -434,3 +445,210 @@ export async function notifyPendingRestockAlertsForStockChange(params: {
     restockedSizes: transition.restockedSizes,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Customer Return & Size Exchange Request Helpers (Supabase in prod, JSON in dev)
+// ---------------------------------------------------------------------------
+
+const ALLOWED_RETURN_TRANSITIONS: Record<ReturnRequestStatus, ReturnRequestStatus[]> = {
+  PENDING: ['APPROVED', 'DECLINED'],
+  APPROVED: ['COMPLETED', 'DECLINED'],
+  DECLINED: [],
+  COMPLETED: [],
+};
+
+export function isValidReturnStatusTransition(
+  fromStatus: ReturnRequestStatus,
+  toStatus: ReturnRequestStatus
+): boolean {
+  return ALLOWED_RETURN_TRANSITIONS[fromStatus]?.includes(toStatus) ?? false;
+}
+
+export async function listReturnRequests(branchFilter?: string): Promise<ReturnRequestRecord[]> {
+  if (shouldUseSupabaseCommerce('listReturnRequests')) {
+    return listReturnRequestsFromSupabase(branchFilter);
+  }
+  const state = loadBackendState();
+  const list = state.returnRequests ?? [];
+  const filtered = branchFilter
+    ? list.filter((r) => r.branchId === branchFilter)
+    : list;
+  return [...filtered].sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+export async function createReturnRequest(input: {
+  orderNumber: string;
+  branchId: string;
+  customerEmail: string;
+  customerName: string;
+  kind: ReturnRequestKind;
+  productId: string;
+  productName: string;
+  size: string;
+  colorVariantId?: string;
+  colorName?: string;
+  requestedSize?: string;
+  reason: string;
+}): Promise<{ ok: true; record: ReturnRequestRecord } | { ok: false; error: string }> {
+  const now = Date.now();
+  const candidate: ReturnRequestRecord = {
+    id: `ret_${now.toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+    orderNumber: input.orderNumber,
+    branchId: input.branchId,
+    customerEmail: input.customerEmail.toLowerCase(),
+    customerName: input.customerName,
+    kind: input.kind,
+    productId: input.productId,
+    productName: input.productName,
+    size: input.size.toUpperCase(),
+    ...(input.colorVariantId ? { colorVariantId: input.colorVariantId } : {}),
+    ...(input.colorName ? { colorName: input.colorName } : {}),
+    ...(input.requestedSize ? { requestedSize: input.requestedSize.toUpperCase() } : {}),
+    reason: input.reason,
+    status: 'PENDING',
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  if (shouldUseSupabaseCommerce('createReturnRequest')) {
+    return insertReturnRequestToSupabase(candidate);
+  }
+
+  const state = loadBackendState();
+  const list = state.returnRequests ?? [];
+  const existingOpen = list.find(
+    (entry) =>
+      entry.orderNumber === input.orderNumber &&
+      entry.productId === input.productId &&
+      entry.size.toUpperCase() === input.size.toUpperCase() &&
+      (entry.status === 'PENDING' || entry.status === 'APPROVED')
+  );
+  if (existingOpen) {
+    return {
+      ok: false,
+      error: `An active ${existingOpen.kind.toLowerCase()} request already exists for ${input.productName} (${input.size}).`,
+    };
+  }
+  list.push(candidate);
+  state.returnRequests = list.slice(-1000);
+  saveBackendStateLocally(state);
+  return { ok: true, record: candidate };
+}
+
+export async function updateReturnRequestStatus(params: {
+  id: string;
+  status: ReturnRequestStatus;
+  staffNote?: string;
+  allowedBranchId?: string;
+}): Promise<
+  | {
+      ok: true;
+      record: ReturnRequestRecord;
+      stockAdjusted: boolean;
+      previousStock?: ProductStockEntry | null;
+      nextStock?: ProductStockEntry | null;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  if (shouldUseSupabaseCommerce('updateReturnRequestStatus')) {
+    if (params.status === 'COMPLETED') {
+      const outcome = await completeReturnWithStockAdjustInSupabase({
+        id: params.id,
+        staffNote: params.staffNote,
+        allowedBranchId: params.allowedBranchId,
+      });
+      if (!outcome.ok) return outcome;
+      return {
+        ok: true,
+        record: outcome.record,
+        stockAdjusted: true,
+        previousStock: outcome.previousStock,
+        nextStock: outcome.nextStock,
+      };
+    }
+
+    const existing = await findReturnRequestByIdFromSupabase(params.id);
+    if (!existing) {
+      return { ok: false, status: 404, code: 'NOT_FOUND', error: 'Return request not found.' };
+    }
+    if (params.allowedBranchId && existing.branchId !== params.allowedBranchId) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'FORBIDDEN_BRANCH',
+        error: 'Return request belongs to a different branch.',
+      };
+    }
+    if (!isValidReturnStatusTransition(existing.status, params.status)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_TRANSITION',
+        error: `Cannot transition return request from ${existing.status} to ${params.status}.`,
+      };
+    }
+    const updated = await updateReturnRequestInSupabase({
+      id: params.id,
+      status: params.status,
+      staffNote: params.staffNote,
+      updatedAtMs: Date.now(),
+    });
+    return { ok: true, record: updated, stockAdjusted: false };
+  }
+
+  const state = loadBackendState();
+  const list = state.returnRequests ?? [];
+  const idx = list.findIndex((entry) => entry.id === params.id);
+  if (idx < 0) {
+    return { ok: false, status: 404, code: 'NOT_FOUND', error: 'Return request not found.' };
+  }
+  const target = list[idx]!;
+  if (params.allowedBranchId && target.branchId !== params.allowedBranchId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN_BRANCH',
+      error: 'Return request belongs to a different branch.',
+    };
+  }
+  if (!isValidReturnStatusTransition(target.status, params.status)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'INVALID_TRANSITION',
+      error: `Cannot transition return request from ${target.status} to ${params.status}.`,
+    };
+  }
+
+  const now = Date.now();
+  let stockAdjusted = false;
+  let previousStock: ProductStockEntry | null = null;
+  let nextStock: ProductStockEntry | null = null;
+
+  if (params.status === 'COMPLETED' && !target.stockAdjustedAtMs) {
+    const extraPublished = (state.localClothes ?? [])
+      .map(parseClothRowToProductItem)
+      .filter((p): p is ProductItem => p !== null);
+    const adjust = applyReturnStockAdjustmentLocal(state, target, extraPublished, now);
+    if (!adjust.ok) {
+      return { ok: false, status: 409, code: adjust.code, error: adjust.error };
+    }
+    stockAdjusted = true;
+    previousStock = adjust.previousStock;
+    nextStock = adjust.nextStock;
+  }
+
+  const updated: ReturnRequestRecord = {
+    ...target,
+    status: params.status,
+    ...(params.staffNote !== undefined ? { staffNote: params.staffNote } : {}),
+    ...(stockAdjusted ? { stockAdjustedAtMs: now } : {}),
+    updatedAtMs: now,
+  };
+  list[idx] = updated;
+  state.returnRequests = list;
+  saveBackendStateLocally(state);
+  return { ok: true, record: updated, stockAdjusted, previousStock, nextStock };
+}
+
+

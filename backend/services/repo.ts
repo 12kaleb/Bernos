@@ -750,10 +750,21 @@ export async function getAllProductStockSnapshotRepo(): Promise<
           : item.sizeStock
             ? Object.values(item.sizeStock).reduce((s, v) => s + Math.max(0, v), 0)
             : 0;
+      const defaultVariantStock =
+        item.colorVariants && item.colorVariants.length > 0
+          ? Object.fromEntries(
+              item.colorVariants
+                .filter((v) => v.sizeStock && Object.keys(v.sizeStock).length > 0)
+                .map((v) => [v.id, { ...v.sizeStock! }])
+            )
+          : undefined;
       snapshot[item.id] = existing ?? {
         productId: item.id,
         stock: defaultStock,
         ...(item.sizeStock ? { sizeStock: { ...item.sizeStock } } : {}),
+        ...(defaultVariantStock && Object.keys(defaultVariantStock).length > 0
+          ? { variantStock: defaultVariantStock }
+          : {}),
         updatedAtMs: 0,
       };
     }
@@ -772,11 +783,31 @@ export async function getAllProductStockSnapshotRepo(): Promise<
 
 export async function updateProductStockLevelRepo(
   productId: string,
-  input: { stock?: number; sizeStock?: Record<string, number> }
+  input: {
+    stock?: number;
+    sizeStock?: Record<string, number>;
+    variantStock?: Record<string, Record<string, number>>;
+  }
 ): Promise<ProductStockEntry> {
   if (shouldUseSupabaseDatabase()) {
     const existing = await findProductStockFromSupabase(productId);
     const now = Date.now();
+    let cleanedVariantStock: Record<string, Record<string, number>> | undefined;
+    if (input.variantStock) {
+      const cleaned: Record<string, Record<string, number>> = {};
+      for (const [vid, sizeMap] of Object.entries(input.variantStock)) {
+        if (!vid || !sizeMap || typeof sizeMap !== 'object') continue;
+        const sizes: Record<string, number> = {};
+        for (const [sk, sv] of Object.entries(sizeMap)) {
+          sizes[sk] = Math.max(0, Math.min(100000, Math.round(Number(sv) || 0)));
+        }
+        if (Object.keys(sizes).length > 0) cleaned[vid] = sizes;
+      }
+      if (Object.keys(cleaned).length > 0) cleanedVariantStock = cleaned;
+    } else if (existing?.variantStock) {
+      cleanedVariantStock = existing.variantStock;
+    }
+
     let nextEntry: ProductStockEntry;
     if (input.sizeStock && Object.keys(input.sizeStock).length > 0) {
       const cleaned: Record<string, number> = {};
@@ -786,15 +817,26 @@ export async function updateProductStockLevelRepo(
         cleaned[k] = safe;
         total += safe;
       }
-      nextEntry = { productId, stock: total, sizeStock: cleaned, updatedAtMs: now };
+      nextEntry = {
+        productId,
+        stock: total,
+        sizeStock: cleaned,
+        ...(cleanedVariantStock ? { variantStock: cleanedVariantStock } : {}),
+        updatedAtMs: now,
+      };
     } else if (typeof input.stock === 'number' && Number.isFinite(input.stock)) {
       nextEntry = {
         productId,
         stock: Math.max(0, Math.min(100000, Math.round(input.stock))),
+        ...(cleanedVariantStock ? { variantStock: cleanedVariantStock } : {}),
         updatedAtMs: now,
       };
     } else if (existing) {
-      nextEntry = existing;
+      nextEntry = {
+        ...existing,
+        ...(cleanedVariantStock ? { variantStock: cleanedVariantStock } : {}),
+        updatedAtMs: now,
+      };
     } else {
       const catalogMatch = ALL_CLOTHES.find((c) => c.id === productId);
       const defaultStock =
@@ -805,6 +847,7 @@ export async function updateProductStockLevelRepo(
         productId,
         stock: defaultStock,
         ...(catalogMatch?.sizeStock ? { sizeStock: { ...catalogMatch.sizeStock } } : {}),
+        ...(cleanedVariantStock ? { variantStock: cleanedVariantStock } : {}),
         updatedAtMs: now,
       };
     }
@@ -1044,6 +1087,7 @@ export async function cancelAtomicOrderRepo(params: {
     target.items.map((item) => ({
       productId: item.productId,
       size: item.size,
+      ...(item.colorVariantId ? { colorVariantId: item.colorVariantId } : {}),
       quantity: item.quantity,
     })),
     extraPublished
