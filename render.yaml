@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: bernos-api
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # Set APP_URL to your Vercel frontend URL (e.g. https://bernos.vercel.app)
+      - key: APP_URL
+        sync: false
+      # Comma-separated frontend origins allowed by CORS (e.g. https://bernos.vercel.app,https://www.bernos.shop)
+      - key: ALLOWED_CORS_ORIGINS
+        sync: false
+      - key: ROOT_ADMIN_EMAIL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: BRAINTREE_ENVIRONMENT
+        value: sandbox
+      - key: BRAINTREE_MERCHANT_ID
+        sync: false
+      - key: BRAINTREE_PUBLIC_KEY
+        sync: false
+      - key: BRAINTREE_PRIVATE_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+    # Note: Files uploaded via /api/uploads are stored in .data/uploads.
+    # On Render free instances, local disk is ephemeral across deploys.
+    # Attach a persistent disk mounted at .data (paid plans) or use HTTPS image URLs.

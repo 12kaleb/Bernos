@@ -54,6 +54,21 @@ See `.env.example` for the complete list:
 | `VITE_MAPBOX_ACCESS_TOKEN` | Client | Public Mapbox token (`pk.*`) for delivery map & route distance |
 | `SENTRY_DSN` | Server | Sentry Node.js DSN for Express backend monitoring (`@sentry/node`) |
 | `VITE_SENTRY_DSN` | Client | Sentry React DSN for browser monitoring (`@sentry/react`) |
+| `VITE_API_BASE_URL` | Client | Backend API origin (e.g. `https://bernos-api.onrender.com`) when frontend is on Vercel and backend is on Render |
+
+## Deploying (Render Backend + Vercel Frontend)
+
+1. **Database (Supabase)**:
+   Apply all migrations in `supabase/migrations/` (`supabase db push` or in the Supabase SQL Editor), and enable **Confirm email** under **Authentication → Providers → Email**.
+2. **Backend (Render)** — using `render.yaml`:
+   - Create a Blueprint or Web Service connected to this repo (`buildCommand: npm install --include=dev`, `startCommand: npm start`, `healthCheckPath: /api/health`).
+   - Set environment variables: `NODE_ENV=production`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `ROOT_ADMIN_EMAIL`, `APP_URL` (your Vercel URL), `ALLOWED_CORS_ORIGINS` (your Vercel origin + any custom domain, comma-separated), and optional `BRAINTREE_*`, `RESEND_API_KEY`, `EMAIL_FROM`, `SENTRY_DSN`.
+   - *Note*: `/api/uploads` writes files to `.data/uploads`, which is ephemeral on Render free plans. Attach a persistent disk mounted at `.data` (paid plans) or use HTTPS image URLs.
+   - Verify the service responds `{"ok":true,...}` at `https://<your-render-service>.onrender.com/api/health`.
+3. **Frontend (Vercel)** — using `vercel.json`:
+   - Import this repo in Vercel (framework preset: **Vite**, build command: `npm run build`, output directory: `dist`).
+   - Set environment variables: `VITE_API_BASE_URL` (`https://<your-render-service>.onrender.com`, no trailing slash), `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_ROOT_ADMIN_EMAIL`, `VITE_MAPBOX_ACCESS_TOKEN`, and optional `VITE_SENTRY_DSN`.
+   - After your first Vercel deploy (or after adding a custom domain), make sure that exact origin is listed in `APP_URL` / `ALLOWED_CORS_ORIGINS` on Render and in Supabase **Authentication → URL Configuration** (`Site URL` and `Redirect URLs`).
 
 ## Scripts
 
@@ -64,3 +79,4 @@ See `.env.example` for the complete list:
 - `npm test` — Run unit & policy test suites (`backend/store.test.ts`, `backend/supabasePolicy.test.ts`, `frontend/src/**/*.test.ts*`)
 - `npm run test:e2e` — Run Playwright headless browser storefront E2E checks against `http://localhost:3000`
 - `npm run images:optimize` — Regenerate responsive WebP variants under `frontend/public/images/opt/` and `frontend/src/data/imageManifest.json`
+

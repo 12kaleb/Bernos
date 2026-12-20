@@ -226,6 +226,34 @@ export class ApiRequestError extends Error {
   }
 }
 
+export function resolveApiBaseUrl(
+  rawOverride?: string
+): string {
+  const fromMeta =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
+      : undefined;
+  const raw = (rawOverride ?? fromMeta ?? '').trim().replace(/\/+$/, '');
+  if (!raw || !/^https?:\/\//i.test(raw)) return '';
+  try {
+    const parsed = new URL(raw);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) {
+      return '';
+    }
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveApiUrl(pathOrUrl: string, rawBaseUrlOverride?: string): string {
+  if (!pathOrUrl.startsWith('/api/') && pathOrUrl !== '/api') {
+    return pathOrUrl;
+  }
+  const base = resolveApiBaseUrl(rawBaseUrlOverride);
+  return base ? `${base}${pathOrUrl}` : pathOrUrl;
+}
+
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
 async function fetchWithTimeout(
@@ -252,8 +280,10 @@ async function fetchWithTimeout(
     controller.abort();
   }, timeoutMs);
 
+  const resolvedInput = typeof input === 'string' ? resolveApiUrl(input) : input;
+
   try {
-    return await fetch(input, { ...rest, signal: controller.signal });
+    return await fetch(resolvedInput, { ...rest, signal: controller.signal });
   } catch (err) {
     if (timedOut) {
       throw new ApiRequestError(
@@ -519,9 +549,15 @@ export async function uploadImageToBackend(
     body: JSON.stringify({ dataUrl }),
     timeoutMs: 30_000,
   });
-  return parseJsonOrThrow<{ filename: string; url: string; bytes: number }>(
-    res
-  );
+  const uploaded = await parseJsonOrThrow<{
+    filename: string;
+    url: string;
+    bytes: number;
+  }>(res);
+  return {
+    ...uploaded,
+    url: resolveApiUrl(uploaded.url),
+  };
 }
 
 export async function fetchBackendCatalogStock(): Promise<

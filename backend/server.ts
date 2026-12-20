@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'fs';
 import { createServer as createHttpServer } from 'http';
 import path from 'path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -144,10 +145,24 @@ export async function startServer(): Promise<void> {
 
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
-    });
+    const indexHtmlPath = path.resolve(distDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({
+          ok: true,
+          service: 'bernos-custom-backend',
+          health: '/api/health',
+        });
+      });
+      app.use((_req, res) => {
+        res.status(404).json({ error: 'Not found.' });
+      });
+    }
   } else {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');

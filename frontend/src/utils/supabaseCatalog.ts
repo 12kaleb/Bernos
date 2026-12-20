@@ -4,6 +4,7 @@ import {
   createStyledFitOnBackend,
   deleteClothOnBackend,
   deleteStyledFitOnBackend,
+  resolveApiUrl,
   updateClothOnBackend,
   updateStyledFitOnBackend,
 } from './backendApi';
@@ -42,14 +43,36 @@ function parsePriceStringToCents(priceRaw: unknown): number {
   return Math.round(numeric * 100);
 }
 
+function resolveUploadAssetUrl(value: unknown): unknown {
+  return typeof value === 'string' && value.startsWith('/api/uploads/')
+    ? resolveApiUrl(value)
+    : value;
+}
+
 function mapClothRowToDocData(row: Record<string, unknown>): Record<string, unknown> {
+  const rawGallery = row.gallery_images ?? row.galleryImages;
+  const galleryImages = Array.isArray(rawGallery)
+    ? rawGallery.map((entry) => resolveUploadAssetUrl(entry))
+    : rawGallery;
+  const rawVariants = row.color_variants ?? row.colorVariants;
+  const colorVariants = Array.isArray(rawVariants)
+    ? rawVariants.map((variant) =>
+        variant && typeof variant === 'object'
+          ? {
+              ...(variant as Record<string, unknown>),
+              image: resolveUploadAssetUrl((variant as Record<string, unknown>).image),
+            }
+          : variant
+      )
+    : rawVariants;
+
   return {
     sku: row.sku,
     name: row.name,
     price: formatPriceFromCents(row.price_cents ?? row.priceCents, row.price),
     specs: row.specs,
-    image: row.image,
-    galleryImages: row.gallery_images ?? row.galleryImages,
+    image: resolveUploadAssetUrl(row.image),
+    galleryImages,
     alt: row.alt,
     category: row.category,
     sizes: row.sizes,
@@ -64,7 +87,7 @@ function mapClothRowToDocData(row: Record<string, unknown>): Record<string, unkn
     silhouette: row.silhouette,
     stock: row.stock,
     sizeStock: row.size_stock ?? row.sizeStock,
-    colorVariants: row.color_variants ?? row.colorVariants,
+    colorVariants,
     isExclusive: row.is_exclusive ?? row.isExclusive,
     visualTone: row.visual_tone ?? row.visualTone,
     status: row.status,
@@ -84,7 +107,7 @@ function mapStyledFitRowToDocData(row: Record<string, unknown>): Record<string, 
     subtitle: row.subtitle,
     occasion: row.occasion,
     stylistNote: row.stylist_note ?? row.stylistNote,
-    image: row.image,
+    image: resolveUploadAssetUrl(row.image),
     slots: row.slots,
     recommendedSizes: row.recommended_sizes ?? row.recommendedSizes,
     status: row.status,
@@ -99,7 +122,7 @@ export async function fetchRemoteClothesOnce(): Promise<RemoteProductItem[]> {
   let rawRows: Record<string, unknown>[] = [];
   if (!supabase) {
     try {
-      const res = await fetch('/api/catalog/clothes');
+      const res = await fetch(resolveApiUrl('/api/catalog/clothes'));
       if (!res.ok) return [];
       const json = (await res.json()) as { items?: unknown };
       if (Array.isArray(json.items)) {
