@@ -584,12 +584,16 @@ select throws_ok(
 );
 
 reset role;
+-- RPC return payload is asserted in the calling statement; persisted product_stock rows are verified in subsequent statement snapshots.
 select is(
-  (select
-    (public.complete_return_request_with_stock_adjust('ret-pgtap-1', 'Received at counter', null, 1700000001000) ->> 'ok')::boolean
-    and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
-    and (select stock from public.product_stock where product_id = 'box-fit-longsleeve') = 5
-  ),
+  (with r as materialized (
+     select public.complete_return_request_with_stock_adjust('ret-pgtap-1', 'Received at counter', null, 1700000001000) as res
+   )
+   select
+     (res ->> 'ok')::boolean
+     and (res #>> '{nextStock,sizeStock,S}')::integer = 2
+     and (res #>> '{nextStock,stock}')::integer = 5
+   from r),
   true,
   'Completing an APPROVED return restores 1 unit to size_stock and total stock'
 );
@@ -598,17 +602,22 @@ select is(
   (select
     (public.complete_return_request_with_stock_adjust('ret-pgtap-1', 'Retry', null, 1700000001001) ->> 'code') = 'ALREADY_COMPLETED'
     and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
+    and (select stock from public.product_stock where product_id = 'box-fit-longsleeve') = 5
   ),
   true,
   'Completing the same return request twice refuses double-restock'
 );
 
 select is(
-  (select
-    (public.complete_return_request_with_stock_adjust('ret-pgtap-2', 'Swapped', null, 1700000001002) ->> 'ok')::boolean
-    and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 3
-    and (select (size_stock ->> 'M')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
-  ),
+  (with r as materialized (
+     select public.complete_return_request_with_stock_adjust('ret-pgtap-2', 'Swapped', null, 1700000001002) as res
+   )
+   select
+     (res ->> 'ok')::boolean
+     and (res #>> '{nextStock,sizeStock,S}')::integer = 3
+     and (res #>> '{nextStock,sizeStock,M}')::integer = 2
+     and (res #>> '{nextStock,stock}')::integer = 5
+   from r),
   true,
   'Completing an APPROVED exchange atomically restores from_size and deducts requested_size'
 );
@@ -618,6 +627,8 @@ select is(
     (public.complete_return_request_with_stock_adjust('ret-pgtap-3', 'No L left', null, 1700000001003) ->> 'code') = 'INSUFFICIENT_STOCK'
     and (select status from public.return_requests where id = 'ret-pgtap-3') = 'APPROVED'
     and (select (size_stock ->> 'S')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 3
+    and (select (size_stock ->> 'M')::integer from public.product_stock where product_id = 'box-fit-longsleeve') = 2
+    and (select stock from public.product_stock where product_id = 'box-fit-longsleeve') = 5
   ),
   true,
   'Exchange into out-of-stock size fails with INSUFFICIENT_STOCK and leaves request APPROVED and stock untouched'
